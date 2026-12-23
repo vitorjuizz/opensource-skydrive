@@ -40,3 +40,5 @@ cargo run -p ossk-cli -- self-check
 O driver entregue é um simulador offline. Ele declara enumeração de janela, observação, árvore de acessibilidade, guide overlay conceitual e sinal de takeover. Não declara e não implementa captura real, UI Automation real, HUD nativo, input injection ou listener de rede.
 
 O próximo driver Windows deve implementar apenas enumeração/observação/UIA e guide-only, preservando a mesma API e os mesmos bloqueios da policy.
+
+Atualização: o crate `windows-driver` implementa essa leitura em janelas reais, sem desenhar na tela. Consulte [WINDOWS-DRIVER.md](WINDOWS-DRIVER.md). O CLI continua no simulador.
