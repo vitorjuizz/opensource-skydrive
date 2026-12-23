@@ -1,0 +1,1 @@
+As gravações .wav são frases inventadas, faladas pela voz sintética `pt-br-edresson-low` do projeto Piper, treinada com o TTS-Portuguese Corpus de Edresson Casanova (CC BY 4.0, https://github.com/Edresson/TTS-Portuguese-Corpus).

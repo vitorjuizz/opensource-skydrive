@@ -1,0 +1,23 @@
+name: bancada de voz (temporaria)
+on:
+  pull_request:
+    paths: ['experimental/assistente/testes/bancada.cpp', '.github/workflows/bancada.yml']
+permissions:
+  contents: read
+jobs:
+  bancada:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: |
+          cd "$RUNNER_TEMP"
+          git clone -q --depth 1 -b v1.9.2 https://github.com/ggml-org/whisper.cpp w
+          cmake -S w -B b -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DBUILD_SHARED_LIBS=OFF -DGGML_OPENMP=OFF > /dev/null
+          cmake --build b -j4 > /dev/null
+          for m in base small; do curl -sSfLO "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$m-q5_1.bin"; done
+          T="$GITHUB_WORKSPACE/experimental/assistente/testes"
+          g++ -O2 -std=c++17 -Iw/include -Iw/ggml/include "$T/bancada.cpp" -o bancada $(find b -name 'libwhisper.a') $(find b -name 'libggml.a') $(find b -name 'libggml-cpu.a') $(find b -name 'libggml-base.a') -lpthread -ldl
+          nproc; ./bancada ggml-base-q5_1.bin ggml-small-q5_1.bin "$T"/{abrir,clicar,longo,parar,conversa}.wav
