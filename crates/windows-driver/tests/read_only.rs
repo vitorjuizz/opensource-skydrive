@@ -91,6 +91,8 @@ fn functions_imported_from_windows_are_the_reviewed_ones() {
         "CLSCTX_INPROC_SERVER",
         "COINIT_MULTITHREADED",
         "CUIAutomation8",
+        "Error",
+        "HRESULT",
         "DPI_AWARENESS_CONTEXT",
         "DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2",
         "DWMWA_CLOAKED",
