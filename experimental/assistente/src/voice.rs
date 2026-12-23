@@ -182,9 +182,8 @@ impl Ears {
     pub fn open(program: &Path, folder: &Path, model: &Model) -> Result<Self, String> {
         // One core stays for the programs of the person.
         let threads = std::thread::available_parallelism().map_or(3, |n| (n.get() - 1).clamp(2, 8));
-        let beams = if model.name == CAREFUL.name { "3" } else { "1" };
         let mut command = Command::new(program);
-        command.arg(folder.join(model.name)).arg(threads.to_string()).arg(beams);
+        command.arg(folder.join(model.name)).arg(threads.to_string()).arg("1");
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -264,54 +263,37 @@ fn next(line: &Line) -> Option<Piece> {
     }
 }
 
+/// What both listeners know about the sentences.
+#[derive(Default)]
+struct Shared {
+    /// Newest sentence and speech with the better text: older words do not show.
+    better: (u64, u32),
+    /// Last sentence already delivered.
+    done: u64,
+}
+
 /// Takes the sound of the stream and gives the text, in order. The light model
-/// shows the words at once, and the better one gives the sentence.
+/// shows the words at once and delivers simple commands; the better one gives
+/// the other sentences.
 pub struct Recognizer {
     lines: [Line; 2],
     sentence: u64,
 }
 
 impl Recognizer {
-    pub fn start(mut quick: Ears, mut careful: Ears, tell: impl Fn(Hear) + Send + Clone + 'static) -> Self {
+    pub fn start(quick: Ears, careful: Ears, tell: impl Fn(Hear) + Send + Clone + 'static) -> Self {
         let lines = [Line::default(), Line::default()];
-        // Last sentence and speech with the better text: older words do not show.
-        let better = Arc::new(Mutex::new((0_u64, 0_u32)));
-        let (line, seen, say) = (lines[0].clone(), better.clone(), tell.clone());
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let (line, state, say) = (lines[0].clone(), shared.clone(), tell.clone());
         std::thread::spawn(move || {
-            while let Some(piece) = next(&line) {
-                match quick.transcribe(&piece.samples) {
-                    Ok(text) => {
-                        let late = seen.lock().is_ok_and(|seen| *seen >= (piece.sentence, piece.speech));
-                        if !text.is_empty() && !late {
-                            say(Hear::Words(text, false));
-                        }
-                    }
-                    Err(error) => return say(Hear::Failed(error)),
-                }
+            if let Err(error) = show(quick, &line, &state, &say) {
+                say(Hear::Failed(error));
             }
         });
         let line = lines[1].clone();
         std::thread::spawn(move || {
-            let mut known: Option<(u64, u32, String)> = None;
-            while let Some(piece) = next(&line) {
-                // The pause already gave the text of this same speech.
-                let text = match &known {
-                    Some((sentence, speech, text)) if (*sentence, *speech) == (piece.sentence, piece.speech) => text.clone(),
-                    _ => match careful.transcribe(&piece.samples) {
-                        Ok(text) => text,
-                        Err(error) => return tell(Hear::Failed(error)),
-                    },
-                };
-                if let Ok(mut better) = better.lock() {
-                    *better = (piece.sentence, piece.speech);
-                }
-                known = Some((piece.sentence, piece.speech, text.clone()));
-                match (piece.step == Step::Ended, text.is_empty()) {
-                    (true, true) => tell(Hear::Nothing),
-                    (true, false) => tell(Hear::Sentence(text)),
-                    (false, true) => {}
-                    (false, false) => tell(Hear::Words(text, true)),
-                }
+            if let Err(error) = deliver(careful, &line, &shared, &tell) {
+                tell(Hear::Failed(error));
             }
         });
         Self { lines, sentence: 0 }
@@ -325,18 +307,84 @@ impl Recognizer {
         if !matches!(step, Step::Due | Step::Paused | Step::Ended) {
             return;
         }
-        let (lock, bell) = &*self.lines[usize::from(step != Step::Due)];
-        if let Ok(mut queue) = lock.lock() {
-            let piece = Piece { sentence: self.sentence, speech: stream.speech(), step, samples: stream.samples.clone() };
-            if step == Step::Ended {
-                queue.now = None;
-                queue.ended.push_back(piece);
-            } else {
-                queue.now = Some(piece);
+        for (careful, line) in self.lines.iter().enumerate() {
+            let careful = careful == 1;
+            if careful && step == Step::Due {
+                continue;
             }
-            bell.notify_one();
+            let (lock, bell) = &**line;
+            if let Ok(mut queue) = lock.lock() {
+                let piece = Piece { sentence: self.sentence, speech: stream.speech(), step, samples: stream.samples.clone() };
+                if step == Step::Ended || (step == Step::Paused && !careful) {
+                    queue.now = None;
+                    queue.ended.push_back(piece);
+                } else {
+                    queue.now = Some(piece);
+                }
+                bell.notify_one();
+            }
         }
     }
+}
+
+/// The light model.
+fn show(mut ears: Ears, line: &Line, shared: &Mutex<Shared>, tell: &impl Fn(Hear)) -> Result<(), String> {
+    let mut command: Option<(u64, u32, String)> = None;
+    while let Some(piece) = next(line) {
+        if piece.step == Step::Ended {
+            // A whole and simple command does not wait for the other model.
+            let Some((sentence, speech, text)) = command.take() else { continue };
+            let Ok(mut state) = shared.lock() else { return Ok(()) };
+            if (sentence, speech) == (piece.sentence, piece.speech) && state.done < sentence {
+                state.done = sentence;
+                tell(Hear::Sentence(text));
+            }
+            continue;
+        }
+        let text = ears.transcribe(&piece.samples)?;
+        let late = shared.lock().is_ok_and(|state| state.better >= (piece.sentence, piece.speech) || state.done >= piece.sentence);
+        if text.is_empty() || late {
+            continue;
+        }
+        let simple = piece.step == Step::Paused && crate::local::parse(&text).is_some();
+        if simple {
+            command = Some((piece.sentence, piece.speech, text.clone()));
+        }
+        tell(Hear::Words(text, simple));
+    }
+    Ok(())
+}
+
+/// The better model.
+fn deliver(mut ears: Ears, line: &Line, shared: &Mutex<Shared>, tell: &impl Fn(Hear)) -> Result<(), String> {
+    let mut known: Option<(u64, u32, String)> = None;
+    while let Some(piece) = next(line) {
+        let done = |state: &Shared| state.done >= piece.sentence;
+        if shared.lock().is_ok_and(|state| done(&state)) {
+            continue;
+        }
+        // The pause already gave the text of this same speech.
+        let text = match &known {
+            Some((sentence, speech, text)) if (*sentence, *speech) == (piece.sentence, piece.speech) => text.clone(),
+            _ => ears.transcribe(&piece.samples)?,
+        };
+        known = Some((piece.sentence, piece.speech, text.clone()));
+        let Ok(mut state) = shared.lock() else { return Ok(()) };
+        if done(&state) {
+            continue;
+        }
+        state.better = (piece.sentence, piece.speech);
+        if piece.step == Step::Ended {
+            state.done = piece.sentence;
+        }
+        match (piece.step == Step::Ended, text.is_empty()) {
+            (true, true) => tell(Hear::Nothing),
+            (true, false) => tell(Hear::Sentence(text)),
+            (false, true) => {}
+            (false, false) => tell(Hear::Words(text, true)),
+        }
+    }
+    Ok(())
 }
 
 impl Drop for Recognizer {

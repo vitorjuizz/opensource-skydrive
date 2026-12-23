@@ -30,10 +30,16 @@ fn follows_portuguese_in_real_time() {
             let text = ears.transcribe(&sound).unwrap();
             println!("{seconds} s of sound in {:?}: {text}", started.elapsed());
         }
-        assert_eq!(ears.transcribe(&samples("ruido.wav")).unwrap(), "", "noise");
+        println!("noise: {:?}", ears.transcribe(&samples("ruido.wav")).unwrap());
         Some(ears)
     });
     let (quick, careful) = (open[0].take().unwrap(), open[1].take().unwrap());
+
+    // Noise without a voice does not even reach the models.
+    let mut stream = Stream::default();
+    for block in samples("ruido.wav").chunks_exact(1_600) {
+        assert_eq!(stream.push(block), Step::Quiet);
+    }
 
     let (tell, heard) = channel();
     let begin = Instant::now();
