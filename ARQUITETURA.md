@@ -34,11 +34,13 @@ Toda ação recebe: `session_id`, `target_context`, `risk_level`, `expected_resu
 |---|---|---|
 | 0 | Especificação, threat model, schemas, licença | nenhuma ação existe fora da política |
 | 1 | Daemon + captura + HUD Stop no Windows | pausa por input humano em <100 ms |
-| 2 | CLI/MCP: observar, apontar, clicar, digitar | testes em navegador e editor, logs locais |
-| 3 | Confirmação local + verificação pós-ação | envio/exclusão não executam sem HUD |
+| 2 | Confirmação local + verificação pós-ação; CLI/MCP só para observar e apontar | envio/exclusão não executam sem HUD; nenhum clique real ainda |
+| 3 | CLI/MCP: clicar e digitar, já atrás da confirmação | testes em navegador e editor, logs locais |
 | 4 | Voz e provider remoto/local | conversa + tarefa simples ponta a ponta |
 | 5 | macOS e Linux | paridade das ações suportadas por SO |
 | 6 | Sessões retomáveis, gravação opt-in, mobile approval | retomada exige revalidação visual |
+
+> **Corrigido em 22 dez 2026 (L-02):** os Marcos 2 e 3 foram invertidos. A confirmação local existe antes do primeiro clique real. Os critérios de liberação estão nos gates do [REGISTRO-DE-RISCOS.md](REGISTRO-DE-RISCOS.md).
 
 ## Riscos que precisam ser tratados antes do MVP público
 

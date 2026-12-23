@@ -81,7 +81,7 @@ Isolamento GPL aqui quer dizer: nenhum arquivo, trecho, prompt ou asset no core;
 | Dados | CLI e MCP gravam resumo de tarefas em disco [por padrão](https://github.com/aninstein/openskydive/blob/ab4a8a0969f80c337cf8af92b612470d2488294d/README.md#L145); há variável para desligar |
 | Testes e release | pasta de testes presente; **nenhum CI no repositório**; release em pacote e Homebrew. SBOM não localizado |
 
-**Atenção à identidade:** o MAPA associa este repositório ao item "Anil Matcha". São projetos diferentes; o de Anil Matcha é `Anil-matcha/open-skydive`, MIT. Esta auditoria cobre o que o DOSSIER analisou.
+**Atenção à identidade:** o levantamento original do MAPA associava este repositório ao item "Anil Matcha". São projetos diferentes; o de Anil Matcha é `Anil-matcha/open-skydive`, MIT. Esta auditoria cobre o que o DOSSIER analisou.
 
 **O que aproveitar como ideia:** apontar antes de clicar, conferir depois, não repetir ação pendente após queda e bloquear URL com credencial.
 

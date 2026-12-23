@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 ossk-core-types = { path = "../core-types" }
 ossk-driver-api = { path = "../driver-api" }
+ossk-policy = { path = "../policy" }
 ossk-simulator = { path = "../simulator" }
 
 [lints]

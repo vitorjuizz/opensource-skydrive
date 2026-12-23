@@ -7,6 +7,7 @@ pub trait DesktopDriver {
     fn list_windows(&self) -> Result<Vec<WindowRef>, DriverError>;
     fn observe(&self, window_id: &str) -> Result<Observation, DriverError>;
     fn guide(&self, observation: &Observation, target_id: &str) -> Result<GuideAnnotation, DriverError>;
+    /// Final: after it, every other operation returns `DriverError::Stopped`.
     fn stop(&mut self) -> StopResult;
 }
 
@@ -15,4 +16,4 @@ pub struct GuideAnnotation { pub element: AccessibleElement, pub message: String
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StopResult { Stopped, AlreadyStopped }
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DriverError { UnsupportedPlatform, WindowNotFound, ElementNotFound, CapabilityUnavailable(&'static str) }
+pub enum DriverError { UnsupportedPlatform, Stopped, WindowNotFound, ElementNotFound, CapabilityUnavailable(&'static str) }

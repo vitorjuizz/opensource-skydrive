@@ -107,6 +107,8 @@ Environment.observe() -> JPEG -> modelo decisor em streaming -> linhas de ação
 
 ## 7. Demais projetos localizados: fila de auditoria
 
+> **Atualização de 22 dez 2026:** todos os upstreams abaixo já foram localizados, com commit e licença, no [MAPA.md](MAPA.md). Falta a auditoria de código. O item 3 deste dossiê trata de `aninstein/openskydive`, que não é o projeto de Anil Matcha.
+
 | Projeto | Estado atual | Próxima coleta exigida |
 |---|---|---|
 | Freefall | referência popular, há múltiplos repositórios/espelhos | confirmar upstream original, licença, árvore e histórico |

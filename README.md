@@ -30,7 +30,8 @@ Voz em tempo real┘         │                   │
 
 - Uso do nome, identidade visual ou código do Skydive/ChatGPT.
 - Execução invisível, bypass de permissões, coleta em segundo plano ou aprovação remota automática.
-- Automação de login, exclusões ou envio sem confirmação local explícita.
+- Login automático: a senha é sempre digitada pelo usuário.
+- Automação de exclusões ou envio sem confirmação local explícita.
 - Qualquer pagamento: nem como ação do agente, nem como cobrança do projeto, nem por API paga por uso. Consulte [PROVEDORES-E-PLANOS.md](PROVEDORES-E-PLANOS.md).
 
 ## Repositórios de referência

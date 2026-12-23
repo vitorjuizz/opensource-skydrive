@@ -77,7 +77,8 @@ pub enum ActionKind {
     Install,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Ordered from lowest to highest risk; the order is part of the contract.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RiskClass {
     ReadOnly,
     ReversibleWrite,
@@ -89,6 +90,7 @@ pub enum RiskClass {
 pub struct ActionProposal {
     pub correlation: Correlation,
     pub kind: ActionKind,
+    /// Untrusted hint. It can raise the class of the kind, never lower it.
     pub risk: RiskClass,
     pub basis_observation_id: String,
     pub target_id: Option<String>,

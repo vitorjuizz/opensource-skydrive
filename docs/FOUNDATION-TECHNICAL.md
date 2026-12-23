@@ -11,6 +11,19 @@ O workspace Rust introduz contratos executáveis sem controle real do desktop. E
 - `cli`: demonstração dos comandos permitidos.
 - `schemas/v1`: contrato JSON externo para propostas, eventos e erros.
 
+## Regras da policy no Marco 0
+
+- A classe vem de `kind`. O campo `risk` é uma dica não confiável: só pode elevar.
+- `Purchase` é sempre bloqueado, antes de qualquer outra verificação.
+- `Send`, `Delete` e `Install` são bloqueados com qualquer `risk`.
+- `Click`, `TypeText` e `KeyCombo` são bloqueados nesta fase.
+- Tentativa bloqueada ou obsoleta também conta no limite de passos. Chave de idempotência repetida é recusada, mesmo depois de um bloqueio.
+- `Guide` exige `target_id`.
+- Depois de `stop`, o driver recusa tudo com `Stopped`. Uma nova sessão usa um novo driver.
+- `self-check` executa as verificações e sai com código 2 se alguma falhar.
+
+Mudança incompatível nos schemas v1, ainda sem consumidores: eventos não aceitam mais campos extras. Isso evita que conteúdo de tela entre no journal por engano.
+
 ## Executar
 
 Instale Rust estável e rode na raiz:
