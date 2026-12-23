@@ -25,7 +25,7 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetThreadDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindowVisible};
-use windows::core::{BOOL, Interface, PWSTR};
+use windows::core::{BOOL, PWSTR};
 
 const MAX_NODES: usize = 3_000;
 const MAX_DEPTH: usize = 40;
@@ -330,12 +330,10 @@ impl Reader {
     }
 }
 
-/// A TreeWalker returns no element at the end of a branch. Some providers use a
-/// null interface and others return S_FALSE. Do not turn any other HRESULT into
-/// a successful end-of-branch.
+/// A TreeWalker reports the normal end of a branch as S_FALSE. Do not turn any
+/// other HRESULT into a successful end-of-branch.
 fn traversal_element(result: windows::core::Result<IUIAutomationElement>) -> Result<Option<IUIAutomationElement>, DriverError> {
     match result {
-        Ok(element) if element.is_null() => Ok(None),
         Ok(element) => Ok(Some(element)),
         Err(error) if error.code().0 == 1 => Ok(None), // S_FALSE
         Err(_) => Err(DriverError::CapabilityUnavailable("accessibility_traversal_failed")),
