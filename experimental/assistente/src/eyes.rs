@@ -3,7 +3,7 @@
 use crate::agent::Desktop;
 use crate::hands;
 use crate::local;
-use ossk_core_types::{Observation, Rect, WindowRef};
+use ossk_core_types::{AccessibleElement, Observation, Rect, WindowRef};
 use ossk_driver_api::{DesktopDriver, DriverError};
 use ossk_policy::dictionary::normalize;
 use std::ffi::c_void;
@@ -124,7 +124,8 @@ impl Desktop for Computer {
             return Err("a janela agora é de outro programa".into());
         }
         // What is on top comes first.
-        let mut elements: Vec<_> = self.popups(window).into_iter().flat_map(|popup| popup.elements).collect();
+        let known = |new: &AccessibleElement| observation.elements.iter().any(|e| e.role == new.role && e.name == new.name && e.bounds == new.bounds);
+        let mut elements: Vec<_> = self.popups(window).into_iter().flat_map(|popup| popup.elements).filter(|new| !known(new)).collect();
         elements.append(&mut observation.elements);
         observation.elements = elements;
         Ok(observation)
@@ -150,18 +151,20 @@ impl Desktop for Computer {
             self.at_front(&observation.window)?;
         }
         let (x, y) = hands::center(&element.bounds);
-        if hands::window_at(x, y) != root {
+        // The items of a menu may belong to the window and be drawn on another one.
+        let reaches = |x, y| {
+            let top = hands::window_at(x, y);
+            top == root || popup_windows(root).contains(&top)
+        };
+        if !reaches(x, y) {
             self.stage.step_aside(&element.bounds);
             // SAFETY: as in `at_front`.
             unsafe {
                 let _ = SetForegroundWindow(root);
             }
             std::thread::sleep(Duration::from_millis(250));
-            if hands::window_at(x, y) != root {
-                let mut class = [0; 80];
-                let over = hands::window_at(x, y);
-                let size = unsafe { GetClassNameW(over, &mut class) } as usize;
-                return Err(format!("o alvo está coberto ou fora da tela DIAG {x},{y} {:?} raiz {:?} {}", over.0, root.0, String::from_utf16_lossy(&class[..size])));
+            if !reaches(x, y) {
+                return Err("o alvo está coberto ou fora da tela".into());
             }
         }
         self.stage.mark(&element.bounds);
@@ -299,7 +302,7 @@ fn is_menu(hwnd: HWND) -> bool {
     style.contains(WS_POPUP) && !style.contains(WS_CAPTION)
 }
 
-fn read_popup(client: &IUIAutomation2, popup: HWND) -> Option<(String, Vec<ossk_core_types::AccessibleElement>)> {
+fn read_popup(client: &IUIAutomation2, popup: HWND) -> Option<(String, Vec<AccessibleElement>)> {
     // SAFETY: asks UI Automation for a copy of the small tree of this window.
     let root = unsafe {
         let cache = client.CreateCacheRequest().ok()?;
