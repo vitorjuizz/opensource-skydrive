@@ -38,9 +38,7 @@ fn doctor(driver: &dyn DesktopDriver, simulated: bool) -> String {
 fn windows_status() -> String {
     match windows_driver::WindowsDriver::new() {
         Ok(driver) => doctor(&driver, false),
-        Err(error) => format!(
-            "{{\"status\":\"unavailable\",\"driver\":\"windows\",\"reason\":\"{error:?}\",\"input_injection\":false,\"network_listener\":false}}"
-        ),
+        Err(error) => format!("{{\"status\":\"unavailable\",\"driver\":\"windows\",\"reason\":\"{error:?}\",\"input_injection\":false,\"network_listener\":false}}"),
     }
 }
 
