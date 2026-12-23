@@ -56,3 +56,12 @@ Consulte [ARQUITETURA.md](ARQUITETURA.md) e comece pelo Marco 0: contrato de aç
 ## Divisão de trabalho
 
 Consulte [TRIAGEM-CODEX-CLAUDE-MUSE.md](TRIAGEM-CODEX-CLAUDE-MUSE.md) para as três frentes complementares: fundação técnica (Codex), governança/avaliação (Claude) e UX/produto (Muse).
+
+## Governança, segurança e avaliação
+
+- [POLICY-MATRIX.md](POLICY-MATRIX.md): classes de ação, sinais de risco, autorização, falha e auditoria.
+- [APROVACAO-LOCAL.md](APROVACAO-LOCAL.md): cartão, token de uso único, origem física e invalidação.
+- [POLITICA-DE-DADOS.md](POLITICA-DE-DADOS.md): classes D0 a D3, retenção, redaction, logs e providers.
+- [PLANO-DE-AVALIACAO.md](PLANO-DE-AVALIACAO.md): suítes, métricas e critérios de reprovação.
+- [AUDITORIA-PRIORITARIOS.md](AUDITORIA-PRIORITARIOS.md): DeskDive, iCode Dive, OpenSkydive, NanoSkydive e Fast urPal.
+- [REGISTRO-DE-RISCOS.md](REGISTRO-DE-RISCOS.md): riscos com controle, teste e responsável; lacunas e gates.
