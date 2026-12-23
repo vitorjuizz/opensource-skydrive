@@ -11,14 +11,19 @@ def section(title, text):
 
 engine = Path(sys.argv[1])
 command = ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", "x86_64-pc-windows-gnu"]
-for package in sorted(json.loads(subprocess.check_output(command))["packages"], key=lambda p: p["name"]):
+packages = json.loads(subprocess.check_output(command))["packages"]
+# Published without the text of the same project.
+same = {"is": "str0m", "str0m-proto": "str0m", "str0m-rust-crypto": "str0m", "asn1-rs-impl": "asn1-rs"}
+places = {package["name"]: Path(package["manifest_path"]).parent for package in packages}
+for package in sorted(packages, key=lambda p: p["name"]):
     if package["source"] is None:
         continue
-    folder = Path(package["manifest_path"]).parent
-    texts = sorted(path for path in folder.iterdir() if path.name.upper().startswith(("LICENSE", "COPYING", "UNLICENSE")))
+    folder = places[same.get(package["name"], package["name"])]
+    texts = sorted(path for path in [*folder.iterdir(), *folder.glob("LICENSES/*")] if path.is_file() and (path.parent.name == "LICENSES" or path.name.upper().startswith(("LICENSE", "COPYING", "UNLICENSE"))))
     if not texts:
         sys.exit(f"no license text: {package['name']}")
     section(f"{package['name']} {package['version']} ({package['license']})", "\n\n".join(path.read_text(encoding="utf-8") for path in texts))
+section("libopus (BSD-3-Clause)", (places["opusic-sys"] / "opus" / "COPYING").read_text(encoding="utf-8"))
 section("whisper.cpp v1.9.2, com ggml (MIT)", (engine / "LICENSE").read_text(encoding="utf-8"))
 gcc = Path("/usr/share/doc/gcc-mingw-w64-x86-64-posix-runtime/copyright")
 section("libstdc++ e libgcc (GPL-3 com a GCC Runtime Library Exception)", gcc.read_text(encoding="utf-8"))

@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  RUSTUP_TOOLCHAIN: 1.85.1
+  RUSTUP_TOOLCHAIN: 1.97.0
 
 defaults:
   run:
@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.85.1 --profile minimal --component clippy,rustfmt --target x86_64-pc-windows-gnu
+      - run: rustup toolchain install 1.97.0 --profile minimal --component clippy,rustfmt --target x86_64-pc-windows-gnu
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mingw-w64 g++-mingw-w64-x86-64-posix cmake nsis
       - run: cargo fmt --check
       - run: cargo test --locked
@@ -31,6 +31,8 @@ jobs:
       - run: |
           cargo test --release --locked --target x86_64-pc-windows-gnu --test voz --no-run
           cp target/x86_64-pc-windows-gnu/release/deps/voz-*.exe "$RUNNER_TEMP/saida/testes/voz.exe"
+          cargo test --release --locked --target x86_64-pc-windows-gnu --test chamada --no-run
+          cp target/x86_64-pc-windows-gnu/release/deps/chamada-*.exe "$RUNNER_TEMP/saida/testes/chamada.exe"
           mkdir "$RUNNER_TEMP/entrega" && cp -r "$RUNNER_TEMP"/saida/{testes,Assistente-OSSK-Instalador.exe} "$RUNNER_TEMP/entrega/"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -58,6 +60,26 @@ jobs:
       - name: click, type, menus, limits and stop
         shell: pwsh
         run: ./testes/windows.ps1 -Folder "$env:LOCALAPPDATA/Programs/Assistente OSSK" -Tools "$env:RUNNER_TEMP/entrega/testes"
+      - name: requests and voice call with the real Codex and a stand-in of ChatGPT
+        if: always()
+        shell: pwsh
+        run: |
+          python -m pip install -q aiohttp aiortc backports.zstd
+          $tool = "$env:RUNNER_TEMP/codex"
+          npm install --prefix $tool --silent "@openai/codex@$env:CODEX"
+          $env:OSSK_CODEX = (Get-ChildItem $tool -Recurse -Filter codex.exe | Select-Object -First 1).FullName
+          $env:CODEX_HOME = "$env:RUNNER_TEMP/codex-home"
+          $env:OSSK_FALSO = "http://127.0.0.1:8124"
+          $log = "$env:RUNNER_TEMP/falso.txt"
+          $fake = Start-Process python -ArgumentList "testes/chatgpt_falso.py", 8124, $env:CODEX_HOME -PassThru -NoNewWindow -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+          Start-Sleep 6
+          & "$env:RUNNER_TEMP/entrega/testes/chamada.exe" --ignored --nocapture --test-threads=1
+          $code = $LASTEXITCODE
+          Stop-Process $fake
+          Get-Content $log, "$log.err"
+          exit $code
+        env:
+          CODEX: 0.180.0
       - name: Portuguese voice with the real model
         if: always()
         shell: pwsh

@@ -1,6 +1,6 @@
 # Assistente OSSK (experimental)
 
-Programa para Windows que ouve em português, lê os controles da janela da frente e clica, digita, rola e abre programas. Quem decide os passos é o Claude Code ou o Codex já instalado no computador, com o login do plano da pessoa.
+Programa para Windows que ouve em português, lê os controles da janela da frente e clica, digita, rola e abre programas. Quem decide os passos é o Codex (ChatGPT) ou o Claude Code já instalado no computador, com o login do plano da pessoa.
 
 **Exceção autorizada pelo mantenedor em 22 dez 2026, para uso no próprio computador.** Ele age antes de os gates G1 a G3 terminarem. Fica fora do workspace principal: o núcleo, a policy e o driver continuam só com leitura e guia. Não é versão pública nem prova de segurança.
 
@@ -19,11 +19,15 @@ O modelo só propõe. O código em `src/guard.rs` decide:
 - Esc duas vezes para tudo. Se a pessoa mexer no mouse ou apertar uma tecla, o passo é interrompido; o assistente espera ela parar por 1,5 s, lê a tela de novo e continua. Depois de 45 s de espera, encerra o pedido.
 - A cada passo o alvo é lido de novo e precisa ter o mesmo papel, o mesmo nome e estar visível.
 - Texto da tela vai ao modelo como dado. Mesmo que o modelo obedeça a uma página maliciosa, as barreiras acima continuam.
-- Claude Code só é aceito com login do plano, sem ferramentas e sem MCP; o Codex, com login do ChatGPT, em sandbox de leitura e sem ferramentas. Chave de API é recusada.
+- Claude Code só é aceito com login do plano, sem ferramentas e sem MCP; o Codex, com login do ChatGPT, em conversa isolada, sem ferramentas, sem MCP e sem as instruções da pessoa. Chave de API e outro provedor são recusados.
 
 ## Microfone sempre ligado
 
-Dois modelos de voz, um leve para o texto ao vivo e um melhor para a frase final, ficam carregados em `ouvido.exe`, processo local sem rede. O texto aparece na barra enquanto a pessoa fala, e a frase vai para o modelo do plano depois de 0,8 s de silêncio. Falar durante uma tarefa muda o pedido em andamento.
+Há dois jeitos de ouvir.
+
+**Voz pelo ChatGPT** (padrão quando o Codex está instalado): o som vai para a OpenAI por uma chamada WebRTC que o próprio Codex abre (`codex app-server`, `thread/realtime/start`, interface experimental), com o login do plano. As palavras voltam enquanto a pessoa fala. A chamada fecha depois de 2,5 minutos sem fala e reabre na próxima. O Codex exige uma conversa por trás dela: fica sem ferramentas, em sandbox de leitura, e qualquer turno que a voz iniciar sozinha é interrompido. Se a chamada falhar, o programa avisa e passa para a voz local.
+
+**Voz neste computador**: dois modelos, um leve para o texto ao vivo e um melhor para a frase final, ficam carregados em `ouvido.exe`, processo local sem rede. O texto aparece na barra enquanto a pessoa fala, e a frase vai para o modelo do plano depois de 0,8 s de silêncio. Falar durante uma tarefa muda o pedido em andamento.
 
 - Botão laranja quer dizer microfone aberto. Desligado, o dispositivo é fechado e o sinal do Windows some.
 - O som não é gravado. O texto entendido vai para o provedor, inclusive conversa por perto e som de vídeo. A primeira ligação explica isso e pede confirmação.

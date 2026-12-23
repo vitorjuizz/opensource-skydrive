@@ -1,7 +1,7 @@
 //! Talks to the official Claude Code or Codex already installed and signed in by
 //! the person. It never sees the credential, and refuses anything billed apart
 //! from the plan.
-use crate::plan;
+use crate::{codex, plan};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -13,7 +13,14 @@ use std::time::{Duration, Instant};
 pub enum Kind {
     ClaudeFast,
     ClaudeBest,
-    ChatGpt,
+    ChatGptFast,
+    ChatGptBest,
+}
+
+impl Kind {
+    pub fn chatgpt(self) -> bool {
+        matches!(self, Self::ChatGptFast | Self::ChatGptBest)
+    }
 }
 
 const ANSWER: Duration = Duration::from_secs(90);
@@ -21,7 +28,8 @@ const CHECK: Duration = Duration::from_secs(25);
 
 /// The child sees only these. A key or another address in the environment could
 /// change who is billed or where the text goes.
-const ENVIRONMENT: [&str; 30] = [
+const ENVIRONMENT: [&str; 31] = [
+    "CODEX_HOME",
     "PATH",
     "PATHEXT",
     "SYSTEMROOT",
@@ -54,7 +62,7 @@ const ENVIRONMENT: [&str; 30] = [
     "LANG",
 ];
 
-fn command(program: &Path, folder: &Path) -> Command {
+pub(crate) fn command(program: &Path, folder: &Path) -> Command {
     let mut command = Command::new(program);
     command.env_clear().current_dir(folder).stderr(Stdio::null());
     for (name, value) in std::env::vars_os() {
@@ -71,18 +79,36 @@ fn command(program: &Path, folder: &Path) -> Command {
     command
 }
 
-/// Where the official installers put each program, then the PATH.
 pub fn find(kind: Kind) -> Option<PathBuf> {
-    let name = if kind == Kind::ChatGpt { "codex" } else { "claude" };
+    find_all(kind).into_iter().next()
+}
+
+/// Where the official installers put each program, then the PATH.
+pub fn find_all(kind: Kind) -> Vec<PathBuf> {
+    let name = if kind.chatgpt() { "codex" } else { "claude" };
     let mut folders = Vec::new();
+    if let Some(data) = std::env::var_os("LOCALAPPDATA").filter(|_| kind.chatgpt()) {
+        // The ChatGPT app keeps its own, up to date, in a folder for each version.
+        let mut versions: Vec<_> = std::fs::read_dir(PathBuf::from(data).join("OpenAI").join("Codex").join("bin"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| Some((std::fs::metadata(entry.path().join("codex.exe")).ok()?.modified().ok()?, entry.path())))
+            .collect();
+        versions.sort();
+        folders.extend(versions.into_iter().rev().map(|(_, folder)| folder));
+    }
     if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
         folders.push(PathBuf::from(home).join(".local").join("bin"));
     }
     if let Some(data) = std::env::var_os("APPDATA") {
         let npm = PathBuf::from(data).join("npm");
-        if kind != Kind::ChatGpt {
-            folders.push(npm.join("node_modules").join("@anthropic-ai").join("claude-code").join("bin"));
-        }
+        let modules = npm.join("node_modules");
+        folders.push(if kind.chatgpt() {
+            modules.join(r"@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin")
+        } else {
+            modules.join("@anthropic-ai").join("claude-code").join("bin")
+        });
         folders.push(npm);
     }
     if let Some(data) = std::env::var_os("LOCALAPPDATA") {
@@ -91,7 +117,7 @@ pub fn find(kind: Kind) -> Option<PathBuf> {
     }
     folders.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
     let extensions: &[&str] = if cfg!(windows) { &["exe", "cmd"] } else { &[""] };
-    folders.iter().flat_map(|folder| extensions.iter().map(move |extension| folder.join(name).with_extension(extension))).find(|path| path.is_file())
+    folders.iter().flat_map(|folder| extensions.iter().map(move |extension| folder.join(name).with_extension(extension))).filter(|path| path.is_file()).collect()
 }
 
 /// Runs to the end, or kills it when the time is over or the person stops.
@@ -138,7 +164,7 @@ fn reader(child: &mut Child) -> Result<Receiver<String>, String> {
     Ok(receive)
 }
 
-fn kill(child: &mut Child) {
+pub(crate) fn kill(child: &mut Child) {
     // A .cmd starts another process, which has to end too.
     #[cfg(windows)]
     {
@@ -167,6 +193,7 @@ pub struct Brain {
     folder: PathBuf,
     checked: bool,
     claude: Option<Claude>,
+    chat: Option<codex::Conversation>,
 }
 
 impl Drop for Brain {
@@ -178,7 +205,7 @@ impl Drop for Brain {
 impl Brain {
     /// `folder` is private to this app: its files hold only our own instructions.
     pub fn new(kind: Kind, program: PathBuf, folder: PathBuf) -> Self {
-        Self { kind, program, folder, checked: false, claude: None }
+        Self { kind, program, folder, checked: false, claude: None, chat: None }
     }
 
     pub fn kind(&self) -> Kind {
@@ -190,6 +217,7 @@ impl Brain {
         if let Some(mut claude) = self.claude.take() {
             kill(&mut claude.child);
         }
+        self.chat = None;
     }
 
     fn empty_folder(&self) -> Result<PathBuf, String> {
@@ -217,13 +245,8 @@ impl Brain {
                 let status: Value = serde_json::from_str(&text).map_err(|_| "não consegui conferir o login do Claude Code. Atualize com: claude update")?;
                 claude_plan(&status)?;
             }
-            Kind::ChatGpt => {
-                // The answer comes in the error output.
-                command.args(["login", "status"]).stdin(Stdio::null());
-                let output = command.stderr(Stdio::piped()).output().map_err(|_| "não consegui iniciar o Codex")?;
-                let text = String::from_utf8_lossy(&output.stderr).into_owned() + &String::from_utf8_lossy(&output.stdout);
-                codex_plan(&text)?;
-            }
+            // Opening it already checks.
+            Kind::ChatGptFast | Kind::ChatGptBest => {}
         }
         self.checked = true;
         Ok(())
@@ -231,18 +254,34 @@ impl Brain {
 
     /// Gets ready before the person asks, to answer sooner.
     pub fn warm(&mut self) {
-        if self.checked && self.kind != Kind::ChatGpt && self.claude.is_none() {
+        if self.kind.chatgpt() {
+            if self.chat.as_ref().is_none_or(|chat| !chat.alive()) {
+                self.chat = self.start_chat().ok();
+            }
+        } else if self.checked && self.claude.is_none() {
             self.claude = self.start_claude().ok();
         }
     }
 
     pub fn ask(&mut self, prompt: &str, stopped: &dyn Fn() -> bool) -> Result<String, String> {
         self.check(stopped)?;
-        let answer = if self.kind == Kind::ChatGpt { self.ask_codex(prompt, stopped) } else { self.ask_claude(prompt, stopped) };
+        let answer = if self.kind.chatgpt() { self.ask_chat(prompt, stopped) } else { self.ask_claude(prompt, stopped) };
         if answer.is_err() {
             self.reset();
         }
         answer
+    }
+
+    fn start_chat(&self) -> Result<codex::Conversation, String> {
+        codex::shared(&self.folder)?.conversation(plan::SYSTEM, self.kind == Kind::ChatGptBest)
+    }
+
+    fn ask_chat(&mut self, prompt: &str, stopped: &dyn Fn() -> bool) -> Result<String, String> {
+        if self.chat.as_ref().is_none_or(|chat| !chat.alive()) {
+            self.chat = Some(self.start_chat()?);
+        }
+        let schema = serde_json::from_str(&plan::schema()).map_err(|_| "formato inválido")?;
+        self.chat.as_ref().ok_or("sem conversa")?.ask(prompt, &schema, ANSWER, stopped)
     }
 
     fn start_claude(&self) -> Result<Claude, String> {
@@ -301,41 +340,6 @@ impl Brain {
             }
         }
     }
-
-    fn ask_codex(&self, prompt: &str, stopped: &dyn Fn() -> bool) -> Result<String, String> {
-        let folder = self.empty_folder()?;
-        let schema = self.folder.join("formato.json");
-        std::fs::write(&schema, plan::schema()).map_err(|_| "sem acesso à pasta do programa")?;
-        let mut command = command(&self.program, &folder);
-        command.args([
-            "exec",
-            "--json",
-            "--ephemeral",
-            "--ignore-user-config",
-            "--ignore-rules",
-            "--skip-git-repo-check",
-            "--sandbox",
-            "read-only",
-            "--web-search",
-            "disabled",
-            "--no-subagents",
-            "--effort",
-            "low",
-        ]);
-        for feature in ["shell_tool", "apps", "plugins", "hooks", "image_generation", "browser_use", "computer_use", "in_app_browser"] {
-            command.args(["--disable", feature]);
-        }
-        command.args(["-c", "forced_login_method=chatgpt", "--output-schema"]).arg(&schema).arg("-");
-        let mut answer = None;
-        let input = format!("{}\n\nNão use nenhuma ferramenta. Preencha com null os campos que a ação não usa.\n\n{prompt}", plan::SYSTEM);
-        let ok = run(command, Some(&input), ANSWER, stopped, |line| {
-            if let Some(text) = codex_line(line)? {
-                answer = Some(text);
-            }
-            Ok(())
-        })?;
-        answer.filter(|_| ok).ok_or("o Codex não respondeu. Veja se ainda há limite no seu plano".into())
-    }
 }
 
 fn claude_plan(status: &Value) -> Result<(), String> {
@@ -346,17 +350,6 @@ fn claude_plan(status: &Value) -> Result<(), String> {
         Ok(())
     } else {
         Err("o Claude Code está com chave ou outro provedor, que cobram à parte. Entre com o login do seu plano".into())
-    }
-}
-
-fn codex_plan(text: &str) -> Result<(), String> {
-    let text = text.to_lowercase();
-    if text.contains("logged in using chatgpt") {
-        Ok(())
-    } else if text.contains("not logged in") {
-        Err("entre no Codex primeiro: abra o Terminal e digite codex login".into())
-    } else {
-        Err("o Codex não está com o login do ChatGPT, e chave de API cobra à parte. Use: codex login".into())
     }
 }
 
@@ -385,24 +378,6 @@ fn claude_line(line: &str) -> Result<Option<String>, String> {
     }
 }
 
-fn codex_line(line: &str) -> Result<Option<String>, String> {
-    let Ok(event) = serde_json::from_str::<Value>(line) else { return Ok(None) };
-    let kind = event["type"].as_str().unwrap_or_default();
-    if kind == "error" || kind == "turn.failed" {
-        let text = event["message"].as_str().or(event["error"]["message"].as_str()).unwrap_or("erro no Codex");
-        return Err(format!("Codex: {}", text.chars().take(200).collect::<String>()));
-    }
-    if !kind.starts_with("item.") {
-        return Ok(None);
-    }
-    match event["item"]["type"].as_str() {
-        Some("agent_message") => Ok((kind == "item.completed").then(|| event["item"]["text"].as_str().unwrap_or_default().to_string())),
-        Some("reasoning" | "error" | "todo_list") => Ok(None),
-        // A command, a file change, a search or anything new.
-        _ => Err("o Codex tentou usar uma ferramenta própria, então parei por segurança".into()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,10 +395,6 @@ mod tests {
         ] {
             assert!(claude_plan(&status).is_err(), "{status}");
         }
-        assert!(codex_plan("WARNING: x\nLogged in using ChatGPT\n").is_ok());
-        for text in ["Not logged in", "Logged in using an API key - sk-***", ""] {
-            assert!(codex_plan(text).is_err());
-        }
     }
 
     #[test]
@@ -433,10 +404,6 @@ mod tests {
         assert!(init(json!(["Bash"]), "none").is_err() && init(json!([]), "ANTHROPIC_API_KEY").is_err() && init(Value::Null, "none").is_err());
         assert_eq!(claude_line(r#"{"type":"result","subtype":"success","is_error":false,"result":"{}"}"#), Ok(Some("{}".into())));
         assert!(claude_line(r#"{"type":"result","subtype":"success","is_error":true,"result":"limit"}"#).is_err());
-        assert_eq!(codex_line(r#"{"type":"item.completed","item":{"type":"agent_message","text":"x"}}"#), Ok(Some("x".into())));
-        for tool in ["command_execution", "file_change", "mcp_tool_call", "web_search", "novidade"] {
-            assert!(codex_line(&json!({"type": "item.started", "item": {"type": tool}}).to_string()).is_err());
-        }
     }
 
     #[cfg(unix)]

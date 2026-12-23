@@ -1,11 +1,12 @@
 ASSISTENTE OSSK (EXPERIMENTAL)
 
 ANTES DE USAR
-1. Entre no Claude Code ou no Codex com o login do seu plano:
+1. Entre com o login do seu plano em um destes:
+   - ChatGPT: instale o aplicativo do ChatGPT (com o Codex) e entre com a sua conta.
    - Claude: abra o PowerShell, cole  irm https://claude.ai/install.ps1 | iex
      Depois digite  claude  e entre com a sua conta.
-   - ChatGPT: instale o Codex e digite  codex login
-2. Abra o Assistente OSSK. Na primeira vez ele avisa sobre o microfone e baixa os modelos de voz (250 MB).
+2. Abra o Assistente OSSK. Na primeira vez ele avisa sobre o microfone.
+   Sem o ChatGPT, ele baixa os modelos de voz deste computador (250 MB).
 
 COMO USAR
 - A barra fica no alto da tela. Botão laranja: o microfone está ligado, é só falar.
@@ -38,8 +39,10 @@ O QUE ELE NÃO FAZ
   desenhos e alguns programas não informam nada.
 
 PRIVACIDADE
-- O som vira texto neste computador e não é gravado. O texto do que ele entender, inclusive de
-  quem estiver por perto, vai para o Claude ou para o ChatGPT e gasta o limite do plano.
+- Com "Voz pelo ChatGPT" ligada, o som do microfone vai para a OpenAI enquanto o botão está
+  laranja, inclusive a voz de quem estiver por perto, e gasta o limite de voz do seu plano.
+- Com ela desligada nos Ajustes, o som vira texto neste computador e não é gravado.
+- Nos dois casos, o texto do que ele entender vai para o plano escolhido.
 - Os textos da janela da frente vão para o Claude ou para o ChatGPT quando você faz um pedido.
   Feche o que for particular. Não use com banco aberto.
 - O assistente não tem servidor próprio e não guarda a conversa.

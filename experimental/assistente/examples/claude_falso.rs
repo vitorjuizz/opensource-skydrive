@@ -23,7 +23,7 @@ fn main() {
     }
 }
 
-fn answer(prompt: &Value) -> Value {
+pub fn answer(prompt: &Value) -> Value {
     let task = prompt["pedido_da_pessoa"].as_str().unwrap();
     let steps: Vec<&str> = task.split_once(':').map_or("", |(_, steps)| steps).split(';').map(str::trim).collect();
     let past = prompt["ja_feito"].as_array().unwrap();

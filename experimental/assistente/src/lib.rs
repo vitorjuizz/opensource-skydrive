@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod brain;
+pub mod codex;
 #[cfg(windows)]
 pub mod draw;
 #[cfg(windows)]
@@ -8,6 +9,7 @@ pub mod grants;
 pub mod guard;
 #[cfg(windows)]
 pub mod hands;
+pub mod live;
 pub mod local;
 #[cfg(windows)]
 pub mod look;

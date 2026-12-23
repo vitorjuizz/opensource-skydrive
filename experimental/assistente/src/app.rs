@@ -42,13 +42,15 @@ const LOG: i32 = 104;
 const STATUS: i32 = 105;
 const CAREFUL: i32 = 107;
 const SPEAK: i32 = 108;
-const MIC: i32 = 109;
+/// Hears by ChatGPT, not by this computer.
+const CALL: i32 = 109;
 /// Shows the panel. A second start of the program sends it.
 const OPEN: i32 = 110;
 /// Ends the program. The installer sends it.
 const QUIT: i32 = 111;
 const TABS: [i32; 3] = [120, 121, 122];
-const PLANS: [i32; 3] = [130, 131, 132];
+const PLANS: [i32; 4] = [130, 131, 132, 135];
+const KINDS: [Kind; 4] = [Kind::ChatGptFast, Kind::ChatGptBest, Kind::ClaudeFast, Kind::ClaudeBest];
 const PLAN_TITLE: i32 = 133;
 const PRIVACY: i32 = 134;
 const SPEEDS: [i32; 3] = [160, 161, 162];
@@ -130,6 +132,9 @@ struct State {
     /// Turned off, it closes the microphone that uses it.
     mic: Option<Arc<AtomicBool>>,
     want_mic: bool,
+    /// Hears by ChatGPT, and whether that works in this session.
+    by_call: bool,
+    call_works: bool,
     /// Words being said, and until when they stay in the bar.
     caption: Option<(String, Instant)>,
     speed: usize,
@@ -231,7 +236,7 @@ fn setting(folder: &Path, name: &str) -> Option<String> {
     std::fs::read_to_string(folder.join("preferencias.txt")).ok()?.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('=').map(Into::into))
 }
 
-fn worker(errands: Receiver<Errand>, window: Sender<ToWindow>, apps: Apps, folder: PathBuf, grants: Arc<Mutex<Store>>, news: News) {
+fn worker(errands: Receiver<Errand>, window: Sender<ToWindow>, apps: Apps, folder: PathBuf, grants: Arc<Mutex<Store>>, news: News, first: Kind) {
     let tell = |event| {
         let _ = window.send(event);
     };
@@ -240,16 +245,25 @@ fn worker(errands: Receiver<Errand>, window: Sender<ToWindow>, apps: Apps, folde
         Err(error) => return tell(ToWindow::Say(format!("Não consegui iniciar: {error}."))),
     };
     let mut mind: Option<Brain> = None;
+    let mut chosen = None;
     let mut recent: Vec<String> = Vec::new();
     let mut last = Instant::now();
+    if let Some(program) = brain::find(first) {
+        let mut ready = Brain::new(first, program, folder.clone());
+        ready.warm();
+        (mind, chosen) = (Some(ready), Some(first));
+    }
     for errand in errands {
         let mut next = Some((errand.text, errand.heard));
         while let Some((text, heard)) = next.take() {
             if last.elapsed() > Duration::from_secs(600) {
                 recent.clear();
             }
-            if mind.as_ref().is_none_or(|mind| mind.kind() != errand.kind) {
-                mind = brain::find(errand.kind).map(|program| Brain::new(errand.kind, program, folder.clone()));
+            if chosen != Some(errand.kind) || mind.is_none() {
+                chosen = Some(errand.kind);
+                // Without the chosen plan, the other one that is installed.
+                let other = if errand.kind.chatgpt() { Kind::ClaudeFast } else { Kind::ChatGptFast };
+                mind = [errand.kind, other].into_iter().find_map(|kind| Some(Brain::new(kind, brain::find(kind)?, folder.clone())));
             }
             let mut person = Someone { window: window.clone(), started: errand.started, news: news.clone(), said: String::new() };
             computer.begin(errand.started);
@@ -373,7 +387,8 @@ pub fn run() {
         let mut animations = BOOL(1);
         let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut animations).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
         let on = |name: &str| setting(&folder, name).as_deref() != Some("0");
-        let first = if brain::find(Kind::ClaudeFast).is_none() && brain::find(Kind::ChatGpt).is_some() { 2 } else { 0 };
+        let chatgpt = brain::find(Kind::ChatGptFast).is_some();
+        let first = if chatgpt { 0 } else { 2 };
         let home = setting(&folder, "barra").and_then(|text| text.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))).filter(|(x, y)| {
             let near = work_area(Some((*x, *y)));
             *x > near.left && *x < near.right && *y >= near.top && *y < near.bottom - 60
@@ -398,6 +413,8 @@ pub fn run() {
             news: news.clone(),
             mic: None,
             want_mic: on("microfone"),
+            by_call: chatgpt && on("voz_chatgpt"),
+            call_works: true,
             caption: None,
             obeyed: false,
             speed: setting(&folder, "velocidade").and_then(|value| value.parse().ok()).unwrap_or(1).min(2),
@@ -406,7 +423,7 @@ pub fn run() {
             card: None,
             busy: false,
             tab: 0,
-            plan: setting(&folder, "cerebro").and_then(|value| value.parse().ok()).unwrap_or(first).min(2),
+            plan: setting(&folder, "plano").and_then(|value| value.parse().ok()).unwrap_or(first).min(KINDS.len() - 1),
             careful: on("cuidadoso"),
             speak: setting(&folder, "voz").as_deref() == Some("1"),
             mode: Mode::Idle,
@@ -441,8 +458,9 @@ pub fn run() {
         SetTimer(Some(panel), 1, 30, None);
         let apps = Apps::default();
         let loader = apps.clone();
+        let plan = KINDS[with(|state| state.plan).unwrap_or(0)];
         std::thread::spawn(move || eyes::load_apps(&loader));
-        std::thread::spawn(move || worker(receive, send_event, apps, folder, grants, news));
+        std::thread::spawn(move || worker(receive, send_event, apps, folder, grants, news, plan));
         log("Olá! Diga ou escreva o que você quer fazer.");
         log("Exemplos: \"abrir o Bloco de Notas\", \"pesquise receitas de bolo\", \"onde fica o filtro da planilha?\".");
         if !hotkey {
@@ -477,6 +495,7 @@ pub fn run() {
             }
         }
         STOP.raise();
+        assistente::codex::close();
     }
 }
 
@@ -562,11 +581,11 @@ unsafe fn build(panel: HWND, entry: HWND, scale: f32) {
         button("Microfone (Ctrl+Alt+V)", TALK, [20.0, 500.0, 206.0, 50.0]);
         button("Parar (Esc Esc)", STOP_BUTTON, [234.0, 500.0, 206.0, 50.0]);
 
-        control(panel, w!("STATIC"), "Plano usado", 0, PLAN_TITLE, [20.0, 72.0, 420.0, 22.0], bold);
-        for (i, name) in ["Claude rápido", "Claude melhor", "ChatGPT"].into_iter().enumerate() {
-            button(name, PLANS[i], [17.0 + 142.0 * i as f32, 94.0, 142.0, 46.0]);
+        control(panel, w!("STATIC"), "Plano usado (com + pensa melhor e demora mais)", 0, PLAN_TITLE, [20.0, 72.0, 420.0, 22.0], bold);
+        for (i, name) in ["ChatGPT", "ChatGPT +", "Claude", "Claude +"].into_iter().enumerate() {
+            control(panel, w!("BUTTON"), name, press, PLANS[i], [17.0 + 107.0 * i as f32, 94.0, 107.0, 46.0], normal);
         }
-        button("Microfone", MIC, [20.0, 146.0, 420.0, 50.0]);
+        button("Voz pelo ChatGPT", CALL, [20.0, 146.0, 420.0, 50.0]);
         button("Modo cuidadoso", CAREFUL, [20.0, 198.0, 420.0, 50.0]);
         button("Responder com voz", SPEAK, [20.0, 250.0, 420.0, 50.0]);
         control(panel, w!("STATIC"), "Velocidade das ações", 0, SPEED_TITLE, [20.0, 310.0, 420.0, 22.0], bold);
@@ -585,7 +604,7 @@ unsafe fn build(panel: HWND, entry: HWND, scale: f32) {
         );
         SendMessageW(rules, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(w!("Ex.: use sempre o Chrome").as_ptr() as isize)));
         SendMessageW(rules, windows::Win32::UI::Controls::EM_LIMITTEXT, Some(WPARAM(500)), None);
-        control(panel, w!("STATIC"), "O que você fala e os textos da janela da frente vão em texto para o plano escolhido. Não use com banco aberto.", 0, PRIVACY, [20.0, 460.0, 420.0, 38.0], small);
+        control(panel, w!("STATIC"), "O que você pede e os textos da janela da frente vão para o plano escolhido. Não use com banco aberto.", 0, PRIVACY, [20.0, 460.0, 420.0, 38.0], small);
         button("Fechar o assistente", QUIT, [20.0, 500.0, 420.0, 50.0]);
 
         control(panel, w!("STATIC"), "", 0, GRANTS_NOTE, [20.0, 74.0, 420.0, 42.0], small);
@@ -638,7 +657,7 @@ fn show_tab(tab: usize) {
     with(|state| state.tab = tab);
     let groups: [&[i32]; 3] = [
         &[LOG, INPUT, SEND, TALK, STOP_BUTTON],
-        &[PLAN_TITLE, PLANS[0], PLANS[1], PLANS[2], MIC, CAREFUL, SPEAK, SPEED_TITLE, SPEEDS[0], SPEEDS[1], SPEEDS[2], RULES_TITLE, RULES, PRIVACY, QUIT],
+        &[PLAN_TITLE, PLANS[0], PLANS[1], PLANS[2], PLANS[3], CALL, CAREFUL, SPEAK, SPEED_TITLE, SPEEDS[0], SPEEDS[1], SPEEDS[2], RULES_TITLE, RULES, PRIVACY, QUIT],
         &[GRANTS_NOTE, GRANTS, REMOVE, CLEAR],
     ];
     for (i, group) in groups.into_iter().enumerate() {
@@ -722,7 +741,7 @@ fn remove_grants(all: bool) {
 
 fn draw_button(info: &DRAWITEMSTRUCT) {
     let id = info.CtlID as i32;
-    let Some((theme, scale, tab, plan, careful, speak, speed, mic)) = with(|s| (s.theme, s.scale, s.tab, s.plan, s.careful, s.speak, s.speed, s.mic.is_some())) else { return };
+    let Some((theme, scale, tab, plan, careful, speak, speed, call)) = with(|s| (s.theme, s.scale, s.tab, s.plan, s.careful, s.speak, s.speed, s.by_call)) else { return };
     let Some(c) = Canvas::on(info.hDC, scale) else { return };
     let mut buffer = [0_u16; 100];
     // SAFETY: reads the text of our own control.
@@ -738,7 +757,7 @@ fn draw_button(info: &DRAWITEMSTRUCT) {
         (Face::Pill, "", Some(i == speed))
     } else {
         match id {
-            MIC => (Face::Switch, "Fica ouvindo e entende enquanto você fala", Some(mic)),
+            CALL => (Face::Switch, "Entende melhor. Desligado, o som fica neste PC", Some(call)),
             CAREFUL => (Face::Switch, "Pede permissão antes de cada passo", Some(careful)),
             SPEAK => (Face::Switch, "Lê a resposta em voz alta", Some(speak)),
             SEND | TALK => (Face::Strong, "", None),
@@ -779,10 +798,21 @@ fn draw_grant(info: &DRAWITEMSTRUCT) {
 fn save() {
     let Some((folder, text)) = with(|s| {
         let flag = u8::from;
-        let mut text =
-            format!("aceito=1\ncerebro={}\ncuidadoso={}\nvoz={}\nmicrofone={}\nvelocidade={}\nbarra={},{}\n", s.plan, flag(s.careful), flag(s.speak), flag(s.want_mic), s.speed, s.home.0, s.home.1);
-        if setting(&s.folder, "aviso_microfone").as_deref() == Some("1") {
-            text.push_str("aviso_microfone=1\n");
+        let mut text = format!(
+            "aceito=1\nplano={}\ncuidadoso={}\nvoz={}\nmicrofone={}\nvoz_chatgpt={}\nvelocidade={}\nbarra={},{}\n",
+            s.plan,
+            flag(s.careful),
+            flag(s.speak),
+            flag(s.want_mic),
+            flag(s.by_call),
+            s.speed,
+            s.home.0,
+            s.home.1
+        );
+        for notice in ["aviso_microfone", "aviso_voz_chatgpt"] {
+            if setting(&s.folder, notice).as_deref() == Some("1") {
+                text.push_str(&format!("{notice}=1\n"));
+            }
         }
         (s.folder.clone(), text)
     }) else {
@@ -878,7 +908,7 @@ fn submit(text: String, heard: bool) {
     let instructions = text_of(RULES).chars().take(500).collect();
     with(|state| {
         state.last = text.clone();
-        let kind = [Kind::ClaudeFast, Kind::ClaudeBest, Kind::ChatGpt][state.plan];
+        let kind = KINDS[state.plan];
         state.busy = state.errands.send(Errand { text, heard, started: STOP.now(), kind, careful: state.careful, instructions }).is_ok();
         let _ = state.voice.send(String::new());
         state.answer_until = Some(Instant::now());
@@ -952,32 +982,39 @@ fn set_mic(on: bool) {
             state.words = if state.mic.is_some() { "Ligando o microfone" } else { "Fale ou escreva" }.into();
         }
     });
-    name_switches();
-    repaint(MIC);
     redraw_bar();
 }
 
 /// `false` when it will not open.
 fn start_mic(owner: Option<HWND>, folder: &Path) -> bool {
+    let by_call = with(|state| state.by_call && state.call_works) == Some(true);
     let (program, models) = voice_files(folder);
-    if !program.is_file() {
+    if !by_call && !program.is_file() {
         say("O reconhecimento de voz não foi instalado. Instale o programa de novo.");
         return false;
     }
-    if setting(folder, "aviso_microfone").as_deref() != Some("1") {
-        let text = "O microfone vai ficar ligado enquanto o botão da barra estiver laranja.\n\n\
-            • O som é entendido neste computador e não é gravado.\n\
+    let notice = if by_call { "aviso_voz_chatgpt" } else { "aviso_microfone" };
+    if setting(folder, notice).as_deref() != Some("1") {
+        let sound = if by_call {
+            "• Para entender melhor, o som do microfone vai para a OpenAI, pelo Codex, com o login do seu plano do ChatGPT, e gasta o limite de voz dele. Para o som ficar neste computador, desligue \"Voz pelo ChatGPT\" nos Ajustes."
+        } else {
+            "• O som é entendido neste computador e não é gravado."
+        };
+        let text = format!(
+            "O microfone vai ficar ligado enquanto o botão da barra estiver laranja.\n\n\
+            {sound}\n\
             • O texto do que ele entender vai para o Claude ou o ChatGPT, inclusive conversa de quem estiver por perto e som de vídeo. Isso também gasta o limite do seu plano.\n\
             • Para desligar, clique no botão laranja da barra ou use Ctrl+Alt+V.\n\n\
-            Quer deixar o microfone ligado?";
-        if message(owner, text, MB_YESNO | MB_ICONQUESTION) != IDYES {
+            Quer deixar o microfone ligado?"
+        );
+        if message(owner, &text, MB_YESNO | MB_ICONQUESTION) != IDYES {
             return false;
         }
         let file = folder.join("preferencias.txt");
         let before = std::fs::read_to_string(&file).unwrap_or_default();
-        let _ = std::fs::write(file, format!("{before}\naviso_microfone=1\n"));
+        let _ = std::fs::write(file, format!("{before}\n{notice}=1\n"));
     }
-    if !voice::missing(&models).is_empty() {
+    if !by_call && !voice::missing(&models).is_empty() {
         return download(owner, models);
     }
     let on = Arc::new(AtomicBool::new(true));
@@ -988,12 +1025,17 @@ fn start_mic(owner: Option<HWND>, folder: &Path) -> bool {
         return false;
     };
     let mine = on.clone();
-    voice::open_microphone(program, models, on, move |event| {
+    let tell = move |event| {
         // What a closed microphone still had to say does not count.
         if mine.load(Ordering::Relaxed) {
             let _ = tell.send(ToWindow::Hear(event));
         }
-    });
+    };
+    if by_call {
+        voice::open_call(folder.to_path_buf(), on, tell);
+    } else {
+        voice::open_microphone(program, models, on, tell);
+    }
     true
 }
 
@@ -1078,6 +1120,11 @@ fn hear(event: Hear) {
         Hear::Nothing => {
             with(|state| state.caption = None);
         }
+        Hear::NoCall(error) => {
+            with(|state| state.call_works = false);
+            say(&format!("A voz do ChatGPT não abriu: {error}. Por enquanto uso a voz deste computador, que entende pior. Para tentar de novo, desligue e ligue \"Voz pelo ChatGPT\" nos Ajustes."));
+            set_mic(true);
+        }
         Hear::Failed(error) => {
             with(|state| {
                 if let Some(mic) = state.mic.take() {
@@ -1088,8 +1135,6 @@ fn hear(event: Hear) {
                 }
             });
             say(&format!("Desliguei o microfone: {error}."));
-            name_switches();
-            repaint(MIC);
         }
     }
 }
@@ -1607,7 +1652,20 @@ fn command(id: i32, note: u32) {
         // Two quick clicks are two clicks.
         _ if note != BN_CLICKED && note != BN_DOUBLECLICKED => {}
         SEND => send_from(INPUT),
-        TALK | MIC => talk(),
+        TALK => talk(),
+        CALL => {
+            let open = with(|state| {
+                state.by_call = !state.by_call;
+                state.call_works = true;
+                state.mic.is_some()
+            });
+            name_switches();
+            repaint(id);
+            save();
+            if open == Some(true) {
+                set_mic(true);
+            }
+        }
         STOP_BUTTON => stop(),
         CAREFUL | SPEAK => {
             with(|state| {
@@ -1639,8 +1697,8 @@ fn command(id: i32, note: u32) {
 
 /// The names carry the state, for who listens to the screen.
 fn name_switches() {
-    let Some((careful, speak, mic)) = with(|state| (state.careful, state.speak, state.mic.is_some())) else { return };
-    for (id, name, on) in [(MIC, "Microfone aberto", mic), (CAREFUL, "Modo cuidadoso", careful), (SPEAK, "Responder com voz", speak)] {
+    let Some((careful, speak, call)) = with(|state| (state.careful, state.speak, state.by_call)) else { return };
+    for (id, name, on) in [(CALL, "Voz pelo ChatGPT", call), (CAREFUL, "Modo cuidadoso", careful), (SPEAK, "Responder com voz", speak)] {
         if let Some(control) = item(id) {
             // SAFETY: our own control.
             let _ = unsafe { SetWindowTextW(control, &HSTRING::from(format!("{name}: {}", if on { "ligado" } else { "desligado" }))) };

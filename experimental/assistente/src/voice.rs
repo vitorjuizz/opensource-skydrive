@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 pub const RATE: u32 = 16_000;
-const BLOCK: usize = 1_600; // 100 ms
+pub const BLOCK: usize = 1_600; // 100 ms
 /// Loudness of the last block, from 0 to 100, for the drawing of the voice.
 pub static LEVEL: AtomicU32 = AtomicU32::new(0);
 
@@ -47,6 +47,11 @@ const LONGEST: usize = 20 * RATE as usize;
 impl Stream {
     pub fn talking(&self) -> bool {
         self.speech >= 2
+    }
+
+    /// The last block had a voice.
+    pub fn loud(&self) -> bool {
+        self.silence == 0
     }
 
     /// Amount of speech, that tells whether two copies hold the same words.
@@ -228,6 +233,8 @@ pub enum Hear {
     Sentence(String),
     /// The sound had no words.
     Nothing,
+    /// The voice of ChatGPT does not work now, and why.
+    NoCall(String),
     Failed(String),
 }
 
@@ -544,6 +551,24 @@ pub fn microphone(on: &AtomicBool, mut block: impl FnMut(&[i16])) -> Result<(), 
         LEVEL.store(0, Ordering::Relaxed);
         if !started || waited > 300 { Err("o microfone parou de responder".into()) } else { Ok(()) }
     }
+}
+
+/// The open microphone with the voice of ChatGPT, on its own threads, until `on` is
+/// false.
+#[cfg(windows)]
+pub fn open_call(folder: PathBuf, on: Arc<AtomicBool>, tell: impl Fn(Hear) + Send + Clone + 'static) {
+    let (send, blocks) = std::sync::mpsc::channel();
+    let (mine, say) = (on.clone(), tell.clone());
+    std::thread::spawn(move || {
+        if let Err(error) = microphone(&mine, |block| drop(send.send(block.to_vec()))) {
+            say(Hear::Failed(error));
+        }
+    });
+    std::thread::spawn(move || {
+        if let Err(error) = crate::live::follow(&blocks, &on, || crate::codex::shared(&folder), &tell) {
+            tell(Hear::NoCall(error));
+        }
+    });
 }
 
 /// The open microphone, on its own thread, until `on` is false.
