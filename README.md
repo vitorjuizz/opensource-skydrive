@@ -56,3 +56,7 @@ Consulte [ARQUITETURA.md](ARQUITETURA.md) e comece pelo Marco 0: contrato de aç
 ## Divisão de trabalho
 
 Consulte [TRIAGEM-CODEX-CLAUDE-MUSE.md](TRIAGEM-CODEX-CLAUDE-MUSE.md) para as três frentes complementares: fundação técnica (Codex), governança/avaliação (Claude) e UX/produto (Muse).
+
+## Fundação técnica — Marco 0
+
+A implementação inicial está em [docs/FOUNDATION-TECHNICAL.md](docs/FOUNDATION-TECHNICAL.md). Ela inclui workspace Rust, simulator offline, policy determinística, schemas v1 e CLI segura; ainda não implementa injeção de input, rede ou modelo externo.
