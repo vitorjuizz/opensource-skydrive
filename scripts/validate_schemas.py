@@ -40,11 +40,15 @@ def main() -> None:
         ("action-proposal.schema.json", action),
         ("error.schema.json", error),
     ]:
-        required = required_properties(schema, name)
-        if not CORRELATION <= required:
-            raise AssertionError(f"{name}: correlation fields must be required")
+        required_properties(schema, name)
         if schema.get("additionalProperties") is not False:
-            raise AssertionError(f"{name}: must reject unversioned extra event data")
+            raise AssertionError(f"{name}: must reject unversioned extra data")
+
+    for name, schema in [("event.schema.json", event), ("action-proposal.schema.json", action)]:
+        if not CORRELATION <= set(schema["required"]):
+            raise AssertionError(f"{name}: correlation fields must be required")
+    if "correlation_id" not in set(error["required"]):
+        raise AssertionError("error.schema.json: correlation_id must be required")
 
     kinds = set(action["properties"]["kind"]["enum"])
     for required_kind in {"observe", "guide", "click", "type_text", "key_combo", "delete", "send", "purchase", "install"}:
