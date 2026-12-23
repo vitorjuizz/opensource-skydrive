@@ -14,9 +14,28 @@ COMO USAR
 - Clique no botão laranja, ou use Ctrl+Alt+V, para desligar e ligar o microfone.
 - Pode falar enquanto ele trabalha: "não, o outro", "agora salva". Ele muda o que está fazendo.
 - Prefere escrever? Clique no texto da barra.
-- Exemplos: "abrir o Bloco de Notas", "clique em Arquivo", "escreva uma lista de compras",
-  "onde fica o filtro da planilha?". Nas perguntas ele mostra na tela, sem clicar.
+- Exemplos sem IA, na hora:
+  "abra o perfil João Vitor"            "mostre o WhatsApp"
+  "mova o Chrome perfil João Vitor para a tela 2"
+  "clique em Salvar no perfil João Vitor"
+  "escreva Ana no campo Nome"           "pesquise bolo de fubá no perfil João Vitor"
+  "use o perfil João Vitor" (trabalha lá por 10 minutos; "use a janela da frente" volta)
+- O que precisar de raciocínio vai para o seu plano: "resuma esta página",
+  "onde fica o filtro da planilha?".
 - Arraste a barra para mudar de lugar. Os três pontos abrem conversa, ajustes e permissões.
+
+ENQUANTO VOCÊ USA O COMPUTADOR
+- Ele age por trás: seu cursor, seu teclado e a janela em uso continuam com você.
+- Se um passo só funcionar com o mouse ou o teclado, ele pergunta antes.
+- "Em segundo plano" no fim do pedido evita que qualquer janela venha para a frente.
+
+LEITURA NO CHROME
+- "Role devagar", "mais lento", "mais rápido", "pausa", "continue", "para".
+- "Acompanhe a leitura" põe uma seta na linha. "Próxima linha", "volte uma linha".
+
+ROTINAS
+- Diga "ensinar a rotina bom dia", fale um passo de cada vez e termine com "pronto".
+  Depois é só dizer "bom dia". Para revisar, editar ou remover: três pontos > Rotinas.
 
 PERMISSÕES
 - Não: ele não faz.
@@ -29,7 +48,7 @@ PERMISSÕES
 PARA PARAR
 - Esc duas vezes, em qualquer lugar.
 - Fale "para".
-- Se você mexer no mouse ou no teclado, ele espera você terminar e continua.
+- "Pausa" e "continue" seguram e retomam a tarefa.
 - O botão Parar da barra.
 
 O QUE ELE NÃO FAZ
@@ -42,9 +61,9 @@ PRIVACIDADE
 - Com "Voz pelo ChatGPT" ligada, o som do microfone vai para a OpenAI enquanto o botão está
   laranja, inclusive a voz de quem estiver por perto, e gasta o limite de voz do seu plano.
 - Com ela desligada nos Ajustes, o som vira texto neste computador e não é gravado.
-- Nos dois casos, o texto do que ele entender vai para o plano escolhido.
-- Os textos da janela da frente vão para o Claude ou para o ChatGPT quando você faz um pedido.
-  Feche o que for particular. Não use com banco aberto.
+- Pedido que precisa de IA vai em texto para o plano escolhido. Os outros ficam no computador.
+- Os textos de uma janela só vão para o Claude ou para o ChatGPT quando o pedido precisa de IA
+  e depois que você permite para aquele programa. Não use com banco aberto.
 - O assistente não tem servidor próprio e não guarda a conversa.
 
 PARA REMOVER

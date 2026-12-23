@@ -1,6 +1,6 @@
 # Assistente OSSK (experimental)
 
-Programa para Windows que ouve em português, lê os controles da janela da frente e clica, digita, rola e abre programas. Quem decide os passos é o Codex (ChatGPT) ou o Claude Code já instalado no computador, com o login do plano da pessoa.
+Programa para Windows que ouve em português, lê os controles de uma janela e clica, digita, rola e abre programas, enquanto a pessoa usa outra janela. Comandos conhecidos e rotinas rodam sem IA. Para o resto, quem decide os passos é o Codex (ChatGPT) ou o Claude Code já instalado no computador, com o login do plano da pessoa.
 
 **Exceção autorizada pelo mantenedor em 22 dez 2026, para uso no próprio computador.** Ele age antes de os gates G1 a G3 terminarem. Fica fora do workspace principal: o núcleo, a policy e o driver continuam só com leitura e guia. Não é versão pública nem prova de segurança.
 
@@ -13,13 +13,43 @@ O modelo só propõe. O código em `src/guard.rs` decide:
 | pagamento, compra, banco reconhecido, senha, código, cartão, documento | nunca |
 | enviar, publicar, apagar, instalar, confirmar, botão sem nome, terminal | cartão de permissão |
 | Modo cuidadoso, ligado de fábrica | cartão antes de cada passo |
+| usar o mouse, o teclado ou o foco da pessoa | cartão, uma vez por pedido |
+| enviar os textos de uma janela ao modelo | cartão, por programa |
 | "Permitir sempre" registrado para aquele passo | faz sem perguntar |
 | cartão respondido por outro programa, por voz ou depois de 30 s | não |
 
-- Esc duas vezes para tudo. Se a pessoa mexer no mouse ou apertar uma tecla, o passo é interrompido; o assistente espera ela parar por 1,5 s, lê a tela de novo e continua. Depois de 45 s de espera, encerra o pedido.
+- Esc duas vezes para tudo. Quando um passo usa o mouse ou o teclado e a pessoa mexe neles, o passo é interrompido; o assistente espera ela parar por 1,5 s, lê a tela de novo e continua. Depois de 45 s de espera, encerra o pedido.
 - A cada passo o alvo é lido de novo e precisa ter o mesmo papel, o mesmo nome e estar visível.
 - Texto da tela vai ao modelo como dado. Mesmo que o modelo obedeça a uma página maliciosa, as barreiras acima continuam.
 - Claude Code só é aceito com login do plano, sem ferramentas e sem MCP; o Codex, com login do ChatGPT, em conversa isolada, sem ferramentas, sem MCP e sem as instruções da pessoa. Chave de API e outro provedor são recusados.
+
+## Trabalhar por trás
+
+Clique, texto e rolagem usam a acessibilidade do Windows (UI Automation: `Invoke`, `Select`, `Toggle`, `Value`, `Scroll`), que age no controle sem mouse, teclado nem foco. O ponteiro laranja mostra o alvo, só quando ele está à vista. Se o controle não aceitar esse caminho, o assistente pede permissão antes de usar a entrada física. Uma ação que foi tentada e falhou não é repetida à mão, para não acontecer duas vezes.
+
+| Estado da janela | O que funciona |
+|---|---|
+| visível, na mesma ou em outra tela | clicar, escrever, rolar, ler por linha, mover |
+| encoberta | clicar, escrever, mover; a rolagem só aparece quando a janela volta a ser vista |
+| minimizada | abre atrás da janela em uso, sem foco, e age |
+| programa ou perfil fechado | só "abra" abre; "mostre" avisa que está fechado. Se a pessoa digitou há menos de 4 s, abre atrás |
+
+- A busca (`src/desk.rs`, `src/places.rs`) é local e sob demanda: monitores, janelas, programa, título e perfil do Chrome. O perfil vem dos dados que o Chrome publica na barra de tarefas e da lista `Local State`. Nomes são comparados pelo som, então "João Victor" acha "João Vitor".
+- Dois destinos possíveis geram uma pergunta curta.
+- O Chrome congela uma janela que nunca foi vista. Nesse caso ela é minimizada e reaberta por trás para acordar.
+- Do Chrome, a busca enxerga perfis, janelas e a aba ativa de cada janela. Abas em segundo plano não são lidas.
+- Sessão isolada do Windows foi avaliada e descartada: pede edição Pro e outro login, e um perfil do Chrome não abre em duas sessões ao mesmo tempo.
+- O modelo não recebe imagem da tela. Só recebe nomes de controles, depois do cartão, e a lista dos programas abertos, sem títulos.
+
+## Sem IA
+
+`src/local.rs` entende abrir programa ou perfil, mostrar, mover entre telas, minimizar, dizer onde está, clicar, escrever em um campo, abrir site, pesquisar, rolar, ler, esperar, pausar, continuar e parar. Rolar, mover, minimizar e controlar a leitura começam na pausa da fala, antes de a frase terminar.
+
+**Rotinas** (`src/routines.rs`): nome, apelidos e até 30 passos, cada um sendo um desses comandos. Ensina-se falando ("ensinar a rotina bom dia") ou escrevendo na aba Rotinas. O alvo é procurado na hora da execução, e cada passo passa pelas mesmas permissões. Ficam em `rotinas.dat`, cifradas para a conta da pessoa.
+
+**Leitura** (`src/reader.rs`): roda em uma thread própria. Rolagem de 12 a 300 px por segundo no maior contêiner que rola, ou uma seta que acompanha a linha. Se a página, a aba ou a janela mudou, avisa em vez de continuar em outro lugar. Sem linhas confiáveis, fica só a rolagem.
+
+`medidas.csv` guarda, sem o texto do pedido, o tempo até a primeira ação e o número de chamadas ao modelo.
 
 ## Microfone sempre ligado
 
@@ -55,6 +85,6 @@ Limite: um site pode copiar o título de outro. Quem registra "Enviar" para um t
 
 ## Montar e testar
 
-`instalador/montar.sh <pasta>` monta o instalador no Linux. O workflow `assistente experimental` instala em um Windows real, usa um substituto do modelo, confere clique, digitação, menu, navegador, recusas, cartão e parada, transcreve áudio em português e desinstala.
+`instalador/montar.sh <pasta>` monta o instalador no Linux. O workflow `assistente experimental` instala em um Windows real, usa um substituto do modelo, confere clique, digitação, navegador, recusas, cartões e parada, roda os cenários de `tests/cenarios.rs` (uma pessoa digitando sem parar enquanto o assistente age em dois perfis do Chrome), testa o Codex verdadeiro com um ChatGPT falso, transcreve áudio em português e desinstala.
 
-Ainda sem teste automático: microfone físico, pausa pelo mouse em Windows real (só em simulador), conta real do Claude e do ChatGPT, vários monitores e escalas de tela.
+Ainda sem teste automático: microfone físico, pausa pelo mouse em Windows real (só em simulador), conta real do Claude e do ChatGPT, WhatsApp de verdade, vários monitores e escalas de tela.

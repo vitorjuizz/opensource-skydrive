@@ -287,17 +287,19 @@ impl Reader {
             // The window may have moved to another place or monitor.
             page.scroller.refresh();
             let area = page.scroller.bounds.clone();
-            let lines = self.quiet.lines(root, &area)?;
+            // A line cut by the edge is not a line to read.
+            let mut lines = self.quiet.lines(root, &area)?;
+            lines.retain(|r| r.y > area.y + 1 && r.y + (r.height as i32) < area.y + area.height as i32 - 1);
             let middle = |r: &Rect| r.y + r.height as i32 / 2;
             let next = match &page.line {
                 None => lines.first(),
                 Some((now, _)) if way > 0 => lines.iter().find(|r| middle(r) > now.y + now.height as i32),
                 Some((now, _)) => lines.iter().rev().find(|r| middle(r) < now.y),
             };
-            let (low, high) = (area.y + area.height as i32 * 65 / 100, area.y + area.height as i32 * 12 / 100);
+            let low = area.y + area.height as i32 * 65 / 100;
             let (at, view) = page.scroller.position().ok_or("sem página")?;
             let more = if way > 0 { at < 99.9 } else { at > 0.1 };
-            if let Some(next) = next.filter(|r| (r.y < low || !more || way < 0) && (r.y > high || !more || way > 0)) {
+            if let Some(next) = next.filter(|r| way < 0 || r.y < low || !more) {
                 page.line = Some((next.clone(), Instant::now()));
                 page.blind = 0;
                 (self.tell)(Tell::Line(Some(next.clone())));
