@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://opensource-skydrive.local/schemas/v1/error.schema.json",
+  "type": "object",
+  "required": ["code", "message", "correlation_id"],
+  "properties": {
+    "code": { "enum": ["missing_correlation", "stale_observation", "capability_unavailable", "policy_blocked", "step_limit_reached"] },
+    "message": { "type": "string", "minLength": 1 },
+    "correlation_id": { "type": "string", "minLength": 1 }
+  },
+  "additionalProperties": false
+}
