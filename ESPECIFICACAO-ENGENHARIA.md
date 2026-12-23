@@ -127,6 +127,8 @@ Retomar **nunca** significa repetir a última ação. Volta a `Observing`, inval
 | Consequencial | enviar, publicar, comprar, instalar, deletar, assinar | aprovação local obrigatória |
 | Sensível | senha, MFA, dado financeiro/médico, permissões, chave/API | bloquear/handoff; nunca digitar autonomamente |
 
+> **Decisão de 22 dez 2026:** comprar sai da classe consequencial. Todo pagamento é bloqueado, sem aprovação possível. Consulte [POLICY-MATRIX.md](POLICY-MATRIX.md).
+
 Guardrails adicionais: limite de etapas, tempo, custo, repetição de clique, mudança de foco, taxa de digitação, escopo de janela, domínio permitido e tripwires de comando. A classificação é baseada em `kind + alvo + texto + contexto`, não apenas no que o modelo chama de risco.
 
 ## 6. Driver multiplataforma

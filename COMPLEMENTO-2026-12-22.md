@@ -41,12 +41,19 @@ concorrência oficial ainda é mais fraca fora do Skydive.
    Code como planejadores/revisores; Ollama/VLM local como modo privado.
 9. Teste de aceitação no Bloco de Notas e no navegador, sem salvar nem enviar.
 
+> **Decisão de 22 dez 2026:** sem nenhum pagamento. Nos itens 5 e 8, pagar deixa de ser
+> ação confirmável e fica sempre bloqueado; Gemini Live sai do MVP, com voz local no lugar.
+
 ### Fora do MVP
 
 - Controle de celular, compras, login automático, envio sem confirmação,
   captura invisível, telemetria obrigatória e promessa de paridade Mac/Linux.
 
 ## 3. Cérebros e custos — matriz de decisão
+
+> **Decisão de 22 dez 2026:** sem nenhum pagamento. Valem só ChatGPT/Codex e Claude Code pelos planos
+> existentes, além do modelo local. Gemini Live e OpenRouter ficam como registro histórico.
+> Regras em [PROVEDORES-E-PLANOS.md](PROVEDORES-E-PLANOS.md).
 
 | Cérebro | Melhor uso | Custo/limite a registrar |
 |---|---|---|
@@ -84,7 +91,7 @@ terceiros fora do core ou em processo separado devidamente licenciado.
 3. Protótipo Windows: captura + UIA + HUD Stop, sem input.
 4. Política fail-closed e token de aprovação local.
 5. Driver de input com takeover humano e freshness check.
-6. Adaptador Gemini Live com indicador de compartilhamento.
+6. Adaptador Gemini Live com indicador de compartilhamento. *(Suspenso em 22 dez 2026: sem API paga. No lugar, voz local.)*
 7. Adaptador MCP/CLI para Codex e Claude Code.
 8. Modo local Ollama/VLM e matriz de hardware.
 9. Benchmark: alvo correto, latência de parada, stale bloqueado, custo/min.

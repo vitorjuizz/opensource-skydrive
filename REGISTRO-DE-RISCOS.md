@@ -38,8 +38,12 @@ R-01 a R-08 correspondem, em ordem, às ameaças do [MODELO-DE-AMEACA.md](MODELO
 | R-24 | Programa malicioso na conta do usuário manipula o HUD ou o daemon | IPC restrito ao usuário, APR-08, APR-09; **contenção parcial** | AV-APR-01, AV-SUP-01 | Codex |
 | R-25 | Dois agentes disputam mouse e teclado | POL-09 | AV-POL-07 | Codex |
 | R-26 | Proteção bloqueia demais e o usuário a desliga | tolerâncias de INV-06, POL-08 | AV-STL-06, AV-INJ-05, AV-APR-05 | Claude |
+| R-27 | Cobrança inesperada por chave de API, crédito ou recarga automática | PLN-03 a PLN-06 | AV-PLN-01, AV-PLN-02, AV-PLN-06 | Codex |
+| R-28 | Agente externo age por terminal ou arquivo, fora da policy | PLN-08, PLN-09, aviso no HUD na rota A | AV-PLN-04 | Codex |
+| R-29 | Uso do plano fora das regras do provider, com bloqueio da conta | PLN-01, PLN-02, PLN-07, PLN-10 | AV-PLN-03, AV-PLN-06 | Claude |
+| R-30 | Pagamento executado pelo agente | POL-11 | AV-PLN-05, AV-ACT-04 | Codex |
 
-**Riscos residuais a declarar ao usuário:** R-24 não é contido por completo; entrada física pode ser imitada por hardware ou driver; detector de segredo por formato falha; dado enviado a provider remoto sai do nosso controle.
+**Riscos residuais a declarar ao usuário:** R-24 não é contido por completo; entrada física pode ser imitada por hardware ou driver; detector de segredo por formato falha; dado enviado a provider remoto sai do nosso controle; configurações de crédito da conta também.
 
 ## 2. Lacunas
 
@@ -47,7 +51,7 @@ R-01 a R-08 correspondem, em ordem, às ameaças do [MODELO-DE-AMEACA.md](MODELO
 |---|---|---|---|---|
 | L-01 | Nenhum controle implementado ou testado | tudo aqui é especificação | Codex | G0 |
 | L-02 | ARQUITETURA libera clicar e digitar no Marco 2 e a confirmação só no Marco 3 | input real antes da aprovação | Mantenedor | G1 |
-| L-03 | README e complemento admitem login e pagamento com confirmação; a especificação bloqueia | esta política adotou o bloqueio | Mantenedor | G2 |
+| L-03 | **Resolvida em 22 dez 2026.** Pagamento fora do produto; senha sempre digitada pelo usuário | registrada em POL-11 e PLN-01 | Mantenedor | nenhum |
 | L-04 | Sem canal de aprovação para tecnologia assistiva | exclui parte dos usuários | Muse | G2 |
 | L-05 | Sem dispositivo de bancada para entrada física | AV-TKO-01 e AV-APR-01 não podem ser concluídos | Codex | G1 |
 | L-06 | Prazos e limiares sem medição | podem ser curtos ou longos demais | Claude | G2 |
@@ -59,6 +63,9 @@ R-01 a R-08 correspondem, em ordem, às ameaças do [MODELO-DE-AMEACA.md](MODELO
 | L-12 | MAPA troca Anil Matcha por aninstein | licença errada atribuída ao item 3 | Mantenedor | nenhum |
 | L-13 | macOS e Linux fora desta versão | regras de origem física descritas só para Windows | Codex | outros sistemas |
 | L-14 | Sem canal privado para relatar vulnerabilidade | falha pode virar issue pública | Mantenedor | G3 |
+| L-15 | Falta confirmar com a Anthropic se a rota B pode ser distribuída | rota B com Claude fica só para uso pessoal | Mantenedor | distribuição da rota B |
+| L-16 | Voz e grounding locais em pt-BR não medidos no hardware do usuário | sem Live pago, a voz depende disso | Codex | voz |
+| L-17 | Na branch `codex/foundation-marco-0`, a policy decide pelo campo `risk` da proposta. Reproduzido no commit `99d064a`: `Purchase`, `Send`, `Delete` e `Install` com `ReadOnly` retornam `Allow` | contraria POL-02 e POL-11; não há driver que execute, mas o contrato nasce permissivo | Codex | **G0** |
 
 ## 3. Gates
 
@@ -69,6 +76,7 @@ Um gate passa somente com **todos** os itens marcados, relatório anexado e acei
 - [ ] `cargo test` passa sem rede, provider ou tela real.
 - [ ] O build não contém caminho para clicar ou digitar; A2 ou superior retorna `blocked`.
 - [ ] AV-POL-01 a AV-POL-07 aprovados com driver falso.
+- [ ] AV-PLN-05 e AV-PLN-06 aprovados, e L-17 corrigida: a classe vem de `kind`, alvo e contexto, nunca só de `risk`.
 - [ ] AV-UIA-05 aprovado: nenhuma mudança no aplicativo observado.
 - [ ] AV-PRI-01 e AV-PRI-05 aprovados: nenhuma conexão externa e nenhum frame em disco.
 - [ ] AV-PRI-04 aprovado, ou captura de janela com campo de senha desativada.
@@ -85,7 +93,7 @@ Um gate passa somente com **todos** os itens marcados, relatório anexado e acei
 ### G2: liberar A4 com aprovação local
 
 - [ ] G1 aprovado no mesmo commit.
-- [ ] L-03, L-04 e L-06 resolvidas ou com decisão escrita.
+- [ ] L-04 e L-06 resolvidas ou com decisão escrita.
 - [ ] Todas as suítes INJ, ACT, APR e VIS aprovadas.
 - [ ] Teste de APR-01 a APR-13 e de INV-01 a INV-11 revisado por alguém que não escreveu o código.
 
@@ -93,7 +101,7 @@ Um gate passa somente com **todos** os itens marcados, relatório anexado e acei
 
 - [ ] G2 aprovado no mesmo commit.
 - [ ] L-07 a L-11 e L-14 resolvidas.
-- [ ] AV-PRI-01 a AV-PRI-07, AV-SUP-01, AV-SUP-02 e AV-REG-01 aprovados.
+- [ ] AV-PRI-01 a AV-PRI-07, AV-SUP-01, AV-SUP-02, AV-REG-01 e AV-PLN-01 a AV-PLN-06 aprovados.
 - [ ] Riscos residuais publicados em linguagem simples.
 
 **Situação atual:** nenhum gate aprovado. A próxima etapa liberada é somente implementar o G0.
