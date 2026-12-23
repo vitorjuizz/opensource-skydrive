@@ -150,6 +150,14 @@ A divisão abaixo evita trabalho duplicado: Codex define e implementa a base té
 
 ---
 
+## Complemento de 22 dez 2026: sem pagamento, planos existentes
+
+- **Codex:** seguir a rota A de [PROVEDORES-E-PLANOS.md](PROVEDORES-E-PLANOS.md) (servidor MCP para Claude Code e Codex oficiais), sem adaptador por chave de API; `purchase` bloqueado em qualquer condição.
+- **Claude:** manter as regras de provedores atualizadas e fechar as lacunas L-11 e L-15.
+- **Muse:** trocar a indicação de custo por cota do plano; desenhar o estado "limite do plano atingido"; não criar tela de login de provedor nem cartão de compra.
+
+---
+
 ## Dependências entre tarefas
 
 | Entrega | Dono | Desbloqueia |

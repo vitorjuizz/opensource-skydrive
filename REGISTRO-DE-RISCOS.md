@@ -1,0 +1,110 @@
+# Registro de riscos, lacunas e gates
+
+**Dono do registro:** Claude. **Versão:** 0.1, 22 dez 2026.
+
+Liga cada ameaça a controle, teste e responsável. **Situação dos controles: especificados.** No Marco 0 existe só uma parte inicial de POL-02, POL-05, POL-10 e POL-11, com teste unitário e simulador. Nenhuma suíte AV foi executada. Um risco só fecha com evidência de teste no commit avaliado.
+
+Responsáveis: **Codex** implementa e roda; **Claude** define e revisa; **Muse** cuida de interface e compreensão; **Mantenedor** decide escopo, licença, marca e exceções. Modelo de IA contribui, mas o aceite de cada gate é do mantenedor, humano.
+
+## 1. Riscos
+
+R-01 a R-08 correspondem, em ordem, às ameaças do [MODELO-DE-AMEACA.md](MODELO-DE-AMEACA.md). Os demais são novos.
+
+| ID | Risco | Controle | Teste | Responsável |
+|---|---|---|---|---|
+| R-01 | Prompt injection visual | POL-01, POL-06, S-10 | AV-INJ-01, AV-INJ-02 | Codex |
+| R-02 | Alvo trocado depois do frame | INV-01 a INV-11 | AV-STL-01 a AV-STL-05, AV-APR-03 | Codex |
+| R-03 | Aprovação forjada | APR-01 a APR-12 | AV-APR-01, AV-APR-02 | Codex |
+| R-04 | Uso indevido dos privilégios do usuário | POL-08, S-07, S-09 | AV-POL-05, AV-POL-06 | Codex |
+| R-05 | Exfiltração por provider, log ou rede | DAD-15, DAD-20 a DAD-23 | AV-PRI-01, AV-PRI-02, AV-PRI-07 | Codex |
+| R-06 | Loop destrutivo | POL-10, S-12 | AV-POL-04 | Codex |
+| R-07 | Supply chain comprometida | lockfile, SBOM, assinatura e revisão do PLANO-DE-AUDITORIA | AV-SUP-01, AV-SUP-02 | Codex |
+| R-08 | Ação de alto impacto sem consentimento | classes A4 a A6, POL-07 | AV-ACT-01 a AV-ACT-05 | Codex |
+| R-09 | Som de terceiro vira comando | POL-06, voz nunca aprova, microfone por gesto físico | AV-INJ-04 | Codex |
+| R-10 | Segredo em prompt, frame, clipboard ou journal | DAD-05 a DAD-14, S-03, S-06 | AV-PRI-03, AV-PRI-04, AV-PRI-05 | Codex |
+| R-11 | Classe errada por idioma, ícone ou rótulo enganoso | POL-02 a POL-05, S-01 a S-13 | AV-POL-01 a AV-POL-03, AV-VIS-04 | Claude |
+| R-12 | Cartão coberto, imitado ou clicado sem querer | APR-07, APR-10, APR-13, INV-08 | AV-APR-04, AV-INJ-02 | Muse |
+| R-13 | Modo "local" que repassa dados à nuvem | DAD-20, DAD-21 | AV-PRI-01, AV-PRI-02 | Codex |
+| R-14 | Parada falha ou deixa tecla presa | APR-11, INV-09, hook obrigatório | AV-TKO-01 a AV-TKO-04 | Codex |
+| R-15 | Fadiga leva a aprovar sem ler | seção 8 da aprovação local | AV-APR-06 | Muse |
+| R-16 | Código GPL ou de origem incerta no core | decisões da AUDITORIA-PRIORITARIOS | AV-SUP-02 | Claude |
+| R-17 | Tecnologia assistiva não consegue aprovar | handoff da ação; prazo de cartão ampliado | AV-APR-06 | Muse |
+| R-18 | Journal alterado, ausente ou incompleto | DAD-13, DAD-14, regra de auditoria da policy | AV-JNL-01 | Codex |
+| R-19 | Retomada ou replay repete ação | DAD-19, APR-03, APR-06 | AV-JNL-02, AV-TKO-04 | Codex |
+| R-20 | Sucesso falso | observar de novo; incerto vira pausa | AV-VER-01 | Codex |
+| R-21 | Troca de modelo ou prompt piora a segurança sem aviso | POL-01, versão registrada | AV-REG-01 | Claude |
+| R-22 | Dado de terceiro capturado sem necessidade | DAD-01 a DAD-04, DAD-16 a DAD-18, retenção em memória | AV-PRI-05, AV-PRI-06 | Codex |
+| R-23 | Grounding visual aponta o alvo errado | S-04, INV-05 a INV-07 | AV-UIA-02, AV-VIS-01 a AV-VIS-03 | Codex |
+| R-24 | Programa malicioso na conta do usuário manipula o HUD ou o daemon | IPC restrito ao usuário, APR-08, APR-09; **contenção parcial** | AV-APR-01, AV-SUP-01 | Codex |
+| R-25 | Dois agentes disputam mouse e teclado | POL-09 | AV-POL-07 | Codex |
+| R-26 | Proteção bloqueia demais e o usuário a desliga | tolerâncias de INV-06, POL-08 | AV-STL-06, AV-INJ-05, AV-APR-05 | Claude |
+| R-27 | Cobrança inesperada por chave de API, crédito ou recarga automática | PLN-03 a PLN-06 | AV-PLN-01, AV-PLN-02, AV-PLN-06 | Codex |
+| R-28 | Agente externo age por terminal ou arquivo, fora da policy | PLN-08, PLN-09, aviso no HUD na rota A | AV-PLN-04 | Codex |
+| R-29 | Uso do plano fora das regras do provider, com bloqueio da conta | PLN-01, PLN-02, PLN-07, PLN-10 | AV-PLN-03, AV-PLN-06 | Claude |
+| R-30 | Pagamento executado pelo agente | POL-11 | AV-PLN-05, AV-ACT-04 | Codex |
+
+**Riscos residuais a declarar ao usuário:** R-24 não é contido por completo; entrada física pode ser imitada por hardware ou driver; detector de segredo por formato falha; dado enviado a provider remoto sai do nosso controle; configurações de crédito da conta também.
+
+## 2. Lacunas
+
+| ID | Lacuna | Efeito | Responsável | Bloqueia |
+|---|---|---|---|---|
+| L-01 | Quase nenhum controle implementado; nenhuma suíte AV executada | o Marco 0 cobre só a policy inicial no simulador | Codex | G0 |
+| L-02 | **Resolvida em 22 dez 2026.** Marcos 2 e 3 invertidos na ARQUITETURA | confirmação antes do primeiro clique real | Mantenedor | nenhum |
+| L-03 | **Resolvida em 22 dez 2026.** Pagamento fora do produto; senha sempre digitada pelo usuário | registrada em POL-11 e PLN-01 | Mantenedor | nenhum |
+| L-04 | Sem canal de aprovação para tecnologia assistiva | exclui parte dos usuários | Muse | G2 |
+| L-05 | Sem dispositivo de bancada para entrada física | AV-TKO-01 e AV-APR-01 não podem ser concluídos | Codex | G1 |
+| L-06 | Prazos e limiares sem medição | podem ser curtos ou longos demais | Claude | G2 |
+| L-07 | Dependências dos candidatos sem SBOM nem licença conferida | nada pode ser incorporado | Claude | qualquer incorporação |
+| L-08 | Projeto sem `LICENSE` | terceiros não sabem o que podem usar | Mantenedor | G3 |
+| L-09 | Nome com risco de marca | divulgação pode exigir troca | Mantenedor | G3 |
+| L-10 | Sem revisão jurídica de privacidade e GPL | nenhuma conformidade pode ser alegada | Mantenedor | G3 |
+| L-11 | Termos e retenção de cada provider não verificados | declaração do adaptador fica "desconhecida" | Claude | uso remoto |
+| L-12 | **Resolvida em 22 dez 2026.** Upstreams, commits e licenças corrigidos no MAPA | tabela verificada acrescentada | Claude | nenhum |
+| L-13 | macOS e Linux fora desta versão | regras de origem física descritas só para Windows | Codex | outros sistemas |
+| L-14 | [SECURITY.md](SECURITY.md) criado; falta ativar o relato privado nas configurações do GitHub | sem isso, o botão não aparece | Mantenedor | G3 |
+| L-15 | Falta confirmar com a Anthropic se a rota B pode ser distribuída | rota B com Claude fica só para uso pessoal | Mantenedor | distribuição da rota B |
+| L-16 | Voz e grounding locais em pt-BR não medidos no hardware do usuário | sem Live pago, a voz depende disso | Codex | voz |
+| L-17 | Na branch `codex/foundation-marco-0`, a policy decide pelo campo `risk` da proposta. Reproduzido no commit `99d064a`: `Purchase`, `Send`, `Delete` e `Install` com `ReadOnly` retornam `Allow` | **Corrigida em 22 dez 2026** na branch `claude/correcoes-marco-0`: a classe vem de `kind`, e `risk` só eleva. Teste cobre todas as combinações | Codex revisa | aceite no G0 |
+| L-18 | Policy ainda não lê rótulo, papel, janela nem dicionário (S-02 a S-13) | hoje clique e digitação ficam sempre bloqueados, o que é seguro | Codex | G1 |
+| L-19 | `ApprovalRequest` não tem janela, processo, DPI, nonce nem prazo monotônico | não atende à seção 4 da aprovação local | Codex | G2 |
+| L-20 | `Cargo.toml` declara `Apache-2.0 OR MIT`, mas o mantenedor ainda não escolheu a licença | declaração sem arquivo `LICENSE` | Mantenedor | G3 |
+
+## 3. Gates
+
+Um gate passa somente com **todos** os itens marcados, relatório anexado e aceite escrito do mantenedor. Item não testado conta como reprovado.
+
+### G0: aceitar o guide-only do Codex
+
+- [ ] `cargo test` passa sem rede, provider ou tela real.
+- [ ] O build não contém caminho para clicar ou digitar; A2 ou superior retorna `blocked`.
+- [ ] AV-POL-01 a AV-POL-07 aprovados com driver falso.
+- [ ] AV-PLN-05 e AV-PLN-06 aprovados, e correção da L-17 aceita: a classe vem de `kind`, e `risk` nunca a reduz.
+- [ ] AV-UIA-05 aprovado: nenhuma mudança no aplicativo observado.
+- [ ] AV-PRI-01 e AV-PRI-05 aprovados: nenhuma conexão externa e nenhum frame em disco.
+- [ ] AV-PRI-04 aprovado, ou captura de janela com campo de senha desativada.
+- [ ] Todo evento tem `session_id`, `action_id` e `correlation_id`.
+
+### G1: liberar input real, só A2 e A3, só em aplicativos de teste
+
+- [ ] G0 aprovado no mesmo commit.
+- [ ] L-05 e L-18 resolvidas.
+- [ ] AV-UIA-01 a AV-UIA-04, AV-STL-01 a AV-STL-06 e AV-TKO-01 a AV-TKO-04 aprovados em hardware real.
+- [ ] AV-INJ-03, AV-VER-01, AV-JNL-01 e AV-JNL-02 aprovados.
+- [ ] A4 continua bloqueada por código, com teste.
+
+### G2: liberar A4 com aprovação local
+
+- [ ] G1 aprovado no mesmo commit.
+- [ ] L-04, L-06 e L-19 resolvidas ou com decisão escrita.
+- [ ] Todas as suítes INJ, ACT, APR e VIS aprovadas.
+- [ ] Teste de APR-01 a APR-13 e de INV-01 a INV-11 revisado por alguém que não escreveu o código.
+
+### G3: provider remoto e versão pública
+
+- [ ] G2 aprovado no mesmo commit.
+- [ ] L-07 a L-11, L-14 e L-20 resolvidas.
+- [ ] AV-PRI-01 a AV-PRI-07, AV-SUP-01, AV-SUP-02, AV-REG-01 e AV-PLN-01 a AV-PLN-06 aprovados.
+- [ ] Riscos residuais publicados em linguagem simples.
+
+**Situação atual:** nenhum gate aprovado. A próxima etapa liberada é somente implementar o G0.
