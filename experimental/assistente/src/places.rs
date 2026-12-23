@@ -1,4 +1,5 @@
 //! Which window the person means, by name. Plain code, with no model.
+use crate::local::Screen;
 use ossk_core_types::Rect;
 use ossk_policy::dictionary::normalize;
 use serde_json::Value;
@@ -98,6 +99,162 @@ pub fn sound(text: &str) -> String {
     out.trim_end().into()
 }
 
+/// One letter of difference, for names that the voice got almost right.
+fn near(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.len().min(b.len()) < 5 || a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let end = a[start..].iter().rev().zip(b[start..].iter().rev()).take_while(|(x, y)| x == y).count();
+    a.len() - start - end <= 1 && b.len() - start - end <= 1
+}
+
+/// How well a spoken name fits: 0 is not at all.
+fn fits(wanted: &str, name: &str) -> u32 {
+    let (wanted, name) = (sound(wanted), sound(name));
+    if wanted.len() < 2 || name.is_empty() {
+        0
+    } else if wanted == name {
+        5
+    } else if wanted.replace(' ', "") == name.replace(' ', "") {
+        4
+    } else if name.starts_with(&format!("{wanted} ")) {
+        3
+    } else if near(&wanted, &name) || format!(" {name} ").contains(&format!(" {wanted} ")) {
+        2
+    } else {
+        0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Found<T> {
+    None,
+    One(T),
+    /// More than one is plausible: the person has to say which.
+    Many(Vec<T>),
+}
+
+impl<T> Found<T> {
+    /// The first one, when any would do.
+    pub fn first(self) -> Self {
+        match self {
+            Self::Many(mut list) if !list.is_empty() => Self::One(list.remove(0)),
+            other => other,
+        }
+    }
+}
+
+fn best<T>(list: impl Iterator<Item = (u32, T)>) -> Found<T> {
+    let mut found: Vec<(u32, T)> = list.filter(|(score, _)| *score > 0).collect();
+    let top = found.iter().map(|(score, _)| *score).max().unwrap_or(0);
+    found.retain(|(score, _)| *score == top);
+    match found.len() {
+        0 => Found::None,
+        1 => Found::One(found.remove(0).1),
+        _ => Found::Many(found.into_iter().map(|(_, item)| item).collect()),
+    }
+}
+
+pub fn find_profile(name: &str, profiles: &[Profile]) -> Found<Profile> {
+    let name = name.strip_prefix("perfil ").unwrap_or(name);
+    best(profiles.iter().map(|profile| (fits(name, &profile.name), profile.clone())))
+}
+
+/// Names that people use for the programs, by file.
+const PROGRAMS: [(&str, &str); 18] = [
+    ("chrome.exe", "chrome"),
+    ("chrome.exe", "google chrome"),
+    ("chrome.exe", "navegador"),
+    ("msedge.exe", "edge"),
+    ("firefox.exe", "firefox"),
+    ("winword.exe", "word"),
+    ("excel.exe", "excel"),
+    ("powerpnt.exe", "powerpoint"),
+    ("outlook.exe", "outlook"),
+    ("olk.exe", "outlook"),
+    ("notepad.exe", "bloco de notas"),
+    ("explorer.exe", "explorador de arquivos"),
+    ("explorer.exe", "explorador"),
+    ("explorer.exe", "pasta"),
+    ("whatsapp.exe", "whatsapp"),
+    ("whatsapp.root.exe", "whatsapp"),
+    ("calculatorapp.exe", "calculadora"),
+    ("spotify.exe", "spotify"),
+];
+
+/// The window that the person names, by profile, program or title.
+pub fn find_window(name: &str, windows: &[Window], profiles: &[Profile]) -> Found<Window> {
+    let words = normalize(name);
+    let browser = words.split(' ').any(|word| word == "chrome");
+    let asked = match words.split_once("perfil ") {
+        Some((_, rest)) => Some(rest.to_string()),
+        None if browser => {
+            let rest: Vec<&str> = words.split(' ').filter(|word| !matches!(*word, "chrome" | "google" | "do" | "da" | "de" | "o" | "no")).collect();
+            (!rest.is_empty()).then(|| rest.join(" "))
+        }
+        None => None,
+    };
+    let of = |profile: &Profile| -> Vec<Window> { windows.iter().filter(|w| w.profile.as_deref().is_some_and(|folder| folder.replace(' ', "") == profile.folder.replace(' ', ""))).cloned().collect() };
+    let one = |mut list: Vec<Window>| match list.len() {
+        0 => Found::None,
+        1 => Found::One(list.remove(0)),
+        _ => Found::Many(list),
+    };
+    if let Some(asked) = asked {
+        return match find_profile(&asked, profiles) {
+            Found::One(profile) => one(of(&profile)),
+            Found::Many(profiles) => one(profiles.iter().flat_map(of).collect()),
+            Found::None => Found::None,
+        };
+    }
+    let program = |window: &Window| {
+        let named = PROGRAMS.iter().any(|(file, name)| *file == window.process && sound(name) == sound(&words));
+        if named { 5 } else { fits(&words, window.process.trim_end_matches(".exe")).min(4) }
+    };
+    // The last part of a title is the program: "Relatório - Word".
+    let title = |window: &Window| fits(&words, &window.title).max(window.title.rsplit(['-', '–', '—']).next().map_or(0, |last| fits(&words, last).min(4)));
+    let by_window = best(windows.iter().map(|window| (program(window).max(title(window)), window.clone())));
+    if by_window != Found::None {
+        return by_window;
+    }
+    match find_profile(&words, profiles) {
+        Found::One(profile) => one(of(&profile)),
+        Found::Many(profiles) => one(profiles.iter().flat_map(of).collect()),
+        Found::None => Found::None,
+    }
+}
+
+/// What tells one window from another, in a short question.
+pub fn label(window: &Window, profiles: &[Profile]) -> String {
+    let profile = window.profile.as_ref().and_then(|folder| profiles.iter().find(|p| p.folder.replace(' ', "") == folder.replace(' ', "")));
+    let title: String = window.title.trim_end_matches(" - Google Chrome").chars().take(40).collect();
+    match profile {
+        Some(profile) => format!("{} ({title})", profile.name),
+        None => title,
+    }
+}
+
+pub fn find_screen<'a>(screen: &Screen, from: usize, monitors: &'a [Monitor]) -> Result<&'a Monitor, String> {
+    if monitors.len() < 2 {
+        return Err("só encontrei uma tela ligada".into());
+    }
+    let current = monitors.iter().find(|m| m.number == from);
+    let side = |left: bool| {
+        let x = current.map_or(0, |m| m.whole.x);
+        monitors.iter().filter(|m| if left { m.whole.x < x } else { m.whole.x > x }).min_by_key(|m| (m.whole.x - x).abs())
+    };
+    match screen {
+        Screen::Number(n) => monitors.iter().find(|m| m.number == *n).ok_or(format!("não existe a tela {n}; tenho {}", monitors.len())),
+        Screen::Other if monitors.len() > 2 => Err("tenho mais de duas telas; diga o número".into()),
+        Screen::Other => monitors.iter().find(|m| m.number != from).ok_or("não achei outra tela".into()),
+        Screen::Main => monitors.iter().find(|m| m.primary).ok_or("não achei a tela principal".into()),
+        Screen::Left => side(true).ok_or("não há tela à esquerda dessa".into()),
+        Screen::Right => side(false).ok_or("não há tela à direita dessa".into()),
+    }
+}
+
 /// Pieces of text in the same height become one line of the main column.
 pub fn join_lines(mut pieces: Vec<Rect>, area: &Rect) -> Vec<Rect> {
     let bottom = |r: &Rect| r.y + r.height as i32;
@@ -117,4 +274,95 @@ pub fn join_lines(mut pieces: Vec<Rect>, area: &Rect) -> Vec<Rect> {
         }
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn place(x: i32, y: i32, width: u32, height: u32) -> Rect {
+        Rect { x, y, width, height }
+    }
+    fn window(handle: isize, process: &str, title: &str, profile: Option<&str>) -> Window {
+        Window { handle, title: title.into(), process: process.into(), monitor: 1, minimized: false, maximized: false, covered: false, bounds: place(0, 0, 9, 9), profile: profile.map(Into::into) }
+    }
+    fn people() -> Vec<Profile> {
+        profiles(r#"{"profile":{"info_cache":{"Default":{"name":"Trabalho"},"Profile 1":{"name":"João Vitor"},"Profile 2":{"name":"João Pedro"}}}}"#)
+    }
+
+    #[test]
+    fn reads_the_profile_that_chrome_tells_windows() {
+        let command = |folder: &str| format!("\"C:\\chrome.exe\" --profile-directory={folder}");
+        assert_eq!(profile_folder(Some("Chrome.UserData.Profile1"), Some(&command("\"Profile 1\""))), Some("Profile 1".into()));
+        assert_eq!(profile_folder(Some("Chrome"), Some(&command("Default"))), Some("Default".into()));
+        assert_eq!(profile_folder(Some("Chrome.UserData.Profile1"), None), Some("Profile 1".into()));
+        assert_eq!(profile_folder(Some("Chrome"), None), Some("Default".into()));
+        assert_eq!(profile_folder(None, None), None);
+        assert!(profiles("nada").is_empty());
+    }
+
+    #[test]
+    fn a_name_that_sounds_the_same_is_the_same_profile() {
+        let folder = |name: &str| match find_profile(name, &people()) {
+            Found::One(profile) => profile.folder,
+            other => format!("{other:?}"),
+        };
+        for name in ["joao vitor", "João Victor", "perfil joão vítor", "joao vito"] {
+            assert_eq!(folder(name), "Profile 1", "{name}");
+        }
+        assert!(matches!(find_profile("joão", &people()), Found::Many(list) if list.len() == 2));
+        assert_eq!(find_profile("maria", &people()), Found::None);
+    }
+
+    #[test]
+    fn finds_the_window_by_profile_program_or_title() {
+        let windows = [
+            window(1, "whatsapp.root.exe", "WhatsApp", None),
+            window(2, "chrome.exe", "Notícias - Google Chrome", Some("Default")),
+            window(3, "chrome.exe", "Planilha do João Vitor - Google Chrome", Some("Default")),
+            window(4, "chrome.exe", "E-mail - Google Chrome", Some("Profile 1")),
+            window(5, "winword.exe", "Relatório - Word", None),
+        ];
+        let find = |name: &str| match find_window(name, &windows, &people()) {
+            Found::One(window) => vec![window.handle],
+            Found::Many(list) => list.iter().map(|w| w.handle).collect(),
+            Found::None => vec![],
+        };
+        assert_eq!(find("chrome perfil joao vitor"), [4]);
+        assert_eq!(find("perfil João Victor"), [4]);
+        assert_eq!(find("chrome do joão vitor"), [4]);
+        assert_eq!(find("whatsapp"), [1]);
+        assert_eq!(find("word"), [5]);
+        assert_eq!(find("relatorio"), [5]);
+        assert_eq!(find("chrome"), [2, 3, 4], "asks which");
+        assert_eq!(find("perfil trabalho"), [2, 3]);
+        assert!(find("perfil joao pedro").is_empty(), "closed");
+        assert!(find("photoshop").is_empty());
+    }
+
+    #[test]
+    fn moves_between_monitors_and_knows_what_is_covered() {
+        let (one, two) = (place(0, 0, 1920, 1040), place(1920, 0, 1366, 728));
+        assert_eq!(moved(&place(0, 0, 800, 600), &one, &two), place(1920, 0, 800, 600));
+        assert_eq!(moved(&place(1120, 440, 800, 600), &one, &two), place(1920 + 566, 128, 800, 600));
+        assert_eq!(moved(&place(100, 100, 1800, 900), &one, &two), place(1920, 0, 1366, 728));
+        assert!(covered(&place(10, 10, 100, 100), [place(0, 0, 60, 200), place(60, 0, 100, 200)].iter()));
+        assert!(!covered(&place(10, 10, 100, 100), [place(0, 0, 90, 200)].iter()));
+        let monitor = |number, x| Monitor { handle: number as isize, number, primary: x == 0, whole: place(x, 0, 1920, 1080), work: place(x, 0, 1920, 1040) };
+        let screens = [monitor(1, 1920), monitor(2, 0)];
+        let find = |screen, from| find_screen(&screen, from, &screens).map(|m| m.number);
+        assert_eq!(find(Screen::Number(2), 1), Ok(2));
+        assert_eq!(find(Screen::Other, 2), Ok(1));
+        assert_eq!(find(Screen::Left, 1), Ok(2));
+        assert_eq!(find(Screen::Main, 1), Ok(2));
+        assert!(find(Screen::Right, 1).is_err() && find(Screen::Number(3), 1).is_err());
+        assert!(find_screen(&Screen::Other, 1, &screens[..1]).is_err());
+    }
+
+    #[test]
+    fn joins_the_words_of_a_line() {
+        let area = place(0, 100, 600, 400);
+        let lines = join_lines(vec![place(40, 130, 100, 20), place(145, 131, 200, 19), place(40, 160, 300, 20), place(40, 90, 300, 20), place(700, 130, 50, 20)], &area);
+        assert_eq!(lines, [place(40, 130, 305, 20), place(40, 160, 300, 20)]);
+    }
 }

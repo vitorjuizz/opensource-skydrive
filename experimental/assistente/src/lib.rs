@@ -19,4 +19,7 @@ pub mod places;
 pub mod plan;
 #[cfg(windows)]
 pub mod quiet;
+#[cfg(windows)]
+pub mod reader;
+pub mod routines;
 pub mod voice;

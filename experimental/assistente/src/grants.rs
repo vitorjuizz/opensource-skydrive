@@ -82,7 +82,7 @@ pub fn scope(action: &Action, element: Option<&AccessibleElement>, window: Optio
             let host = address.strip_prefix("https://")?.split(['/', '?', '#']).next()?.to_lowercase();
             return make(&["site", &host], format!("Abrir páginas de {host}"));
         }
-        Action::SwitchWindow(_) => return make(&["janela"], "Trazer para a frente uma janela já aberta".into()),
+        Action::SwitchWindow(_) | Action::Bring(_) | Action::MoveTo { .. } | Action::Arrange(_) => return make(&["janela"], "Abrir, trazer, mover e minimizar janelas".into()),
         Action::Wait | Action::Show { .. } => return None,
         _ => {}
     }
@@ -132,6 +132,18 @@ pub fn scope(action: &Action, element: Option<&AccessibleElement>, window: Optio
         Action::Scroll { .. } => make(&["rolar", &program, &title], format!("Rolar a tela{at}")),
         _ => None,
     }
+}
+
+/// The steps that use the mouse and the keyboard of the person, in one program.
+pub fn takeover(process: &str) -> Scope {
+    let process = process.to_lowercase();
+    Scope { key: json!(["assumir", process]).to_string(), strong: true, label: format!("Usar seu mouse e teclado em {process}, quando não der para agir por trás") }
+}
+
+/// The texts of the windows of one program go to the model of the plan.
+pub fn sending(process: &str) -> Scope {
+    let process = process.to_lowercase();
+    Scope { key: json!(["enviar", process]).to_string(), strong: true, label: format!("Enviar ao seu plano os textos das janelas de {process} nos pedidos que precisam de IA") }
 }
 
 #[derive(Debug, Default)]
@@ -209,7 +221,7 @@ fn parse(text: &str) -> Option<Vec<Grant>> {
 
 /// Sealed by Windows for this account, so text typed into the file is refused.
 #[cfg(windows)]
-mod seal {
+pub(crate) mod seal {
     use windows::Win32::Foundation::{HLOCAL, LocalFree};
     use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData};
     use windows::core::PCWSTR;
@@ -242,7 +254,7 @@ mod seal {
 }
 
 #[cfg(not(windows))]
-mod seal {
+pub(crate) mod seal {
     pub fn close(text: &str) -> Option<Vec<u8>> {
         Some(text.into())
     }

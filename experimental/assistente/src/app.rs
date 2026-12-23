@@ -1,12 +1,16 @@
-use assistente::agent::{Answer, Mind, Person, Question, Task};
+use assistente::agent::{self, Answer, Mind, Person, Question, Task};
 use assistente::brain::{self, Brain, Kind};
+use assistente::desk;
 use assistente::draw::{self, Canvas, area};
 use assistente::eyes::{self, Apps, Computer, FRONT, Stage};
 use assistente::grants::Store;
 use assistente::hands::{self, STOP};
-use assistente::local::{self, Command};
+use assistente::local::{self, Command, Reading};
 use assistente::look::{self, ButtonText, CardText, EDGE, Face, Look, Mode, POINTER, Part, Theme};
+use assistente::places::{self, Found, Window};
 use assistente::plan::Around;
+use assistente::reader::{self, Order};
+use assistente::routines::{self, Book, Routine};
 use assistente::voice::{self, Hear};
 use ossk_core_types::Rect;
 use ossk_policy::dictionary::normalize;
@@ -48,7 +52,17 @@ const CALL: i32 = 109;
 const OPEN: i32 = 110;
 /// Ends the program. The installer sends it.
 const QUIT: i32 = 111;
-const TABS: [i32; 3] = [120, 121, 122];
+const TABS: [i32; 4] = [120, 121, 123, 122];
+const ROUTINES: i32 = 170;
+const ROUTINE_NAME: i32 = 171;
+const ROUTINE_ALIASES: i32 = 172;
+const ROUTINE_STEPS: i32 = 173;
+const ROUTINE_NOTES: [i32; 3] = [174, 175, 176];
+const ROUTINE_NEW: i32 = 177;
+const ROUTINE_SAVE: i32 = 178;
+const ROUTINE_RUN: i32 = 179;
+const ROUTINE_REMOVE: i32 = 180;
+const ROUTINE_TEACH: i32 = 181;
 const PLANS: [i32; 4] = [130, 131, 132, 135];
 const KINDS: [Kind; 4] = [Kind::ChatGptFast, Kind::ChatGptBest, Kind::ClaudeFast, Kind::ClaudeBest];
 const PLAN_TITLE: i32 = 133;
@@ -77,11 +91,13 @@ enum ToWindow {
     Status(String),
     Say(String),
     Hear(Hear),
+    Reading(reader::Tell),
     /// The model of the voice is here.
     VoiceReady,
     /// The person is using the mouse.
     Hand,
     Busy(bool),
+    Measured(String),
     Card(Request),
     Mark(Rect),
     Show(Rect, String),
@@ -96,6 +112,8 @@ struct Errand {
     kind: Kind,
     careful: bool,
     instructions: String,
+    /// When the person ended the request.
+    asked: Instant,
 }
 
 type News = Arc<Mutex<Vec<String>>>;
@@ -141,6 +159,20 @@ struct State {
     /// The pause already gave the order; the end of the same sentence is not another.
     obeyed: bool,
     voice: Sender<String>,
+    reader: Sender<Order>,
+    /// State of the reading, empty when there is none.
+    reading: String,
+    on_line: bool,
+    /// Already done before the sentence ended.
+    early: Option<String>,
+    book: Arc<Mutex<Book>>,
+    /// Name of the routine in the fields, when it exists.
+    editing: Option<String>,
+    measured: Option<String>,
+    /// Each sentence becomes a step.
+    teaching: bool,
+    /// The last answer was "Qual deles?".
+    asking: bool,
     grants: Arc<Mutex<Store>>,
     folder: PathBuf,
     card: Option<Card>,
@@ -201,6 +233,7 @@ struct Someone {
     started: u64,
     news: News,
     said: String,
+    reader: Sender<Order>,
 }
 impl Person for Someone {
     fn status(&mut self, text: &str) {
@@ -220,6 +253,9 @@ impl Person for Someone {
     fn news(&mut self) -> Vec<String> {
         self.news.lock().map(|mut news| std::mem::take(&mut *news)).unwrap_or_default()
     }
+    fn read(&mut self, reading: Reading, window: Option<&Window>) -> Result<(), String> {
+        self.reader.send(Order { reading, window: window.cloned() }).map_err(|_| "A leitura não abriu".into())
+    }
 }
 
 fn data_folder() -> PathBuf {
@@ -236,7 +272,17 @@ fn setting(folder: &Path, name: &str) -> Option<String> {
     std::fs::read_to_string(folder.join("preferencias.txt")).ok()?.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('=').map(Into::into))
 }
 
-fn worker(errands: Receiver<Errand>, window: Sender<ToWindow>, apps: Apps, folder: PathBuf, grants: Arc<Mutex<Store>>, news: News, first: Kind) {
+/// What the thread that works shares with the window.
+struct Shared {
+    window: Sender<ToWindow>,
+    grants: Arc<Mutex<Store>>,
+    news: News,
+    book: Arc<Mutex<Book>>,
+    reader: Sender<Order>,
+}
+
+fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, shared: Shared) {
+    let Shared { window, grants, news, book, reader } = shared;
     let tell = |event| {
         let _ = window.send(event);
     };
@@ -248,6 +294,8 @@ fn worker(errands: Receiver<Errand>, window: Sender<ToWindow>, apps: Apps, folde
     let mut chosen = None;
     let mut recent: Vec<String> = Vec::new();
     let mut last = Instant::now();
+    let mut doubt = None;
+    let mut place: Option<(Window, Instant)> = None;
     if let Some(program) = brain::find(first) {
         let mut ready = Brain::new(first, program, folder.clone());
         ready.warm();
@@ -265,13 +313,21 @@ fn worker(errands: Receiver<Errand>, window: Sender<ToWindow>, apps: Apps, folde
                 let other = if errand.kind.chatgpt() { Kind::ClaudeFast } else { Kind::ChatGptFast };
                 mind = [errand.kind, other].into_iter().find_map(|kind| Some(Brain::new(kind, brain::find(kind)?, folder.clone())));
             }
-            let mut person = Someone { window: window.clone(), started: errand.started, news: news.clone(), said: String::new() };
+            let mut person = Someone { window: window.clone(), started: errand.started, news: news.clone(), said: String::new(), reader: reader.clone() };
             computer.begin(errand.started);
             let mut task = Task::new(&mut computer, &mut person, &STOP, errand.started, errand.careful);
-            task.grants = Some(&*grants);
-            task.around = Around { open_microphone: heard, recent: recent.clone(), instructions: errand.instructions.clone() };
+            (task.grants, task.book, task.consent, task.doubt) = (Some(&*grants), Some(&*book), true, doubt.take());
+            // "Use o perfil X" holds for a while.
+            task.target = place.as_ref().filter(|(_, since)| since.elapsed() < Duration::from_secs(600)).map(|(window, _)| window.clone());
+            task.around = Around { open_microphone: heard, recent: recent.clone(), instructions: errand.instructions.clone(), ..Around::default() };
             task.run(&text, mind.as_mut().map(|mind| mind as &mut dyn Mind));
-            if let Some(mind) = &mut mind {
+            if task.stay {
+                place = task.target.take().map(|window| (window, Instant::now()));
+            }
+            let (calls, acted, stopped) = (task.calls, task.acted, STOP.now() != errand.started);
+            doubt = task.doubt.take();
+            measure(&folder, errand.asked, acted, calls, stopped, &tell);
+            if let Some(mind) = mind.as_mut().filter(|_| calls > 0) {
                 // A new conversation for the next request, already open.
                 mind.reset();
                 mind.warm();
@@ -295,6 +351,27 @@ fn worker(errands: Receiver<Errand>, window: Sender<ToWindow>, apps: Apps, folde
             }
         }
         tell(ToWindow::Busy(false));
+    }
+}
+
+/// How long until the first action and how many calls to the model. No words of the
+/// request are kept.
+fn measure(folder: &Path, asked: Instant, acted: Option<Instant>, calls: u32, stopped: bool, tell: &impl Fn(ToWindow)) {
+    let time = acted.map(|acted| acted.saturating_duration_since(asked).as_millis());
+    let file = folder.join("medidas.csv");
+    let old = std::fs::read_to_string(&file).unwrap_or_default();
+    let mut lines: Vec<&str> = old.lines().skip(1).collect();
+    let line = format!("{};{calls};{}", time.map_or(String::new(), |ms| ms.to_string()), if stopped { "parado" } else { "terminou" });
+    lines.push(&line);
+    let kept = &lines[lines.len().saturating_sub(500)..];
+    let _ = std::fs::write(file, format!("ms_ate_agir;chamadas_ia;fim\n{}\n", kept.join("\n")));
+    if let Some(ms) = time {
+        let model = match calls {
+            0 => "sem IA".into(),
+            1 => "1 chamada à IA".to_string(),
+            n => format!("{n} chamadas à IA"),
+        };
+        tell(ToWindow::Measured(format!("Começou em {:.1} s, {model}. {IDLE}", ms as f32 / 1000.0).replacen('.', ",", 1)));
     }
 }
 
@@ -381,6 +458,9 @@ pub fn run() {
         };
         let (send_event, events) = channel();
         let (errands, receive) = channel();
+        let told = send_event.clone();
+        let reader = reader::start(&STOP, move |tell| drop(told.send(ToWindow::Reading(tell))));
+        let book = Arc::new(Mutex::new(Book::open(&folder.join("rotinas.dat"))));
         let news = News::default();
         let grants = Arc::new(Mutex::new(Store::open(&folder.join("permissoes.dat"))));
         let theme = if dark() { look::DARK } else { look::LIGHT };
@@ -419,6 +499,15 @@ pub fn run() {
             obeyed: false,
             speed: setting(&folder, "velocidade").and_then(|value| value.parse().ok()).unwrap_or(1).min(2),
             voice: voice::speaker(),
+            reader: reader.clone(),
+            reading: String::new(),
+            on_line: false,
+            early: None,
+            book: book.clone(),
+            editing: None,
+            measured: None,
+            teaching: false,
+            asking: false,
             grants: grants.clone(),
             card: None,
             busy: false,
@@ -460,7 +549,7 @@ pub fn run() {
         let loader = apps.clone();
         let plan = KINDS[with(|state| state.plan).unwrap_or(0)];
         std::thread::spawn(move || eyes::load_apps(&loader));
-        std::thread::spawn(move || worker(receive, send_event, apps, folder, grants, news, plan));
+        std::thread::spawn(move || worker(receive, apps, folder, plan, Shared { window: send_event, grants, news, book, reader }));
         log("Olá! Diga ou escreva o que você quer fazer.");
         log("Exemplos: \"abrir o Bloco de Notas\", \"pesquise receitas de bolo\", \"onde fica o filtro da planilha?\".");
         if !hotkey {
@@ -571,8 +660,8 @@ unsafe fn build(panel: HWND, entry: HWND, scale: f32) {
             |size: f32, weight| CreateFontW(-(size * scale).round() as i32, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"));
         let (normal, bold, small) = (font(15.0, 400), font(15.0, 600), font(13.0, 400));
         let button = |name: &str, id, place| control(panel, w!("BUTTON"), name, press, id, place, normal);
-        for (i, name) in ["Conversa", "Ajustes", "Permissões"].into_iter().enumerate() {
-            button(name, TABS[i], [20.0 + 142.0 * i as f32, 14.0, 136.0, 44.0]);
+        for (i, name) in ["Conversa", "Ajustes", "Rotinas", "Permissões"].into_iter().enumerate() {
+            button(name, TABS[i], [20.0 + 106.0 * i as f32, 14.0, 102.0, 44.0]);
         }
         control(panel, w!("EDIT"), "", tab | WS_VSCROLL.0 | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32, LOG, [20.0, 74.0, 420.0, 352.0], normal);
         let input = control(panel, w!("EDIT"), "", tab | ES_AUTOHSCROLL as u32, INPUT, [FIELD[0] + 18.0, FIELD[1] + 12.0, FIELD[2] - 36.0, 22.0], normal);
@@ -606,6 +695,21 @@ unsafe fn build(panel: HWND, entry: HWND, scale: f32) {
         SendMessageW(rules, windows::Win32::UI::Controls::EM_LIMITTEXT, Some(WPARAM(500)), None);
         control(panel, w!("STATIC"), "O que você pede e os textos da janela da frente vão para o plano escolhido. Não use com banco aberto.", 0, PRIVACY, [20.0, 460.0, 420.0, 38.0], small);
         button("Fechar o assistente", QUIT, [20.0, 500.0, 420.0, 50.0]);
+
+        control(panel, w!("LISTBOX"), "", tab | WS_VSCROLL.0 | WS_BORDER.0 | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32, ROUTINES, [20.0, 74.0, 420.0, 92.0], normal);
+        for (i, (text, y)) in [("Nome", 176.0), ("Apelidos, separados por vírgula", 230.0), ("Passos, um em cada linha", 284.0)].into_iter().enumerate() {
+            control(panel, w!("STATIC"), text, 0, ROUTINE_NOTES[i], [20.0, y, 420.0, 20.0], small);
+        }
+        let box_style = tab | WS_BORDER.0 | ES_AUTOHSCROLL as u32;
+        control(panel, w!("EDIT"), "", box_style, ROUTINE_NAME, [20.0, 197.0, 420.0, 27.0], normal);
+        control(panel, w!("EDIT"), "", box_style, ROUTINE_ALIASES, [20.0, 251.0, 420.0, 27.0], normal);
+        let steps = tab | WS_BORDER.0 | WS_VSCROLL.0 | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32;
+        control(panel, w!("EDIT"), "", steps, ROUTINE_STEPS, [20.0, 305.0, 420.0, 140.0], normal);
+        button("Nova", ROUTINE_NEW, [20.0, 452.0, 136.0, 46.0]);
+        button("Salvar", ROUTINE_SAVE, [162.0, 452.0, 136.0, 46.0]);
+        button("Remover", ROUTINE_REMOVE, [304.0, 452.0, 136.0, 46.0]);
+        button("Ensinar falando", ROUTINE_TEACH, [20.0, 504.0, 206.0, 46.0]);
+        button("Executar", ROUTINE_RUN, [234.0, 504.0, 206.0, 46.0]);
 
         control(panel, w!("STATIC"), "", 0, GRANTS_NOTE, [20.0, 74.0, 420.0, 42.0], small);
         let list = tab | WS_VSCROLL.0 | (LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32;
@@ -643,7 +747,7 @@ fn paint_theme() {
         }
         let corners = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(entry, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const corners).cast(), 4);
-        for id in [LOG, GRANTS] {
+        for id in [LOG, GRANTS, ROUTINES, ROUTINE_STEPS] {
             if let Some(control) = item(id) {
                 let _ = SetWindowTheme(control, if is_dark.as_bool() { w!("DarkMode_Explorer") } else { w!("Explorer") }, None);
             }
@@ -655,9 +759,10 @@ fn paint_theme() {
 
 fn show_tab(tab: usize) {
     with(|state| state.tab = tab);
-    let groups: [&[i32]; 3] = [
+    let groups: [&[i32]; 4] = [
         &[LOG, INPUT, SEND, TALK, STOP_BUTTON],
         &[PLAN_TITLE, PLANS[0], PLANS[1], PLANS[2], PLANS[3], CALL, CAREFUL, SPEAK, SPEED_TITLE, SPEEDS[0], SPEEDS[1], SPEEDS[2], RULES_TITLE, RULES, PRIVACY, QUIT],
+        &[ROUTINES, ROUTINE_NOTES[0], ROUTINE_NOTES[1], ROUTINE_NOTES[2], ROUTINE_NAME, ROUTINE_ALIASES, ROUTINE_STEPS, ROUTINE_NEW, ROUTINE_SAVE, ROUTINE_REMOVE, ROUTINE_TEACH, ROUTINE_RUN],
         &[GRANTS_NOTE, GRANTS, REMOVE, CLEAR],
     ];
     for (i, group) in groups.into_iter().enumerate() {
@@ -669,6 +774,8 @@ fn show_tab(tab: usize) {
         }
     }
     if tab == 2 {
+        fill_routines();
+    } else if tab == 3 {
         fill_grants();
     }
     TABS.into_iter().for_each(repaint);
@@ -760,7 +867,7 @@ fn draw_button(info: &DRAWITEMSTRUCT) {
             CALL => (Face::Switch, "Entende melhor. Desligado, o som fica neste PC", Some(call)),
             CAREFUL => (Face::Switch, "Pede permissão antes de cada passo", Some(careful)),
             SPEAK => (Face::Switch, "Lê a resposta em voz alta", Some(speak)),
-            SEND | TALK => (Face::Strong, "", None),
+            SEND | TALK | ROUTINE_SAVE => (Face::Strong, "", None),
             _ => (Face::Plain, "", None),
         }
     };
@@ -823,7 +930,7 @@ fn save() {
 }
 
 fn text_of(id: i32) -> String {
-    let mut buffer = [0_u16; 2_000];
+    let mut buffer = [0_u16; 8_000];
     // SAFETY: reads our own control.
     let length = item(id).map_or(0, |control| unsafe { GetWindowTextW(control, &mut buffer) }) as usize;
     String::from_utf16_lossy(&buffer[..length]).trim().to_string()
@@ -888,6 +995,7 @@ fn after_stop() {
             news.clear();
         }
     });
+    agent::HOLD.store(false, Ordering::Relaxed);
     set_status("Parado.");
     set_mode(Mode::Ended, "Parei");
 }
@@ -900,7 +1008,49 @@ fn is_busy() -> bool {
     busy
 }
 
-fn submit(text: String, heard: bool) {
+/// Everything that is asked passes here. `true` when it is already solved.
+fn route(text: &str) -> bool {
+    let Some((busy, teaching, reading)) = with(|s| (s.busy, s.teaching, !s.reading.is_empty())) else { return true };
+    if teaching {
+        teach_step(text);
+        return true;
+    }
+    if let Some(name) = routines::lesson(text) {
+        begin_lesson(&name);
+        return true;
+    }
+    let Some(request) = local::request(text) else { return false };
+    let Command::Read(order) = request.command else { return false };
+    let starts = matches!(order, Reading::Start(_) | Reading::Arrow);
+    if !reading && !starts {
+        // Without a page being read, "pausa" and "continue" are for the task.
+        match order {
+            Reading::Pause if busy => agent::HOLD.store(true, Ordering::Relaxed),
+            Reading::Resume if busy => agent::HOLD.store(false, Ordering::Relaxed),
+            _ => return false,
+        }
+        return true;
+    }
+    let window = match &request.target {
+        None => None,
+        // The worker finds it, and asks if there is a doubt.
+        Some(_) if !busy => return false,
+        Some(name) => match places::find_window(name, &desk::windows(), &desk::profiles()).first() {
+            Found::One(window) => Some(window),
+            _ => {
+                say(&format!("Não achei \"{name}\"."));
+                return true;
+            }
+        },
+    };
+    if starts {
+        hide_lesson();
+    }
+    with(|state| state.reader.send(Order { reading: order, window }));
+    true
+}
+
+fn submit(text: String, heard: bool, asked: Instant) {
     if is_busy() {
         return;
     }
@@ -909,7 +1059,7 @@ fn submit(text: String, heard: bool) {
     with(|state| {
         state.last = text.clone();
         let kind = KINDS[state.plan];
-        state.busy = state.errands.send(Errand { text, heard, started: STOP.now(), kind, careful: state.careful, instructions }).is_ok();
+        state.busy = state.errands.send(Errand { text, heard, started: STOP.now(), kind, careful: state.careful, instructions, asked }).is_ok();
         let _ = state.voice.send(String::new());
         state.answer_until = Some(Instant::now());
     });
@@ -930,8 +1080,14 @@ fn send_from(id: i32) {
         }
     }
     log(&format!("Você: {text}"));
+    if local::parse(&text) == Some(Command::Stop) && with(|state| state.teaching) == Some(false) {
+        return stop();
+    }
+    if route(&text) {
+        return;
+    }
     // While a task runs, a new request changes it.
-    if busy { add_news(text) } else { submit(text, false) }
+    if busy { add_news(text) } else { submit(text, false, Instant::now()) }
 }
 
 fn add_news(text: String) {
@@ -1076,7 +1232,8 @@ fn refuses(text: &str) -> bool {
 }
 
 fn hear(event: Hear) {
-    let Some((busy, card)) = with(|state| (state.busy, state.card.is_some())) else { return };
+    let Some((busy, card, reading, teaching)) = with(|state| (state.busy, state.card.is_some(), !state.reading.is_empty(), state.teaching)) else { return };
+    let active = busy || reading;
     let stops = |text: &str| local::parse(text) == Some(Command::Stop);
     let caption = |text: &str, time: u64| {
         with(|state| state.caption = Some((text.into(), Instant::now() + Duration::from_millis(time))));
@@ -1093,14 +1250,32 @@ fn hear(event: Hear) {
             with(|state| state.obeyed = true);
             close_card(Answer::No);
         }
-        Hear::Words(text, true) if busy && stops(&text) => {
+        Hear::Words(text, true) if active && !teaching && stops(&text) => {
             with(|state| state.obeyed = true);
             log(&format!("Você (voz): {text}"));
             stop();
         }
-        Hear::Words(text, _) => caption(&text, 4_000),
+        Hear::Words(text, paused) => {
+            caption(&text, 4_000);
+            if card || teaching {
+                return;
+            }
+            // What can be undone begins before the end of the sentence.
+            let request = local::request(&text).filter(local::early);
+            let hold = matches!(request.as_ref().map(|r| &r.command), Some(Command::Read(Reading::Pause))) && active;
+            let new = with(|state| state.early.as_deref() != Some(normalize(&text).as_str())) == Some(true);
+            if new && request.is_some() && (paused || hold) && !stops(&text) {
+                with(|state| state.early = Some(normalize(&text)));
+                log(&format!("Você (voz): {text}"));
+                begin(&text, busy);
+            }
+        }
         Hear::Sentence(text) => {
             caption(&text, 1_500);
+            let early = with(|state| state.early.take()).flatten();
+            if early.as_deref() == Some(normalize(&text).as_str()) {
+                return;
+            }
             // Unless the person went on: "para" may become "para a Marina".
             if with(|state| std::mem::take(&mut state.obeyed)) == Some(true) && (refuses(&text) || stops(&text)) {
                 return;
@@ -1111,11 +1286,12 @@ fn hear(event: Hear) {
             if card && matches!(normalize(&text).as_str(), "sim" | "pode" | "pode sim" | "permitir" | "permito" | "ok" | "permitir sempre" | "autorizo" | "pode fazer") {
                 return say("Para permitir, clique no cartão. Por voz eu só aceito \"não\".");
             }
-            if !local::worth(&text) || (stops(&text) && !busy) {
+            let known = teaching || with(|state| state.book.lock().is_ok_and(|book| book.find(&text).is_some())) == Some(true) || with(|state| state.asking) == Some(true);
+            if (!known && !local::worth(&text)) || (stops(&text) && !active) {
                 return;
             }
             log(&format!("Você (voz): {text}"));
-            if busy { add_news(text) } else { submit(text, true) }
+            begin(&text, busy);
         }
         Hear::Nothing => {
             with(|state| state.caption = None);
@@ -1137,6 +1313,17 @@ fn hear(event: Hear) {
             say(&format!("Desliguei o microfone: {error}."));
         }
     }
+}
+
+/// A request of the voice, from the moment the voice ended.
+fn begin(text: &str, busy: bool) {
+    if local::parse(text) == Some(Command::Stop) && with(|state| state.teaching) == Some(false) {
+        return stop();
+    }
+    if route(text) {
+        return;
+    }
+    if busy { add_news(text.into()) } else { submit(text.into(), true, voice::ended()) }
 }
 
 fn say(text: &str) {
@@ -1244,7 +1431,7 @@ fn press_bar(window: HWND, l: LPARAM) {
         Some(Part::DoIt) => {
             let last = with(|state| state.last.clone()).unwrap_or_default();
             log("Você: faz para mim");
-            submit(format!("Agora faça você, sem só mostrar: {last}"), false);
+            submit(format!("Agora faça você, sem só mostrar: {last}"), false, Instant::now());
         }
         Some(Part::Words) if with(|state| state.mode != Mode::Waiting) == Some(true) => open_entry(),
         _ => {}
@@ -1280,6 +1467,21 @@ fn point_at(place: &Rect, stays: Duration) {
             state.at = Some((bar.0 as f32, bar.1 as f32 + 60.0 * state.scale));
         }
         state.leaves = Some(Instant::now() + stays);
+        state.on_line = false;
+    });
+}
+
+/// Beside the start of the line, without covering a letter.
+fn point_line(line: Option<Rect>) {
+    with(|state| match line {
+        Some(line) => {
+            let goal = (line.x as f32 - 6.0 * state.scale, line.y as f32 + line.height as f32 / 2.0);
+            state.at.get_or_insert(goal);
+            (state.goal, state.on_line) = (goal, true);
+            state.leaves = Some(Instant::now() + Duration::from_secs(600));
+        }
+        None if state.on_line => state.leaves = Some(Instant::now()),
+        None => {}
     });
 }
 
@@ -1302,10 +1504,12 @@ fn move_pointer() {
     unsafe {
         if over {
             let _ = ShowWindow(window, SW_HIDE);
-            with(|state| state.at = None);
+            with(|state| (state.at, state.on_line) = (None, false));
             return;
         }
-        if let Some(drawing) = look::pointer(scale, big).filter(|_| !first || big != 0.4) {
+        let on_line = with(|state| state.on_line) == Some(true);
+        let drawing = if on_line { look::arrow(scale) } else { look::pointer(scale, big) };
+        if let Some(drawing) = drawing.filter(|_| !first || (big != 0.4 && !on_line)) {
             drawing.canvas.present(window, (at.0 - POINTER * scale) as i32, (at.1 - POINTER * scale) as i32);
         }
         if !IsWindowVisible(window).as_bool() {
@@ -1525,6 +1729,9 @@ fn step_aside(place: &Rect) {
 // ---- Events ------------------------------------------------------------------
 
 fn idle_words(state: &State) -> String {
+    if !state.reading.is_empty() {
+        return state.reading.clone();
+    }
     if state.mic.is_some() { "Pode falar" } else { "Fale ou escreva" }.into()
 }
 
@@ -1566,7 +1773,8 @@ fn tick() {
     let gone = with(|state| {
         let past = |time: &Option<Instant>| time.is_some_and(|time| Instant::now() >= time);
         if past(&state.back_to_idle) && !state.busy {
-            (state.mode, state.words, state.back_to_idle, state.away) = (Mode::Idle, idle_words(state), None, false);
+            let rest = if state.reading.is_empty() { Mode::Idle } else { Mode::Working };
+            (state.mode, state.words, state.back_to_idle, state.away) = (rest, idle_words(state), None, false);
         }
         let lesson = past(&state.lesson_until);
         if lesson && state.mode == Mode::Showing {
@@ -1596,6 +1804,22 @@ fn tick() {
 fn handle(event: ToWindow) {
     match event {
         ToWindow::Hear(event) => hear(event),
+        ToWindow::Reading(reader::Tell::Say(text)) => say(&if text.ends_with(['.', '!', '?']) { text } else { format!("{text}.") }),
+        ToWindow::Reading(reader::Tell::Line(line)) => point_line(line),
+        ToWindow::Reading(reader::Tell::State(text)) => {
+            let Some(busy) = with(|state| {
+                state.reading = text.clone();
+                state.busy
+            }) else {
+                return;
+            };
+            if !busy {
+                let words = with(|state| idle_words(state)).unwrap_or_default();
+                // Working shows the button that stops.
+                set_mode(if text.is_empty() { Mode::Idle } else { Mode::Working }, &words);
+            }
+        }
+        ToWindow::Measured(text) => with(|state| state.measured = Some(text)).unwrap_or_default(),
         ToWindow::VoiceReady => {
             say("Modelo de voz pronto. Pode falar.");
             set_mic(true);
@@ -1612,14 +1836,22 @@ fn handle(event: ToWindow) {
                 set_mode(Mode::Working, text.trim_end_matches('…'));
             }
         }
-        ToWindow::Say(text) => say(&text),
+        ToWindow::Say(text) => {
+            with(|state| state.asking = text.starts_with("Qual deles?"));
+            say(&text);
+        }
         ToWindow::Busy(busy) => {
             with(|state| state.busy = busy);
             if !busy {
-                set_status(IDLE);
+                let done = with(|state| state.measured.take()).flatten();
+                set_status(done.as_deref().unwrap_or(IDLE));
                 fill_grants();
                 match with(|state| state.mode) {
                     Some(Mode::Showing | Mode::Ended) => {}
+                    _ if with(|state| !state.reading.is_empty()) == Some(true) => {
+                        let words = with(|state| idle_words(state)).unwrap_or_default();
+                        set_mode(Mode::Working, &words);
+                    }
                     // The microphone is open: ready at once for the next request.
                     _ if with(|state| state.mic.is_some()) == Some(true) => {
                         set_mode(Mode::Idle, "Pode falar");
@@ -1649,6 +1881,7 @@ fn command(id: i32, note: u32) {
                 let _ = unsafe { ShowWindow(panel, SW_HIDE) };
             }
         }
+        ROUTINES if note == LBN_SELCHANGE => pick_routine(),
         // Two quick clicks are two clicks.
         _ if note != BN_CLICKED && note != BN_DOUBLECLICKED => {}
         SEND => send_from(INPUT),
@@ -1676,6 +1909,29 @@ fn command(id: i32, note: u32) {
             repaint(id);
             save();
         }
+        ROUTINE_NEW => {
+            with(|state| (state.editing, state.teaching) = (None, false));
+            show_routine(&Routine::default());
+            name_teaching();
+        }
+        ROUTINE_SAVE => {
+            save_routine();
+        }
+        ROUTINE_REMOVE => remove_routine(),
+        ROUTINE_RUN => {
+            if save_routine() {
+                let name = text_of(ROUTINE_NAME);
+                log(&format!("Você: {name}"));
+                submit(name, false, Instant::now());
+            }
+        }
+        ROUTINE_TEACH => {
+            if with(|state| state.teaching) == Some(true) {
+                end_lesson();
+            } else {
+                begin_lesson("");
+            }
+        }
         REMOVE => remove_grants(false),
         CLEAR => remove_grants(true),
         _ => {
@@ -1692,6 +1948,146 @@ fn command(id: i32, note: u32) {
                 save();
             }
         }
+    }
+}
+
+// ---- Routines ----------------------------------------------------------------
+
+fn put(id: i32, text: &str) {
+    if let Some(control) = item(id) {
+        // SAFETY: changes the text of our own control.
+        let _ = unsafe { SetWindowTextW(control, &HSTRING::from(text)) };
+    }
+}
+
+fn fill_routines() {
+    let Some((names, editing)) = with(|state| (state.book.lock().map(|book| book.list().iter().map(|r| r.name.clone()).collect::<Vec<_>>()).unwrap_or_default(), state.editing.clone())) else {
+        return;
+    };
+    let Some(list) = item(ROUTINES) else { return };
+    // SAFETY: our own control; the texts live during the calls.
+    unsafe {
+        SendMessageW(list, LB_RESETCONTENT, None, None);
+        for name in &names {
+            SendMessageW(list, LB_ADDSTRING, None, Some(LPARAM(HSTRING::from(name).as_ptr() as isize)));
+        }
+        if let Some(index) = names.iter().position(|name| Some(name) == editing.as_ref()) {
+            SendMessageW(list, LB_SETCURSEL, Some(WPARAM(index)), None);
+        }
+    }
+    name_teaching();
+}
+
+fn name_teaching() {
+    put(ROUTINE_TEACH, if with(|state| state.teaching) == Some(true) { "Terminar" } else { "Ensinar falando" });
+}
+
+fn show_routine(routine: &Routine) {
+    put(ROUTINE_NAME, &routine.name);
+    put(ROUTINE_ALIASES, &routine.aliases.join(", "));
+    put(ROUTINE_STEPS, &routine.steps.join("\r\n"));
+}
+
+fn pick_routine() {
+    let Some(list) = item(ROUTINES) else { return };
+    // SAFETY: asks our own control.
+    let index = unsafe { SendMessageW(list, LB_GETCURSEL, None, None) }.0;
+    let routine = usize::try_from(index).ok().and_then(|index| with(|state| state.book.lock().ok()?.list().get(index).cloned()).flatten());
+    if let Some(routine) = routine {
+        with(|state| (state.editing, state.teaching) = (Some(routine.name.clone()), false));
+        show_routine(&routine);
+        name_teaching();
+    }
+}
+
+fn written_routine() -> Routine {
+    let lines = |text: String, by: char| text.split(by).map(str::trim).filter(|part| !part.is_empty()).map(String::from).collect::<Vec<_>>();
+    Routine { name: text_of(ROUTINE_NAME), aliases: lines(text_of(ROUTINE_ALIASES), ','), steps: lines(text_of(ROUTINE_STEPS), '\n') }
+}
+
+fn save_routine() -> bool {
+    let routine = written_routine();
+    let name = routine.name.clone();
+    let result = with(|state| {
+        let mut book = state.book.lock().map_err(|_| "rotinas indisponíveis".to_string())?;
+        book.keep(state.editing.as_deref(), routine)
+    });
+    match result {
+        Some(Ok(())) => {
+            with(|state| (state.editing, state.teaching) = (Some(name.clone()), false));
+            fill_routines();
+            set_status(&format!("Rotina \"{name}\" salva. Para usar, diga o nome dela."));
+            true
+        }
+        Some(Err(why)) => {
+            say(&format!("Não salvei: {why}."));
+            false
+        }
+        None => false,
+    }
+}
+
+fn remove_routine() {
+    let Some(name) = with(|state| state.editing.clone()).flatten() else { return set_status("Escolha uma rotina na lista.") };
+    let panel = with(|state| state.panel);
+    if message(panel, &format!("Remover a rotina \"{name}\"?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
+        return;
+    }
+    if let Some(Err(why)) = with(|state| state.book.lock().map_err(|_| "rotinas indisponíveis".to_string())?.remove(&name)) {
+        return say(&format!("Não removi: {why}."));
+    }
+    with(|state| state.editing = None);
+    show_routine(&Routine::default());
+    fill_routines();
+}
+
+/// Each sentence, said or written, becomes a step until "pronto".
+fn begin_lesson(name: &str) {
+    with(|state| state.teaching = true);
+    if !name.is_empty() || with(|state| state.editing.is_none()) == Some(true) {
+        let kept = if name.is_empty() { written_routine() } else { Routine { name: name.into(), ..Routine::default() } };
+        with(|state| state.editing = None);
+        show_routine(&kept);
+    }
+    open_panel(2);
+    let say_name = if text_of(ROUTINE_NAME).is_empty() { "Primeiro diga o nome da rotina. Depois, um passo de cada vez." } else { "Diga um passo de cada vez." };
+    say(&format!("{say_name} \"Desfazer\" tira o último e \"pronto\" salva."));
+}
+
+fn teach_step(text: &str) {
+    let text = text.trim().trim_end_matches('.').trim();
+    let clean = normalize(text);
+    let mut routine = written_routine();
+    match clean.as_str() {
+        "pronto" | "terminei" | "acabou" | "salvar" | "salva" | "salve" | "salvar rotina" | "salve a rotina" | "e so isso" | "so isso" => return end_lesson(),
+        "cancelar" | "cancela" | "cancele" | "para" | "parar" => {
+            with(|state| state.teaching = false);
+            name_teaching();
+            return say("Parei de ensinar. O que já está escrito ficou na aba Rotinas, sem salvar.");
+        }
+        "desfazer" | "desfaz" | "desfaca" | "apaga o ultimo" | "tira o ultimo" => {
+            routine.steps.pop();
+        }
+        _ if routine.name.is_empty() => {
+            routine.name = text.trim_start_matches("O nome é ").trim_start_matches("o nome é ").into();
+            say("Agora diga o primeiro passo.");
+        }
+        _ => match routines::check_step(text) {
+            Ok(()) => {
+                routine.steps.push(text.into());
+                say(&format!("Passo {}: {text}.", routine.steps.len()));
+            }
+            Err(why) => return say(&format!("Não gravei: {why}.")),
+        },
+    }
+    show_routine(&routine);
+}
+
+fn end_lesson() {
+    with(|state| state.teaching = false);
+    name_teaching();
+    if save_routine() {
+        say(&format!("Rotina salva. Confira os passos e, quando quiser, diga \"{}\".", text_of(ROUTINE_NAME)));
     }
 }
 

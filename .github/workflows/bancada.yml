@@ -19,9 +19,11 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.97.0 --profile minimal
-      - run: cargo build --locked --example bancada
-      - run: |
-          $data = "$env:LOCALAPPDATA/Google/Chrome/User Data"
-          New-Item -ItemType Directory -Force $data | Out-Null
-          '{"profile":{"info_cache":{"Default":{"name":"Trabalho","is_using_default_name":false},"Profile 1":{"name":"João Vitor","is_using_default_name":false}},"last_used":"Default"}}' | Set-Content -Encoding utf8NoBOM "$data/Local State"
-          ./target/debug/examples/bancada.exe
+      - run: cargo build --locked --bins --examples --tests
+      - name: base
+        run: ./testes/windows.ps1 -Folder "$PWD/target/debug" -Tools "$PWD/target/debug"
+      - name: scenarios
+        if: always()
+        run: |
+          $env:OSSK_APP = "$PWD/target/debug/assistente.exe"
+          cargo test --locked --test cenarios -- --ignored --nocapture

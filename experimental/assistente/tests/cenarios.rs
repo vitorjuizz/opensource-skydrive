@@ -1,0 +1,388 @@
+//! The program on a real Windows: a person types in one window without stopping
+//! while the assistant works in Chrome, in other windows and profiles. It runs after
+//! `testes/windows.ps1`, on the same disposable machine. Needs OSSK_APP, the program.
+#![cfg(windows)]
+use assistente::desk;
+use assistente::places::Window;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, PCWSTR, w};
+
+const LOG: i32 = 104;
+const STATUS: i32 = 105;
+const INPUT_FIELD: i32 = 103;
+
+fn wait(ms: u64) {
+    std::thread::sleep(Duration::from_millis(ms));
+}
+fn until<T>(seconds: u64, mut test: impl FnMut() -> Option<T>) -> Option<T> {
+    let end = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        if let Some(found) = test() {
+            return Some(found);
+        }
+        if Instant::now() > end {
+            return None;
+        }
+        wait(30);
+    }
+}
+fn open(title: &str) -> Option<Window> {
+    desk::windows().into_iter().find(|w| w.title.contains(title))
+}
+fn now(window: &Window) -> Window {
+    desk::windows().into_iter().find(|w| w.handle == window.handle).expect("window closed")
+}
+fn shows(window: &Window, text: &str) -> bool {
+    until(5, || Some(()).filter(|()| now(window).title.contains(text))).is_some()
+}
+fn handle(window: &Window) -> HWND {
+    HWND(window.handle as *mut _)
+}
+fn put_at(window: &Window, x: i32, y: i32, width: i32, height: i32) {
+    let _ = unsafe { SetWindowPos(handle(window), None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE) };
+}
+
+struct App {
+    child: Child,
+    panel: HWND,
+}
+impl App {
+    fn start() -> Self {
+        let child = Command::new(std::env::var_os("OSSK_APP").unwrap()).spawn().unwrap();
+        let panel = until(30, || unsafe { FindWindowW(w!("OsskJanela"), PCWSTR::null()) }.ok()).expect("panel");
+        wait(3_000);
+        Self { child, panel }
+    }
+    fn item(&self, id: i32) -> HWND {
+        unsafe { GetDlgItem(Some(self.panel), id) }.unwrap()
+    }
+    fn text(&self, id: i32) -> String {
+        let mut text = vec![0_u16; 30_000];
+        let size = unsafe { SendMessageW(self.item(id), WM_GETTEXT, Some(WPARAM(text.len())), Some(LPARAM(text.as_mut_ptr() as isize))) }.0;
+        String::from_utf16_lossy(&text[..size as usize])
+    }
+    fn put(&self, id: i32, text: &str) {
+        let text = HSTRING::from(text);
+        unsafe { SendMessageW(self.item(id), WM_SETTEXT, None, Some(LPARAM(text.as_ptr() as isize))) };
+    }
+    fn press(&self, id: i32) {
+        unsafe { SendMessageW(self.panel, WM_COMMAND, Some(WPARAM(id as usize)), Some(LPARAM(self.item(id).0 as isize))) };
+    }
+    fn say(&self, text: &str) {
+        self.put(LOG, "");
+        self.put(INPUT_FIELD, text);
+        self.press(1);
+    }
+    /// Asks and waits for the end. Gives what it answered.
+    fn ask(&self, text: &str) -> String {
+        self.put(STATUS, "");
+        self.say(text);
+        let done = until(25, || Some(self.text(STATUS)).filter(|status| status.contains("Começou em") || status.starts_with("Pronto") || status.starts_with("Parado")));
+        wait(250);
+        let answer = self.text(LOG).lines().filter_map(|line| line.strip_prefix("Assistente: ")).collect::<Vec<_>>().join(" / ");
+        println!("  \"{text}\" -> {answer} [{}]", done.unwrap_or("SEM FIM".into()));
+        answer
+    }
+    fn bar(&self) -> String {
+        let mut text = [0_u16; 300];
+        let size = unsafe { FindWindowW(w!("OsskBarra"), PCWSTR::null()).map_or(0, |bar| GetWindowTextW(bar, &mut text)) };
+        String::from_utf16_lossy(&text[..size as usize])
+    }
+    fn routine(&self, name: &str, steps: &str) -> String {
+        self.press(177);
+        self.put(171, name);
+        self.put(172, "");
+        self.put(173, steps);
+        self.press(178);
+        wait(300);
+        self.text(STATUS)
+    }
+    fn card() -> bool {
+        until(8, || unsafe { FindWindowW(w!("OsskCartao"), PCWSTR::null()) }.ok()).is_some()
+    }
+}
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Someone who writes without stopping in another program.
+struct Typist {
+    window: Window,
+    on: Arc<AtomicBool>,
+    sent: Arc<AtomicUsize>,
+    lost: Arc<AtomicUsize>,
+    file: PathBuf,
+    child: Child,
+}
+fn cursor() -> (i32, i32) {
+    let mut at = POINT::default();
+    let _ = unsafe { GetCursorPos(&raw mut at) };
+    (at.x, at.y)
+}
+fn letter(n: usize) -> u8 {
+    if n % 7 == 6 { b' ' } else { b'a' + (n % 26) as u8 }
+}
+impl Typist {
+    fn start(folder: &Path) -> Self {
+        let file = folder.join("conversa.txt");
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; $f=New-Object Windows.Forms.Form; $f.Text='Conversa'; $f.StartPosition='Manual'; $f.Left=0; $f.Top=0; $f.Width=380; $f.Height=700; $t=New-Object Windows.Forms.TextBox; $t.Multiline=$true; $t.MaxLength=0; $t.Dock='Fill'; $f.Controls.Add($t); $t.Add_TextChanged({{[IO.File]::WriteAllText('{}',$t.Text)}}); [void]$f.ShowDialog()",
+            file.display()
+        );
+        let child = Command::new("powershell").args(["-NoProfile", "-STA", "-Command", &script]).spawn().unwrap();
+        let window = until(40, || open("Conversa")).expect("conversation");
+        let press = |flags| INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, ..Default::default() } } };
+        unsafe {
+            let _ = SetCursorPos(190, 400);
+            SendInput(&[press(MOUSEEVENTF_LEFTDOWN), press(MOUSEEVENTF_LEFTUP)], size_of::<INPUT>() as i32);
+        }
+        wait(700);
+        assert_eq!(desk::front(), window.handle, "the conversation has the keyboard");
+        let typist = Self { window, on: Arc::new(AtomicBool::new(true)), sent: Arc::default(), lost: Arc::default(), file, child };
+        let (on, sent, lost, mine) = (typist.on.clone(), typist.sent.clone(), typist.lost.clone(), typist.window.handle);
+        std::thread::spawn(move || {
+            while on.load(Ordering::Relaxed) {
+                let n = sent.load(Ordering::Relaxed);
+                let key = |up| {
+                    let flags = if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) };
+                    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(letter(n).to_ascii_uppercase().into()), dwFlags: flags, ..Default::default() } } }
+                };
+                unsafe { SendInput(&[key(false), key(true)], size_of::<INPUT>() as i32) };
+                sent.store(n + 1, Ordering::Relaxed);
+                if desk::front() != mine {
+                    lost.fetch_add(1, Ordering::Relaxed);
+                }
+                wait(35);
+            }
+        });
+        typist
+    }
+    /// Every key arrived, in order, in this window; the mouse and the focus stayed.
+    fn check(&self, name: &str) -> bool {
+        let sent = self.sent.load(Ordering::Relaxed);
+        let whole = || {
+            let got = std::fs::read_to_string(&self.file).unwrap_or_default().to_lowercase();
+            (got.len() >= sent && got.bytes().enumerate().all(|(n, byte)| byte == letter(n))).then_some(())
+        };
+        let ok = until(3, whole).is_some();
+        let (lost, still) = (self.lost.swap(0, Ordering::Relaxed), cursor() == (190, 400));
+        println!("  digitação [{name}]: {sent} teclas, sequência {}, foco perdido {lost} vezes, cursor {}", if ok { "intacta" } else { "ERRADA" }, if still { "parado" } else { "MOVIDO" });
+        ok && lost == 0 && still
+    }
+}
+impl Drop for Typist {
+    fn drop(&mut self) {
+        self.on.store(false, Ordering::Relaxed);
+        let _ = self.child.kill();
+    }
+}
+
+struct Report(Vec<String>);
+impl Report {
+    fn check(&mut self, name: &str, ok: bool, detail: impl std::fmt::Display) {
+        println!("{} {name}{}", if ok { "ok    " } else { "FALHOU" }, if ok { String::new() } else { format!("  {detail}") });
+        if !ok {
+            self.0.push(name.into());
+        }
+    }
+}
+
+fn arrow() -> Option<(i32, i32)> {
+    let (mut found, mut r) = (HWND::default(), RECT::default());
+    while let Ok(next) = unsafe { FindWindowExW(None, Some(found), w!("OsskMarca"), PCWSTR::null()) } {
+        found = next;
+        if unsafe { IsWindowVisible(found) }.as_bool() && unsafe { GetWindowRect(found, &raw mut r) }.is_ok() && r.right - r.left < 80 {
+            return Some(((r.left + r.right) / 2, (r.top + r.bottom) / 2));
+        }
+    }
+    None
+}
+
+#[test]
+#[ignore = "clicks and types on this computer"]
+#[allow(clippy::zombie_processes)]
+fn works_while_the_person_types() {
+    let _ = unsafe { windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+    let mut report = Report(Vec::new());
+    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+    let work = std::env::temp_dir().join("ossk-cenarios");
+    std::fs::create_dir_all(&work).unwrap();
+    // The stand-in of the model writes here each time it is called.
+    let model = PathBuf::from(std::env::var_os("USERPROFILE").unwrap()).join(".local").join("bin").join("perguntas.txt");
+    let _ = std::fs::remove_file(&model);
+
+    let chrome_data = local.join("Google").join("Chrome").join("User Data");
+    std::fs::create_dir_all(&chrome_data).unwrap();
+    let names = r#"{"profile":{"info_cache":{"Default":{"name":"Trabalho","is_using_default_name":false},"Profile 1":{"name":"João Vitor","is_using_default_name":false},"Profile 2":{"name":"Loja","is_using_default_name":false}},"last_used":"Default"}}"#;
+    std::fs::write(chrome_data.join("Local State"), names).unwrap();
+    let page = std::env::current_dir().unwrap().join("testes").join("leitura.html").to_string_lossy().replace('\\', "/");
+    let chrome = |folder: &str, who: &str| {
+        let args = [format!("--profile-directory={folder}"), "--no-first-run".into(), "--no-default-browser-check".into(), format!("file:///{page}?p={who}")];
+        Command::new(desk::chrome().expect("Chrome")).args(args).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+    };
+    chrome("Default", "Trabalho");
+    let office = until(60, || open("OSSK Trabalho")).expect("first profile");
+    chrome("Profile 1", "JV");
+    let joao = until(60, || open("OSSK JV")).expect("second profile");
+    wait(3_000);
+    put_at(&office, 380, 0, 640, 700);
+    put_at(&joao, 380, 0, 640, 700);
+    let app = App::start();
+    let typist = Typist::start(&work);
+
+    println!("\n1. Chrome ao lado, enquanto a pessoa digita");
+    let before = now(&office).title;
+    app.ask("clique em Marcar no perfil João Vitor");
+    report.check("clica no perfil certo, sem mouse", shows(&joao, "cliques 1") && now(&office).title == before, now(&joao).title);
+    app.ask("escreva bolo de fubá no campo Busca no perfil João Victor");
+    report.check("escreve no campo, sem teclado", shows(&joao, "bolo de fubá"), now(&joao).title);
+    report.check("a pessoa não sentiu", typist.check("ao lado"), "");
+
+    println!("\n2. Janela encoberta e minimizada");
+    put_at(&typist.window, 0, 0, 1_024, 720);
+    wait(800);
+    let state = now(&joao);
+    report.check("sabe que está encoberta", state.covered && !state.minimized, format!("{state:?}"));
+    report.check("diz onde está", app.ask("onde está o perfil João Vitor").contains("atrás de outra janela"), "");
+    app.ask("clique em Marcar no perfil João Vitor");
+    report.check("age na janela encoberta", shows(&joao, "cliques 2"), now(&joao).title);
+    desk::minimize(&joao);
+    wait(900);
+    report.check("sabe que está minimizada", now(&joao).minimized, "");
+    app.ask("clique em Marcar no perfil João Vitor");
+    let acted = shows(&joao, "cliques 3");
+    let state = now(&joao);
+    report.check("abre a minimizada por trás e age", acted && !state.minimized && state.covered, format!("{state:?}"));
+    report.check("a pessoa não sentiu", typist.check("encoberta e minimizada"), "");
+
+    println!("\n3. Perfis: aberto, fechado, em segundo plano");
+    let count = desk::windows().len();
+    app.ask("abra o perfil João Vitor em segundo plano");
+    report.check("reutiliza a janela aberta", desk::windows().len() == count, "");
+    app.ask("abra o perfil Loja em segundo plano");
+    let shop = until(15, || desk::windows().into_iter().find(|w| w.profile.as_deref() == Some("Profile 2")));
+    report.check("abre o perfil fechado, atrás", shop.as_ref().is_some_and(|w| w.handle != desk::front()), format!("{shop:?}"));
+    let answer = app.ask("mova o Chrome para a tela 2");
+    report.check("pergunta quando há mais de um", answer.starts_with("Qual deles?") && answer.contains("João Vitor") && answer.contains("Trabalho"), &answer);
+    report.check("a pessoa não sentiu", typist.check("abrir perfil fechado"), "");
+
+    println!("\n4. Entre telas ({} aqui)", desk::monitors().len());
+    let answer = app.ask("mova o Chrome perfil João Vitor para a tela 2");
+    let moved = if desk::monitors().len() > 1 { now(&joao).monitor == 2 } else { answer.contains("só encontrei uma tela") };
+    report.check("move, ou explica que há uma tela só", moved, &answer);
+
+    println!("\n5. Leitura");
+    put_at(&typist.window, 0, 0, 380, 700);
+    put_at(&joao, 380, 0, 640, 700);
+    let _ = unsafe { SetWindowPos(handle(&joao), Some(handle(&typist.window)), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+    wait(1_000);
+    let at = || {
+        wait(350);
+        now(&joao).title.split(" em ").nth(1).and_then(|rest| rest.split(' ').next()?.parse::<f64>().ok()).unwrap_or(-1.0)
+    };
+    let started = Instant::now();
+    app.say("role devagar no João Vitor");
+    let begun = until(6, || app.bar().contains("Rolando").then(|| started.elapsed()));
+    wait(3_000);
+    app.say("pausa");
+    let first = at();
+    wait(1_200);
+    let second = at();
+    report.check("rola, e a pausa segura o lugar", begun.is_some() && first > 20.0 && (first - second).abs() < 1.5, format!("{first} {second} {}", app.bar()));
+    println!("  começou em {begun:?}; parou em {first} px");
+    app.say("mais lento");
+    app.say("continue");
+    wait(2_500);
+    app.say("pausa");
+    let third = at();
+    report.check("continua do mesmo ponto, mais lento", third > second + 10.0 && third < second + 80.0, format!("{second} -> {third}"));
+    report.check("a pessoa não sentiu", typist.check("rolagem"), "");
+    app.say("acompanhe a leitura no perfil João Vitor");
+    wait(2_000);
+    let one = arrow();
+    app.say("próxima linha");
+    wait(900);
+    let two = arrow();
+    app.say("volte uma linha");
+    wait(900);
+    let three = arrow();
+    let step = one.zip(two).map(|(a, b)| b.1 - a.1);
+    let down_and_up = step.is_some_and(|step| (12..=70).contains(&step)) && one.zip(three).is_some_and(|(a, c)| (a.1 - c.1).abs() < 8);
+    report.check("a seta desce e sobe uma linha", down_and_up, format!("{one:?} {two:?} {three:?} {}", app.text(LOG)));
+    wait(12_000);
+    report.check("a seta avança sozinha", arrow().zip(three).is_some_and(|(now, before)| now != before), format!("{:?}", arrow()));
+    app.say("sair da leitura");
+    wait(700);
+    report.check("sair esconde a seta", arrow().is_none(), "");
+    app.say("role devagar no João Vitor");
+    wait(1_500);
+    app.say("para");
+    let first = at();
+    wait(900);
+    report.check("\"para\" encerra a rolagem", (at() - first).abs() < 1.5 && !app.bar().contains("Rolando"), app.bar());
+    app.say("role devagar no João Vitor");
+    wait(1_200);
+    app.say("pausa");
+    wait(300);
+    chrome("Profile 1", "OutraPagina");
+    wait(3_000);
+    app.say("continue");
+    wait(900);
+    report.check("não continua em outra página", app.text(LOG).contains("A página mudou") || app.text(LOG).contains("aba da leitura"), app.text(LOG));
+    app.say("para");
+    report.check("a pessoa não sentiu", typist.check("leitura"), "");
+
+    println!("\n6. Rotina: ensinar, reiniciar e executar");
+    let saved = app.routine("Começar o dia", "use o perfil Trabalho\r\nescreva Ana no campo Busca\r\nclique em Marcar");
+    report.check("salva a rotina", saved.contains("salva"), &saved);
+    drop(app);
+    let app = App::start();
+    let answer = app.ask("começar o dia");
+    report.check("executa depois de reiniciar", answer.contains("pronta") && shows(&office, "cliques 1"), format!("{answer} {}", now(&office).title));
+
+    println!("\n7. Permissão, correção e parada dentro de uma rotina");
+    app.routine("Mandar tudo", "use o perfil Trabalho\r\nclique em Enviar");
+    app.say("mandar tudo");
+    let card = App::card();
+    app.say("para");
+    wait(600);
+    report.check("a rotina ainda pede permissão", card && !now(&office).title.contains("ENVIOU"), now(&office).title);
+    let home = open("OutraPagina").expect("the page of João Vitor");
+    app.routine("Tarefa longa", "use o perfil Trabalho\r\nespere 3 segundos\r\nclique em Marcar\r\nespere 9 segundos\r\nclique em Marcar");
+    let before = now(&office).title;
+    app.say("tarefa longa");
+    wait(1_200);
+    app.say("não, no perfil João Vitor");
+    report.check("a correção chega ao executor", shows(&home, "cliques 1") && now(&office).title == before, format!("{} | {}", now(&home).title, now(&office).title));
+    let asked = Instant::now();
+    app.say("para");
+    let stopped = until(4, || app.text(STATUS).starts_with("Parado").then(|| asked.elapsed()));
+    wait(8_000);
+    report.check("\"para\" chega ao executor", stopped.is_some() && now(&home).title.contains("cliques 1"), format!("{stopped:?} {}", now(&home).title));
+    println!("  parou em {stopped:?}");
+    report.check("a pessoa não sentiu", typist.check("rotinas"), "");
+    report.check("zero chamadas ao modelo até aqui", !model.exists(), std::fs::read_to_string(&model).unwrap_or_default());
+
+    println!("\n8. Pedido que precisa do modelo");
+    app.say("teste: clicar=Marcar");
+    report.check("pede antes de enviar os textos da janela", App::card() && !model.exists(), app.text(LOG));
+    app.say("para");
+    wait(500);
+    report.check("a pessoa não sentiu", typist.check("cartão"), "");
+
+    println!("\nmedidas:\n{}", std::fs::read_to_string(local.join("OSSK Assistente").join("medidas.csv")).unwrap_or_default());
+    drop((app, typist));
+    let _ = Command::new("taskkill").args(["/F", "/IM", "chrome.exe"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    assert!(report.0.is_empty(), "falharam: {:#?}", report.0);
+}

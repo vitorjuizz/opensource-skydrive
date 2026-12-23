@@ -2,22 +2,253 @@
 use ossk_core_types::Observation;
 use ossk_policy::dictionary::normalize;
 
+/// Control of the reading of a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reading {
+    /// Scrolls without end. `None` keeps the last speed.
+    Start(Option<Pace>),
+    /// An arrow follows the line.
+    Arrow,
+    Pause,
+    Resume,
+    Slower,
+    Faster,
+    NextLine,
+    LineBefore,
+    End,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pace {
+    Slow,
+    Normal,
+    Fast,
+}
+
+/// The monitor the person means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Screen {
+    Number(usize),
+    Other,
+    Left,
+    Right,
+    Main,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Stop,
+    /// A program, or a profile of Chrome.
     Open(String),
+    /// Only a profile of Chrome.
+    OpenProfile(String),
+    /// Brings to the person.
+    Show(String),
+    Move(String, Screen),
+    Minimize(String),
+    Where(String),
+    /// Works from now on in this window, without bringing it.
+    Use(String),
     Click(String),
-    Scroll { down: bool, amount: u32 },
+    Write {
+        text: String,
+        field: String,
+    },
+    Scroll {
+        down: bool,
+        amount: u32,
+    },
     Key(&'static str),
+    Site(String),
+    Wait(u64),
+    Read(Reading),
+}
+
+/// A whole request that needs no model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub command: Command,
+    /// "no perfil João Vitor".
+    pub target: Option<String>,
+    /// "em segundo plano": nothing comes to the front.
+    pub behind: bool,
+}
+
+fn reading(clean: &str) -> Option<Reading> {
+    Some(match clean {
+        "role devagar" | "rola devagar" | "rolar devagar" | "role lentamente" | "rolagem lenta" | "desce devagar" | "va rolando devagar" | "vai rolando devagar" => Reading::Start(Some(Pace::Slow)),
+        "role a pagina" | "rola a pagina" | "role sozinho" | "rolagem automatica" | "rolagem continua" | "rolagem suave" | "va rolando" | "vai rolando" | "role continuamente" | "modo de leitura"
+        | "modo leitura" | "comecar a leitura" | "comece a leitura" => Reading::Start(Some(Pace::Normal)),
+        "role rapido" | "rola rapido" | "rolar rapido" => Reading::Start(Some(Pace::Fast)),
+        "acompanhe a leitura"
+        | "acompanha a leitura"
+        | "seta de leitura"
+        | "mostre a seta de leitura"
+        | "ligue a seta"
+        | "liga a seta"
+        | "siga a linha"
+        | "leitura por linha"
+        | "leitura com seta"
+        | "acompanhe a linha" => Reading::Arrow,
+        "pausa" | "pause" | "pausar" | "pausa a leitura" | "pausa a rolagem" | "pause a leitura" | "espera" | "espere" => Reading::Pause,
+        "continue" | "continua" | "continuar" | "retome" | "retoma" | "retomar" | "pode continuar" | "continue a leitura" | "volte a rolar" => Reading::Resume,
+        "mais lento" | "mais devagar" | "devagar" | "diminui a velocidade" | "diminua a velocidade" | "mais lenta" | "um pouco mais lento" | "um pouco mais devagar" => Reading::Slower,
+        "mais rapido" | "mais depressa" | "acelera" | "acelere" | "aumenta a velocidade" | "aumente a velocidade" | "um pouco mais rapido" => Reading::Faster,
+        "proxima linha" | "avance uma linha" | "avanca uma linha" | "linha de baixo" => Reading::NextLine,
+        "linha anterior" | "volte uma linha" | "volta uma linha" | "linha de cima" => Reading::LineBefore,
+        "sair da leitura" | "saia da leitura" | "sai da leitura" | "encerrar a leitura" | "encerre a leitura" | "termine a leitura" | "pare de rolar" | "para de rolar" => Reading::End,
+        _ => return None,
+    })
+}
+
+fn number(word: &str) -> Option<usize> {
+    Some(match word {
+        "um" | "uma" | "primeira" | "primeiro" => 1,
+        "dois" | "duas" | "segunda" | "segundo" => 2,
+        "tres" | "terceira" | "terceiro" => 3,
+        "quatro" | "quarta" | "quarto" => 4,
+        _ => return word.parse().ok().filter(|n| (1..=99).contains(n)),
+    })
+}
+
+/// Which of the numbered options: "o segundo", "2", "número dois".
+pub fn ordinal(text: &str) -> Option<usize> {
+    let clean = normalize(text);
+    let word = clean.split(' ').filter(|word| !matches!(*word, "o" | "a" | "numero" | "opcao" | "quero" | "e" | "janela" | "perfil")).collect::<Vec<_>>();
+    if let [word] = word[..] { number(word) } else { None }
+}
+
+const SCREENS: [&str; 3] = ["tela", "monitor", "telas"];
+
+/// "o chrome perfil joão para a tela 2" gives the window and the monitor.
+fn to_screen(words: &[&str]) -> Option<(String, Screen)> {
+    let at = words.iter().rposition(|word| SCREENS.contains(word))?;
+    let after: Vec<&str> = words[at + 1..].iter().copied().filter(|word| !matches!(*word, "da" | "de" | "do" | "a" | "numero" | "o" | "lado")).collect();
+    let (screen, mut end) = match (words.get(at.wrapping_sub(1)).copied(), &after[..]) {
+        (Some("outra" | "outro"), []) => (Screen::Other, at - 1),
+        (Some(word), []) if number(word).is_some() => (Screen::Number(number(word)?), at - 1),
+        (_, ["esquerda"]) => (Screen::Left, at),
+        (_, ["direita"]) => (Screen::Right, at),
+        (_, ["principal"]) => (Screen::Main, at),
+        (_, [word]) => (Screen::Number(number(word)?), at),
+        _ => return None,
+    };
+    while end > 0 && matches!(words[end - 1], "a" | "o" | "para" | "pra" | "pro" | "na" | "no" | "ao" | "em" | "ate") {
+        end -= 1;
+    }
+    let name = named(&words[..end])?;
+    Some((name, screen))
+}
+
+/// The name, without what only connects.
+fn named(words: &[&str]) -> Option<String> {
+    let mut rest = words;
+    while matches!(rest.first(), Some(&("o" | "a" | "os" | "as" | "no" | "na" | "em" | "do" | "da" | "programa" | "aplicativo" | "app" | "botao" | "janela"))) {
+        rest = &rest[1..];
+    }
+    (!rest.is_empty()).then(|| rest.join(" "))
+}
+
+/// "chrome do perfil joão", "perfil joão do chrome" and "chrome perfil joão" name a profile.
+fn profile(name: &str) -> Option<String> {
+    let words: Vec<&str> = name.split(' ').collect();
+    let browser = |word: &&str| matches!(*word, "chrome" | "google" | "navegador");
+    let at = words.iter().position(|word| *word == "perfil");
+    if let Some(at) = at {
+        let rest: Vec<&str> = words[at + 1..].iter().copied().filter(|word| !browser(word)).collect();
+        let rest = rest.join(" ");
+        let rest = rest.trim_end_matches(" do").trim_end_matches(" no");
+        return (!rest.is_empty()).then(|| rest.strip_prefix("do ").or(rest.strip_prefix("da ")).or(rest.strip_prefix("de ")).unwrap_or(rest).into());
+    }
+    match words[..] {
+        ["chrome", "do" | "da" | "de", ref rest @ ..] | ["google", "chrome", "do" | "da" | "de", ref rest @ ..] if !rest.is_empty() => Some(rest.join(" ")),
+        _ => None,
+    }
+}
+
+fn encoded(text: &str) -> String {
+    text.bytes().fold(String::new(), |mut out, byte| {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => out.push(byte.into()),
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+        out
+    })
+}
+
+/// "exemplo.com.br/pagina", as written.
+fn address(text: &str) -> Option<String> {
+    let text = text.trim().trim_end_matches('.');
+    let rest = text.strip_prefix("https://").unwrap_or(text);
+    let host = rest.split('/').next()?;
+    let plain = host.contains('.') && !host.starts_with('.') && !host.ends_with('.') && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    (plain && !rest.contains(' ')).then(|| format!("https://{rest}"))
+}
+
+/// The words after the first ones, with the letters of the person.
+fn after<'a>(text: &'a str, starts: &[&str]) -> Option<&'a str> {
+    let text = text.trim();
+    starts.iter().find_map(|start| {
+        let mut rest = text;
+        for word in start.split(' ') {
+            rest = rest.trim_start();
+            let end = rest.find(' ').unwrap_or(rest.len());
+            if normalize(&rest[..end]) != word {
+                return None;
+            }
+            rest = &rest[end..];
+        }
+        Some(rest.trim()).filter(|rest| !rest.is_empty())
+    })
+}
+
+fn quoted(text: &str) -> String {
+    text.trim().trim_matches(['"', '“', '”', '\'']).into()
+}
+
+/// Requests whose words matter as they were written.
+fn literal(text: &str) -> Option<Command> {
+    let text = text.trim().trim_end_matches('.');
+    if let Some(rest) = after(text, &["escreva", "escreve", "escrever", "digite", "digita", "digitar"]) {
+        let lower = rest.to_lowercase();
+        let (at, size) = [" no campo ", " na caixa "].iter().filter_map(|mark| Some((lower.rfind(mark)?, mark.len()))).max()?;
+        // Lowercase may change the size of a letter; then the model handles it.
+        let (words, field) = (rest.get(..at)?, rest.get(at + size..)?);
+        let (words, field) = (quoted(words), quoted(field));
+        return (!words.is_empty() && !field.is_empty()).then_some(Command::Write { text: words, field });
+    }
+    if let Some(rest) =
+        after(text, &["pesquise no google por", "pesquise no google", "pesquisar no google", "procure no google por", "procure no google", "pesquise por", "pesquise", "pesquisa", "pesquisar"])
+    {
+        let rest = rest.strip_suffix(" no Google").or(rest.strip_suffix(" no google")).unwrap_or(rest);
+        return (rest.len() <= 200).then(|| Command::Site(format!("https://www.google.com/search?q={}", encoded(&quoted(rest)))));
+    }
+    after(text, &["abra o site", "abrir o site", "abre o site", "abrir site", "abra a pagina", "va para o site", "entre no site", "abra", "abrir", "abre"]).and_then(address).map(Command::Site)
+}
+
+/// Two requests in one sentence, or a doubt, need the model.
+fn mixed(words: &[&str], text: &str) -> bool {
+    words.iter().any(|w| matches!(*w, "e" | "depois" | "entao" | "se" | "quando" | "nao")) || text.trim().trim_end_matches(',').contains(',')
+}
+
+/// "pesquise gatos e clique no primeiro" is more than a search; "gatos e cães" is not.
+fn chained(clean: &str) -> bool {
+    const VERBS: [&str; 18] = ["clique", "clica", "abra", "abre", "escreva", "escreve", "digite", "mande", "manda", "envie", "envia", "role", "salve", "salva", "mova", "copie", "me", "depois"];
+    let words: Vec<&str> = clean.split(' ').collect();
+    words.contains(&"depois") || words.windows(2).any(|pair| pair[0] == "e" && VERBS.contains(&pair[1]))
+}
+
+fn polite(clean: &str) -> &str {
+    let clean = clean.strip_prefix("por favor ").unwrap_or(clean);
+    clean.strip_suffix(" por favor").unwrap_or(clean)
 }
 
 /// Only whole and simple requests. Everything else goes to the model.
 pub fn parse(text: &str) -> Option<Command> {
     let clean = normalize(text);
-    let clean = clean.strip_prefix("por favor ").unwrap_or(&clean);
-    let clean = clean.strip_suffix(" por favor").unwrap_or(clean);
+    let clean = polite(&clean);
     match clean {
-        "pare" | "parar" | "para" | "para tudo" | "pare tudo" | "cancela" | "cancelar" | "stop" => return Some(Command::Stop),
+        "pare" | "parar" | "para" | "para tudo" | "pare tudo" | "cancela" | "cancelar" | "cancele" | "stop" => return Some(Command::Stop),
         "role para baixo" | "rolar para baixo" | "rola para baixo" | "desce" | "desca" | "descer" | "para baixo" | "desce a pagina" => return Some(Command::Scroll { down: true, amount: 5 }),
         "role para cima" | "rolar para cima" | "rola para cima" | "sobe" | "suba" | "subir" | "para cima" | "sobe a pagina" => return Some(Command::Scroll { down: false, amount: 5 }),
         "voltar" | "volta" | "volte" | "pagina anterior" => return Some(Command::Key("alt+esquerda")),
@@ -25,30 +256,119 @@ pub fn parse(text: &str) -> Option<Command> {
         "inicio da pagina" | "ir para o inicio" | "topo da pagina" => return Some(Command::Key("home")),
         _ => {}
     }
+    if let Some(reading) = reading(clean) {
+        return Some(Command::Read(reading));
+    }
+    if let Some(command) = literal(text) {
+        return (!chained(clean)).then_some(command);
+    }
     let words: Vec<&str> = clean.split(' ').collect();
-    // Two requests in one sentence need the model.
-    if words.len() > 7 || words.iter().any(|w| matches!(*w, "e" | "depois" | "entao" | "se" | "quando" | "nao")) || text.contains(',') {
+    let first = *words.first()?;
+    if words.len() > 12 || mixed(&words, text) {
         return None;
     }
-    let rest = |skip: usize| {
-        let mut rest = &words[skip..];
-        while matches!(rest.first(), Some(&("o" | "a" | "os" | "as" | "no" | "na" | "em" | "programa" | "aplicativo" | "app" | "botao"))) {
-            rest = &rest[1..];
+    let rest = &words[1..];
+    let short = |command: Option<Command>| command.filter(|_| words.len() <= 7);
+    match first {
+        "abrir" | "abra" | "abre" | "abri" => {
+            let name = named(rest)?;
+            profile(&name).map(Command::OpenProfile).or_else(|| short(Some(Command::Open(name))))
         }
-        (!rest.is_empty()).then(|| rest.join(" "))
-    };
-    match *words.first()? {
-        "abrir" | "abra" | "abre" | "abri" => rest(1).map(Command::Open),
-        "clicar" | "clique" | "clica" | "clic" | "clico" | "cliquei" | "clickei" => rest(1).map(Command::Click),
+        "clicar" | "clique" | "clica" | "clic" | "clico" | "cliquei" | "clickei" => short(named(rest).map(Command::Click)),
+        "mostre" | "mostra" | "mostrar" | "traga" | "traz" | "trazer" => {
+            let end = rest.iter().position(|word| matches!(*word, "para" | "pra" | "aqui")).unwrap_or(rest.len());
+            if rest.iter().any(|word| matches!(*word, "onde" | "como")) {
+                return None;
+            }
+            short(named(&rest[..end]).map(Command::Show))
+        }
+        "mova" | "move" | "mover" | "passe" | "passa" | "passar" | "leve" | "leva" | "levar" | "jogue" | "joga" | "jogar" | "coloque" | "coloca" | "colocar" | "manda" | "mande" | "bota" | "ponha" => {
+            to_screen(rest).map(|(name, screen)| Command::Move(name, screen))
+        }
+        "minimize" | "minimiza" | "minimizar" => short(named(rest).map(Command::Minimize)),
+        "onde" if matches!(rest.first(), Some(&("esta" | "ta" | "fica"))) && rest.len() <= 5 => {
+            let name = named(&rest[1..])?;
+            // "onde fica o filtro" is a lesson about the screen, not a window.
+            (rest[0] != "fica").then_some(Command::Where(name))
+        }
+        "use" | "usa" | "usar" => short(named(rest).map(Command::Use)),
+        "espere" | "espera" | "esperar" | "aguarde" => match rest {
+            [n, "segundo" | "segundos"] => number(n).filter(|n| *n <= 60).map(|n| Command::Wait(n as u64)),
+            _ => None,
+        },
         _ => None,
     }
+}
+
+/// The request with where it happens: "role devagar no perfil João Vitor".
+pub fn request(text: &str) -> Option<Request> {
+    let mut text = text.trim().trim_end_matches(['.', '!', '?']).trim().to_string();
+    let mut behind = false;
+    for mark in [" em segundo plano", " sem me atrapalhar", " por tras"] {
+        let lower = text.to_lowercase().replace('á', "a");
+        if lower.len() == text.len() && lower.ends_with(mark) {
+            text.truncate(text.len() - mark.len());
+            behind = true;
+        } else if mark == " por tras" && text.to_lowercase().ends_with(" por trás") {
+            text.truncate(text.len() - " por trás".len());
+            behind = true;
+        }
+    }
+    let make = |command, target| Some(Request { command, target, behind });
+    // The place first: "clique em Salvar no perfil X" is not a button named so.
+    let lower = text.to_lowercase();
+    if lower.len() == text.len() {
+        for mark in [" no perfil ", " no chrome do ", " no chrome da ", " no chrome perfil ", " na janela do ", " na janela da ", " na janela "] {
+            if let Some(at) = lower.rfind(mark) {
+                let command = parse(&text[..at]);
+                let name = normalize(&text[at + mark.len()..]);
+                if let Some(command) = command.filter(|command| {
+                    !name.is_empty()
+                        && matches!(
+                            command,
+                            Command::Click(_) | Command::Write { .. } | Command::Scroll { .. } | Command::Key(_) | Command::Site(_) | Command::Read(Reading::Start(_) | Reading::Arrow)
+                        )
+                }) {
+                    let profile = mark.contains("chrome") || mark.contains("perfil");
+                    return make(command, Some(if profile { format!("perfil {name}") } else { name }));
+                }
+            }
+        }
+        // The name alone only where nothing else could be meant.
+        for mark in [" no ", " na "] {
+            if let Some(at) = lower.rfind(mark) {
+                if let Some(command @ (Command::Read(Reading::Start(_) | Reading::Arrow) | Command::Scroll { .. })) = parse(&text[..at]) {
+                    return make(command, Some(normalize(&text[at + mark.len()..])));
+                }
+            }
+        }
+    }
+    parse(&text).and_then(|command| make(command, None))
+}
+
+/// Safe to begin before the sentence is over: it can be undone and nothing that
+/// may still be said would make it another request.
+pub fn early(request: &Request) -> bool {
+    matches!(request.command, Command::Stop | Command::Read(_) | Command::Scroll { .. } | Command::Move(..) | Command::Minimize(_))
+}
+
+/// "não, no João Vitor": another place for what is already running.
+pub fn correction(text: &str) -> Option<String> {
+    let clean = normalize(text);
+    let clean = clean.strip_prefix("nao ").or(clean.strip_prefix("quer dizer ")).or(clean.strip_prefix("corrigindo ")).unwrap_or(&clean);
+    let clean = clean.strip_prefix("e ").unwrap_or(clean);
+    ["no perfil ", "na janela do ", "na janela da ", "na janela ", "no chrome do ", "no chrome da ", "no ", "na "]
+        .iter()
+        .find_map(|mark| clean.strip_prefix(mark).map(|name| (mark, name)))
+        .filter(|(_, name)| !name.is_empty() && name.split(' ').count() <= 5)
+        .map(|(mark, name)| if mark.contains("perfil") || mark.contains("chrome") { format!("perfil {name}") } else { name.into() })
 }
 
 /// In the open microphone a loose word is noise, unless it is a command.
 pub fn worth(text: &str) -> bool {
     let clean = normalize(text);
     let words = clean.split(' ').filter(|word| !matches!(*word, "" | "ah" | "eh" | "hum" | "hm" | "uh" | "oh" | "ne" | "ta" | "ok" | "tipo" | "entao")).count();
-    words >= 2 || parse(text).is_some()
+    words >= 2 || request(text).is_some()
 }
 
 /// The only control with exactly this name. Two or none: let the model decide.
@@ -56,6 +376,15 @@ pub fn find(observation: &Observation, name: &str) -> Option<usize> {
     let mut found = observation.elements.iter().enumerate().filter(|(_, e)| e.role != "Text" && normalize(&e.name) == name);
     let first = found.next()?.0;
     found.next().is_none().then_some(first)
+}
+
+/// The field that the person names: the whole name, or the only one that has it.
+pub fn find_field(observation: &Observation, name: &str) -> Option<usize> {
+    let wanted = crate::places::sound(name);
+    let fields = || observation.elements.iter().enumerate().filter(|(_, e)| matches!(e.role.as_str(), "Edit" | "ComboBox" | "Document"));
+    let only = |mut list: Vec<usize>| if list.len() == 1 { list.pop() } else { None };
+    only(fields().filter(|(_, e)| crate::places::sound(&e.name) == wanted).map(|(i, _)| i).collect())
+        .or_else(|| only(fields().filter(|(_, e)| e.role != "Document" && format!(" {} ", crate::places::sound(&e.name)).contains(&format!(" {wanted} "))).map(|(i, _)| i).collect()))
 }
 
 /// Best program for a spoken name.
@@ -99,9 +428,78 @@ mod tests {
         assert_eq!(parse("Pare!"), Some(Command::Stop));
         assert_eq!(parse("Role para baixo, por favor."), Some(Command::Scroll { down: true, amount: 5 }));
         assert_eq!(parse("volta"), Some(Command::Key("alt+esquerda")));
-        for text in ["", "abrir", "abra o chrome e pesquise gatos", "não clique em enviar", "escreva um e-mail para a Ana", "abra o Word, depois salve", "clique"] {
+        for text in [
+            "",
+            "abrir",
+            "abra o chrome e pesquise gatos",
+            "não clique em enviar",
+            "escreva um e-mail para a Ana",
+            "onde fica o filtro da planilha",
+            "mostre como faço isso",
+            "pesquise gatos e clique no primeiro",
+            "mova isso",
+            "mande a mensagem",
+            "abra o Word, depois salve",
+            "clique",
+        ] {
             assert_eq!(parse(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn finds_profiles_screens_and_places_in_the_words() {
+        let command = |text: &str| request(text).map(|r| r.command);
+        for text in ["Abra o perfil João Vitor", "abrir o Chrome do João Vitor", "abre o chrome no perfil João Vitor", "abra o perfil João Vitor do Chrome."] {
+            assert_eq!(command(text), Some(Command::OpenProfile("joao vitor".into())), "{text}");
+        }
+        assert_eq!(command("Mostre o João Vitor"), Some(Command::Show("joao vitor".into())));
+        assert_eq!(command("traga o chrome para mim"), Some(Command::Show("chrome".into())));
+        for (text, name, screen) in [
+            ("Mova o Chrome perfil João Vitor para a tela 2", "chrome perfil joao vitor", Screen::Number(2)),
+            ("passa o WhatsApp pra outra tela", "whatsapp", Screen::Other),
+            ("joga o Word para o monitor da esquerda", "word", Screen::Left),
+            ("coloque a janela do Excel na segunda tela", "excel", Screen::Number(2)),
+            ("leve o Chrome para a tela principal", "chrome", Screen::Main),
+            ("move o bloco de notas pra tela dois", "bloco de notas", Screen::Number(2)),
+        ] {
+            assert_eq!(command(text), Some(Command::Move(name.into(), screen)), "{text}");
+        }
+        assert_eq!(command("onde está o WhatsApp?"), Some(Command::Where("whatsapp".into())));
+        assert_eq!(command("espere 3 segundos"), Some(Command::Wait(3)));
+        let r = request("Role devagar no João Vitor em segundo plano").unwrap();
+        assert_eq!((r.command, r.target.as_deref(), r.behind), (Command::Read(Reading::Start(Some(Pace::Slow))), Some("joao vitor"), true));
+        let r = request("clique em Salvar no perfil João Vitor").unwrap();
+        assert_eq!((r.command, r.target.as_deref()), (Command::Click("salvar".into()), Some("perfil joao vitor")));
+        assert_eq!(request("clique em Salvar no Word").unwrap().target, None);
+    }
+
+    #[test]
+    fn keeps_the_letters_of_what_is_written_and_searched() {
+        assert_eq!(parse("Escreva Olá, João! Tudo bem? no campo Mensagem"), Some(Command::Write { text: "Olá, João! Tudo bem?".into(), field: "Mensagem".into() }));
+        assert_eq!(parse("escreva oi no campo Nome e clique em Salvar"), None);
+        assert_eq!(parse("pesquise bolo de fubá e café"), Some(Command::Site("https://www.google.com/search?q=bolo+de+fub%C3%A1+e+caf%C3%A9".into())));
+        assert_eq!(parse("Pesquise no Google por preço do dólar"), Some(Command::Site("https://www.google.com/search?q=pre%C3%A7o+do+d%C3%B3lar".into())));
+        assert_eq!(parse("abra o site uol.com.br"), Some(Command::Site("https://uol.com.br".into())));
+        assert_eq!(parse("abrir https://example.com"), Some(Command::Site("https://example.com".into())));
+    }
+
+    #[test]
+    fn reading_and_corrections() {
+        for (text, wanted) in [
+            ("Role devagar", Reading::Start(Some(Pace::Slow))),
+            ("mais lento", Reading::Slower),
+            ("Pausa.", Reading::Pause),
+            ("continue", Reading::Resume),
+            ("acompanhe a leitura", Reading::Arrow),
+            ("volte uma linha", Reading::LineBefore),
+        ] {
+            assert_eq!(parse(text), Some(Command::Read(wanted)), "{text}");
+        }
+        assert_eq!(correction("Não, no João Vitor"), Some("joao vitor".into()));
+        assert_eq!(correction("no perfil Trabalho"), Some("perfil trabalho".into()));
+        assert_eq!(correction("não clique aí"), None);
+        assert_eq!((ordinal("o segundo"), ordinal("2"), ordinal("a primeira"), ordinal("Trabalho")), (Some(2), Some(2), Some(1), None));
+        assert!(early(&request("mova o chrome para a tela 2").unwrap()) && !early(&request("abra o chrome").unwrap()));
     }
 
     #[test]

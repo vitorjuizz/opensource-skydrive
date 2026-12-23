@@ -1,5 +1,6 @@
 //! Acts on a control through Windows accessibility: no mouse, no keyboard and no
 //! change of the window in use. The person goes on typing somewhere else.
+use crate::agent::Hand;
 use ossk_core_types::Rect;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, SAFEARRAY};
@@ -43,6 +44,16 @@ fn numbers(array: *mut SAFEARRAY) -> Vec<f64> {
     }
 }
 
+/// The program may take long because it opened a question: that is not a failure,
+/// and doing it again would do it twice.
+fn done(result: windows::core::Result<()>) -> Result<(), Hand> {
+    const TIMEOUT: i32 = 0x8013_1505_u32 as i32;
+    match result {
+        Err(error) if error.code().0 != TIMEOUT => Err(Hand::Failed("o programa recusou o clique".into())),
+        _ => Ok(()),
+    }
+}
+
 /// Something that scrolls, and where it is.
 pub struct Scroller {
     pub element: IUIAutomationElement,
@@ -60,6 +71,12 @@ impl Scroller {
     pub fn go(&self, percent: f64) -> Result<(), String> {
         // SAFETY: scrolls the content, without input. -1 keeps the other direction.
         unsafe { self.pattern.SetScrollPercent(-1.0, percent.clamp(0.0, 100.0)) }.map_err(|_| "a página não deixou rolar".into())
+    }
+
+    pub fn refresh(&mut self) {
+        if let Some(bounds) = Quiet::bounds(&self.element) {
+            self.bounds = bounds;
+        }
     }
 
     /// Pixels of content above and below what is seen.
@@ -90,7 +107,13 @@ impl Quiet {
 
     /// The live control behind an identifier of the driver ("uia-2a.1f").
     pub fn find(&self, window: HWND, id: &str) -> Result<IUIAutomationElement, String> {
-        let parts: Vec<i32> = id.strip_prefix("uia-").ok_or("alvo sem identidade")?.split('.').map(|part| u32::from_str_radix(part, 16).map(|n| n as i32)).collect::<Result<_, _>>().map_err(|_| "alvo sem identidade")?;
+        let parts: Vec<i32> = id
+            .strip_prefix("uia-")
+            .ok_or("alvo sem identidade")?
+            .split('.')
+            .map(|part| u32::from_str_radix(part, 16).map(|n| n as i32))
+            .collect::<Result<_, _>>()
+            .map_err(|_| "alvo sem identidade")?;
         // SAFETY: the array belongs to us until the condition is made, and is freed once.
         unsafe {
             let array = self.client.IntNativeArrayToSafeArray(&parts).map_err(|_| "alvo sem identidade")?;
@@ -108,48 +131,65 @@ impl Quiet {
         (right > left && bottom > top).then(|| Rect { x: left, y: top, width: (right - left) as u32, height: (bottom - top) as u32 })
     }
 
-    /// What a click would do, and by which way.
-    pub fn press(&self, element: &IUIAutomationElement) -> Result<&'static str, String> {
+    /// What a click would do.
+    pub fn press(&self, element: &IUIAutomationElement) -> Result<(), Hand> {
         // SAFETY: asks the program to do the action of its own control.
         unsafe {
             if !element.CurrentIsEnabled().is_ok_and(|enabled| enabled.as_bool()) {
-                return Err("o botão está desativado".into());
+                return Err(Hand::Failed("o botão está desativado".into()));
             }
-            let failed = |_| "o programa recusou o clique pela acessibilidade".to_string();
             if let Ok(pattern) = element.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
-                return pattern.Select().map(|()| "selecionar").map_err(failed);
+                return done(pattern.Select());
             }
             if let Ok(pattern) = element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
-                return pattern.Invoke().map(|()| "acionar").map_err(failed);
+                return done(pattern.Invoke());
             }
             if let Ok(pattern) = element.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
-                return pattern.Toggle().map(|()| "alternar").map_err(failed);
+                return done(pattern.Toggle());
             }
             if let Ok(pattern) = element.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
                 let open = pattern.CurrentExpandCollapseState().is_ok_and(|state| state == ExpandCollapseState_Expanded);
-                return if open { pattern.Collapse() } else { pattern.Expand() }.map(|()| "abrir").map_err(failed);
+                return done(if open { pattern.Collapse() } else { pattern.Expand() });
             }
         }
-        Err("esse controle não aceita clique sem o mouse".into())
+        Err(Hand::Needed("esse controle não aceita clique sem o mouse".into()))
     }
 
-    /// Writes in a field and reads back.
-    pub fn write(&self, element: &IUIAutomationElement, text: &str) -> Result<(), String> {
+    /// Writes in a field and reads back. What was there stays, unless `replace`.
+    pub fn write(&self, element: &IUIAutomationElement, text: &str, replace: bool) -> Result<(), Hand> {
+        let needed = || Hand::Needed("esse campo não aceita texto sem o teclado".into());
         // SAFETY: as in `press`.
         unsafe {
-            let pattern = element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).map_err(|_| "esse campo não aceita texto sem o teclado")?;
-            if pattern.CurrentIsReadOnly().map_or(true, |only| only.as_bool()) {
-                return Err("esse campo não aceita texto sem o teclado".into());
+            let pattern = element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).map_err(|_| needed())?;
+            if pattern.CurrentIsReadOnly().map_or(true, |only| only.as_bool()) || !element.CurrentIsEnabled().is_ok_and(|enabled| enabled.as_bool()) {
+                return Err(needed());
             }
-            pattern.SetValue(&BSTR::from(text)).map_err(|_| "o campo recusou o texto")?;
-            for _ in 0..10 {
-                if pattern.CurrentValue().is_ok_and(|value| String::from_utf16_lossy(&value).trim() == text.trim()) {
+            let read = || pattern.CurrentValue().map(|value| String::from_utf16_lossy(&value)).unwrap_or_default();
+            let before = read();
+            let whole = if replace || before.trim().is_empty() { text.to_string() } else { format!("{before}{text}") };
+            pattern.SetValue(&BSTR::from(whole.as_str())).map_err(|_| needed())?;
+            let plain = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+            for _ in 0..15 {
+                if plain(&read()) == plain(&whole) {
                     return Ok(());
                 }
-                std::thread::sleep(std::time::Duration::from_millis(40));
+                std::thread::sleep(std::time::Duration::from_millis(30));
             }
+            // Nothing changed: the program ignored it, so nothing was done.
+            if read() == before { Err(needed()) } else { Err(Hand::Failed("o campo ficou com outro texto".into())) }
         }
-        Err("o campo não ficou com o texto".into())
+    }
+
+    /// Pages have the address as the value of the document.
+    pub fn page(&self, window: HWND) -> Option<(IUIAutomationElement, String)> {
+        let document = variant(VT_I4.0, |inner| inner.lVal = UIA_DocumentControlTypeId.0);
+        // SAFETY: only reads.
+        unsafe {
+            let condition = self.client.CreatePropertyCondition(UIA_ControlTypePropertyId, &document).ok()?;
+            let element = self.root(window).ok()?.FindFirst(TreeScope_Descendants, &condition).ok()?;
+            let address = self.value(&element).filter(|text| !text.is_empty()).or_else(|| element.CurrentName().ok().map(|name| String::from_utf16_lossy(&name)))?;
+            Some((element, address))
+        }
     }
 
     pub fn value(&self, element: &IUIAutomationElement) -> Option<String> {
@@ -179,11 +219,9 @@ impl Quiet {
 
     /// Lines of text seen inside a place, from top to bottom.
     pub fn lines(&self, window: HWND, area: &Rect) -> Result<Vec<Rect>, String> {
-        let document = variant(VT_I4.0, |inner| inner.lVal = UIA_DocumentControlTypeId.0);
+        let (document, _) = self.page(window).ok_or("essa janela não tem um artigo")?;
         // SAFETY: only reads.
         unsafe {
-            let condition = self.client.CreatePropertyCondition(UIA_ControlTypePropertyId, &document).map_err(|_| "a acessibilidade falhou")?;
-            let document = self.root(window)?.FindFirst(TreeScope_Descendants, &condition).map_err(|_| "essa janela não tem um artigo")?;
             let text = document.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).map_err(|_| "essa página não informa as linhas")?;
             let ranges = text.GetVisibleRanges().map_err(|_| "essa página não informa as linhas")?;
             let mut lines: Vec<Rect> = Vec::new();

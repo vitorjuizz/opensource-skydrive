@@ -97,7 +97,7 @@ fn words(name: &str) -> (bool, bool, bool) {
 /// `typed_in` is the name of the field that received the last text of this task.
 pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Option<&WindowRef>, typed_in: Option<&str>) -> Verdict {
     match action {
-        Action::Wait => return Go,
+        Action::Wait | Action::Arrange(_) | Action::Bring(_) | Action::MoveTo { .. } | Action::SwitchWindow(_) => return Go,
         Action::OpenApp(name) => {
             return if scope::is_excluded(name) || has(name, &BANKS) {
                 Never("esse programa guarda senhas ou dinheiro")
@@ -110,13 +110,13 @@ pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Optio
         Action::OpenSite(address) => return site(address),
         _ => {}
     }
-    let Some(window) = window else { return Never("nenhuma janela na frente") };
+    let Some(window) = window else { return Never("não estou em nenhuma janela") };
     if private_window(window) {
         return Never("janela de banco, pagamento ou senhas");
     }
     let risky = risky_program(&window.process);
     match action {
-        Action::SwitchWindow(_) | Action::Scroll { .. } => Go,
+        Action::Scroll { .. } => Go,
         Action::Show { .. } => {
             if element.is_some() {
                 Go
@@ -182,7 +182,7 @@ pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Optio
             "ctrl+s" | "f5" | "delete" => Ask(KEYS),
             _ => Never("essa tecla não é permitida"),
         },
-        Action::Wait | Action::OpenApp(_) | Action::OpenSite(_) => Go,
+        _ => Go,
     }
 }
 
@@ -228,7 +228,10 @@ pub fn describe(action: &Action, element: Option<&AccessibleElement>, window: Op
         Action::Scroll { down, .. } => format!("Rolar para {}{place}", if *down { "baixo" } else { "cima" }),
         Action::OpenApp(name) => format!("Abrir o programa \"{}\"", clean(name)),
         Action::OpenSite(address) => format!("Abrir o site {}", clean(address)),
-        Action::SwitchWindow(name) => format!("Trazer para a frente a janela \"{}\"", clean(name)),
+        Action::SwitchWindow(name) => format!("Trabalhar na janela \"{}\"", clean(name)),
+        Action::Bring(name) => format!("Trazer para a frente a janela \"{}\"", clean(name)),
+        Action::MoveTo { name, screen } => format!("Mover a janela \"{}\" para a tela {screen}", clean(name)),
+        Action::Arrange(what) => what.clone(),
         Action::Show { text, .. } => format!("Mostrar {what}: {}", clean(text)),
         Action::Wait => "Esperar".into(),
     }

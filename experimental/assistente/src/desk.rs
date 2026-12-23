@@ -171,12 +171,39 @@ pub fn profiles() -> Vec<Profile> {
 }
 
 pub fn chrome() -> Option<PathBuf> {
-    ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"].iter().filter_map(std::env::var_os).map(|folder| PathBuf::from(folder).join("Google").join("Chrome").join("Application").join("chrome.exe")).find(|path| path.is_file())
+    ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(|folder| PathBuf::from(folder).join("Google").join("Chrome").join("Application").join("chrome.exe"))
+        .find(|path| path.is_file())
 }
 
 pub fn front() -> isize {
     // SAFETY: only reads.
     unsafe { GetForegroundWindow() }.0 as isize
+}
+
+/// Gives the keyboard to a window. Only when the person asked to see it.
+pub fn bring(window: &Window) -> Result<(), String> {
+    let target = hwnd(window);
+    // SAFETY: asks Windows to show a window and reads which one is in front.
+    unsafe {
+        if IsIconic(target).as_bool() {
+            let _ = ShowWindowAsync(target, SW_RESTORE);
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        for _ in 0..4 {
+            crate::hands::nudge();
+            let _ = SetForegroundWindow(target);
+            std::thread::sleep(Duration::from_millis(80));
+            if front() == window.handle {
+                return Ok(());
+            }
+        }
+        // At least visible, above the others.
+        let _ = SetWindowPos(target, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    Err("o Windows não deixou trazer a janela; ela está piscando na barra de tarefas".into())
 }
 
 /// Shows a minimized window without giving it the keyboard. Behind the window in use.

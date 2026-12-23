@@ -156,6 +156,15 @@ pub fn pointer(scale: f32, big: f32) -> Option<Look> {
     Some(Look { canvas: c, parts: Vec::new(), width: 44.0, height: 44.0 })
 }
 
+/// A small arrow at the start of the line being read. Its tip is in the middle.
+pub fn arrow(scale: f32) -> Option<Look> {
+    let c = Canvas::new(44.0, 44.0, scale)?;
+    let points = [(POINTER - 7.0, POINTER - 6.0), (POINTER, POINTER), (POINTER - 7.0, POINTER + 6.0)];
+    c.lines(&points, 6.5, WHITE);
+    c.lines(&points, 3.6, DEEP);
+    Some(Look { canvas: c, parts: Vec::new(), width: 44.0, height: 44.0 })
+}
+
 pub fn answer(words: &str, scale: f32) -> Option<Look> {
     let kind = style(17.0, false).wrap();
     let (w, h) = Canvas::new(1.0, 1.0, scale)?.measure(words, 480.0, kind);

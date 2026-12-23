@@ -1,0 +1,294 @@
+//! Several windows, monitors and profiles, with a person who goes on typing.
+use assistente::agent::{Answer, Desktop, Doubt, Hand, Mind, Person, Question, StopSignal, Task};
+use assistente::grants::Store;
+use assistente::local::Reading;
+use assistente::places::{Monitor, Profile, Window};
+use assistente::routines::{Book, Routine};
+use ossk_core_types::{AccessibleElement, Observation, Rect, WindowRef};
+use std::sync::Mutex;
+
+struct Room {
+    windows: Vec<Window>,
+    log: Vec<String>,
+    /// The programs refuse accessibility.
+    deaf: bool,
+    fails: bool,
+    typing: bool,
+    fresh: Option<Window>,
+}
+fn window(handle: isize, process: &str, title: &str, profile: Option<&str>) -> Window {
+    let bounds = Rect { x: 0, y: 0, width: 800, height: 600 };
+    Window { handle, title: title.into(), process: process.into(), monitor: 1, minimized: false, maximized: false, covered: false, bounds, profile: profile.map(Into::into) }
+}
+fn room() -> Room {
+    let windows =
+        vec![window(1, "whatsapp.exe", "WhatsApp", None), window(2, "chrome.exe", "Notícias - Google Chrome", Some("Default")), window(3, "chrome.exe", "Planilha - Google Chrome", Some("Profile 1"))];
+    Room { windows, log: vec![], deaf: false, fails: false, typing: true, fresh: None }
+}
+fn title(w: &Window) -> String {
+    w.title.split(' ').next().unwrap().to_string()
+}
+impl Desktop for Room {
+    fn front(&mut self) -> Option<WindowRef> {
+        let front = self.windows[0].clone();
+        self.enter(&front).ok()
+    }
+    fn enter(&mut self, w: &Window) -> Result<WindowRef, String> {
+        self.windows.iter().find(|other| other.handle == w.handle).ok_or("a janela fechou")?;
+        Ok(WindowRef { id: w.handle.to_string(), title: w.title.clone(), process: w.process.clone() })
+    }
+    fn observe(&mut self, window: &WindowRef) -> Result<Observation, String> {
+        let elements = [("Button", "Salvar"), ("Edit", "Nome do cliente"), ("Button", "Enviar"), ("Button", "Voltar")];
+        let element =
+            |(i, (role, name)): (usize, &(&str, &str))| AccessibleElement { id: i.to_string(), role: (*role).into(), name: (*name).into(), bounds: Rect { x: i as i32, y: 0, width: 9, height: 9 } };
+        Ok(Observation { id: "o".into(), window: window.clone(), elements: elements.iter().enumerate().map(element).collect(), capabilities: vec![] })
+    }
+    fn locate(&mut self, o: &Observation, index: usize) -> Result<Rect, String> {
+        Ok(o.elements[index].bounds.clone())
+    }
+    fn click(&mut self, w: &WindowRef, _: &Rect, _: bool) -> Result<(), String> {
+        self.log.push(format!("MOUSE em {}", w.id));
+        Ok(())
+    }
+    fn type_text(&mut self, w: &WindowRef, text: &str) -> Result<(), String> {
+        self.log.push(format!("TECLADO em {}: {text}", w.id));
+        Ok(())
+    }
+    fn key(&mut self, w: &WindowRef, keys: &str) -> Result<(), String> {
+        self.log.push(format!("TECLA em {}: {keys}", w.id));
+        Ok(())
+    }
+    fn scroll(&mut self, _: &WindowRef, _: bool, _: u32) -> Result<(), String> {
+        self.log.push("RODA".into());
+        Ok(())
+    }
+    fn open_app(&mut self, name: &str) -> Result<String, String> {
+        self.log.push(format!("abrir {name}"));
+        self.fresh = Some(window(9, "app.exe", name, None));
+        self.windows.push(window(9, "app.exe", name, None));
+        Ok(name.into())
+    }
+    fn open_site(&mut self, address: &str) -> Result<(), String> {
+        self.log.push(format!("site {address}"));
+        Ok(())
+    }
+    fn switch(&mut self, _: &str) -> Result<(), String> {
+        Err("não usado".into())
+    }
+    fn show(&mut self, _: &Rect, _: &str) {}
+    fn settle(&mut self, _: bool) {}
+    fn shares(&self) -> bool {
+        true
+    }
+    fn quietly(&mut self, o: &Observation, index: usize, text: Option<&str>) -> Result<(), Hand> {
+        if self.deaf {
+            return Err(Hand::Needed("não aceita".into()));
+        }
+        if self.fails {
+            return Err(Hand::Failed("o programa recusou".into()));
+        }
+        self.log.push(format!("por trás em {}: {}{}", o.window.id, o.elements[index].name, text.map(|t| format!("={t}")).unwrap_or_default()));
+        Ok(())
+    }
+    fn quiet_scroll(&mut self, w: &WindowRef, down: bool, _: u32) -> Result<(), Hand> {
+        if self.deaf {
+            return Err(Hand::Needed("não aceita".into()));
+        }
+        self.log.push(format!("rolar em {} {down}", w.id));
+        Ok(())
+    }
+    fn windows(&mut self) -> Vec<Window> {
+        self.windows.clone()
+    }
+    fn profiles(&mut self) -> Vec<Profile> {
+        [("Default", "Trabalho"), ("Profile 1", "João Vitor"), ("Profile 2", "Loja")].map(|(folder, name)| Profile { folder: folder.into(), name: name.into() }).into()
+    }
+    fn monitors(&mut self) -> Vec<Monitor> {
+        [(1, 0), (2, 800)]
+            .map(|(number, x)| {
+                let r = Rect { x, y: 0, width: 800, height: 600 };
+                Monitor { handle: number as isize, number, primary: x == 0, whole: r.clone(), work: r }
+            })
+            .into()
+    }
+    fn knows_app(&mut self, name: &str) -> bool {
+        name == "calculadora"
+    }
+    fn bring(&mut self, w: &Window) -> Result<(), String> {
+        self.log.push(format!("FRENTE {}", title(w)));
+        Ok(())
+    }
+    fn move_window(&mut self, w: &Window, m: &Monitor) -> Result<(), String> {
+        self.log.push(format!("mover {} para {}", title(w), m.number));
+        Ok(())
+    }
+    fn minimize(&mut self, w: &Window) {
+        self.log.push(format!("minimizar {}", title(w)));
+    }
+    fn open_profile(&mut self, p: &Profile, address: Option<&str>) -> Result<(), String> {
+        self.log.push(format!("perfil {} {}", p.name, address.unwrap_or("-")));
+        let new = window(7, "chrome.exe", "Nova - Google Chrome", Some(&p.folder));
+        self.windows.push(new.clone());
+        self.fresh = Some(new);
+        Ok(())
+    }
+    fn opened(&mut self) -> Option<Window> {
+        self.fresh.take()
+    }
+    fn present(&mut self, w: &Window) -> bool {
+        if !self.typing {
+            self.log.push(format!("FRENTE {}", title(w)));
+        }
+        !self.typing
+    }
+}
+
+#[derive(Default)]
+struct Someone {
+    answers: Vec<Answer>,
+    asked: Vec<String>,
+    said: Vec<String>,
+    read: Vec<(Reading, Option<isize>)>,
+    news: Vec<Vec<String>>,
+}
+impl Person for Someone {
+    fn status(&mut self, _: &str) {}
+    fn say(&mut self, text: &str) {
+        self.said.push(text.into());
+    }
+    fn allows(&mut self, question: &Question) -> Answer {
+        self.asked.push(question.what.into());
+        if self.answers.is_empty() { Answer::No } else { self.answers.remove(0) }
+    }
+    fn news(&mut self) -> Vec<String> {
+        if self.news.is_empty() { vec![] } else { self.news.remove(0) }
+    }
+    fn read(&mut self, reading: Reading, window: Option<&Window>) -> Result<(), String> {
+        self.read.push((reading, window.map(|w| w.handle)));
+        Ok(())
+    }
+}
+struct Script(Vec<&'static str>, Vec<String>);
+impl Mind for Script {
+    fn ask(&mut self, prompt: &str, _: &dyn Fn() -> bool) -> Result<String, String> {
+        self.1.push(prompt.into());
+        Ok(self.0[(self.1.len() - 1).min(self.0.len() - 1)].into())
+    }
+}
+/// Runs without a model: any need of one is an answer that says so.
+fn ask(room: &mut Room, person: &mut Someone, text: &str, doubt: Option<Doubt>) -> Option<Doubt> {
+    let stop = StopSignal::default();
+    let mut task = Task::new(room, person, &stop, 0, false);
+    task.doubt = doubt;
+    task.run(text, None);
+    assert_eq!(task.calls, 0);
+    task.doubt
+}
+fn does(text: &str) -> (Vec<String>, Vec<String>) {
+    let (mut room, mut person) = (room(), Someone::default());
+    ask(&mut room, &mut person, text, None);
+    (room.log, person.said)
+}
+
+#[test]
+fn a_profile_is_reused_opened_shown_or_left_behind() {
+    assert_eq!(does("Abra o perfil João Vitor").0, ["FRENTE Planilha"]);
+    assert_eq!(does("abra o João Victor").0, ["FRENTE Planilha"]);
+    assert_eq!(does("Mostre o João Vitor").0, ["FRENTE Planilha"]);
+    assert!(does("abra o perfil João Vitor em segundo plano").0.is_empty(), "nothing moves");
+    let (log, said) = does("abra o perfil Loja");
+    assert_eq!(log, ["perfil Loja -"], "the person is typing: it stays behind");
+    assert!(said[0].contains("sem tirar seu foco"));
+    assert_eq!(does("mostre o perfil Loja").0, Vec::<String>::new(), "showing does not open what is closed");
+    assert!(does("mostre o perfil Loja").1[0].contains("está fechado"));
+}
+
+#[test]
+fn acts_in_the_other_window_without_touching_the_one_in_use() {
+    assert_eq!(does("clique em Salvar no perfil João Vitor").0, ["por trás em 3: Salvar"]);
+    assert_eq!(does("escreva Ana Souza no campo Nome no perfil João Vitor").0, ["por trás em 3: Nome do cliente=Ana Souza"]);
+    assert_eq!(does("role para baixo no João Vitor").0, ["rolar em 3 true"]);
+    assert_eq!(does("pesquise bolo de fubá no perfil João Vitor").0, ["perfil João Vitor https://www.google.com/search?q=bolo+de+fub%C3%A1"]);
+    assert_eq!(does("mova o Chrome perfil João Vitor para a tela 2").0, ["mover Planilha para 2"]);
+    assert!(does("mova o WhatsApp para a tela 3").1[0].contains("não existe a tela 3"));
+}
+
+#[test]
+fn two_plausible_places_bring_a_short_question() {
+    let (mut room, mut person) = (room(), Someone::default());
+    let doubt = ask(&mut room, &mut person, "mova o Chrome para a tela 2", None);
+    assert!(room.log.is_empty() && person.said[0].contains("1: Trabalho (Notícias); 2: João Vitor (Planilha)"), "{:?}", person.said);
+    ask(&mut room, &mut person, "o segundo", doubt.clone());
+    ask(&mut room, &mut person, "Trabalho", doubt);
+    assert_eq!(room.log, ["mover Planilha para 2", "mover Notícias para 2"]);
+}
+
+#[test]
+fn the_mouse_and_the_keyboard_need_a_yes() {
+    for (answer, done) in [(Answer::No, 0), (Answer::Once, 1)] {
+        let (mut room, mut person) = (Room { deaf: true, ..room() }, Someone { answers: vec![answer], ..Someone::default() });
+        ask(&mut room, &mut person, "clique em Salvar no perfil João Vitor", None);
+        assert_eq!((person.asked.len(), room.log.len()), (1, done));
+        assert!(person.asked[0].starts_with("Usar seu mouse e teclado"));
+    }
+    // What failed after being tried is not tried again by hand.
+    let (mut room, mut person) = (Room { fails: true, ..room() }, Someone { answers: vec![Answer::Once], ..Someone::default() });
+    ask(&mut room, &mut person, "clique em Salvar no perfil João Vitor", None);
+    assert!(room.log.is_empty() && person.asked.is_empty());
+}
+
+#[test]
+fn the_texts_of_a_window_go_to_the_model_only_after_a_yes() {
+    for (answer, sent) in [(Answer::No, false), (Answer::Always, true)] {
+        let (mut room, mut person) = (room(), Someone { answers: vec![answer], ..Someone::default() });
+        let (stop, grants) = (StopSignal::default(), Mutex::new(Store::default()));
+        let mut mind = Script(vec![r#"{"fala":"ok","acoes":[],"fim":true}"#], vec![]);
+        for _ in 0..2 {
+            let mut task = Task::new(&mut room, &mut person, &stop, 0, false);
+            (task.consent, task.grants) = (true, Some(&grants));
+            task.run("resuma o que está escrito aqui para mim", Some(&mut mind));
+            assert_eq!(task.calls, 1);
+        }
+        assert_eq!(mind.1[0].contains("Nome do cliente"), sent);
+        assert!(!mind.1[0].contains("Planilha"), "titles of other windows stay here");
+        assert_eq!(person.asked.len(), if sent { 1 } else { 2 });
+    }
+}
+
+#[test]
+fn a_routine_runs_without_a_model_respects_the_cards_and_takes_a_correction() {
+    let book = |steps: &[&str]| {
+        let mut book = Book::default();
+        book.keep(None, Routine { name: "Bom dia".into(), aliases: vec![], steps: steps.iter().map(|s| s.to_string()).collect() }).unwrap();
+        Mutex::new(book)
+    };
+    let run = |book: &Mutex<Book>, person: &mut Someone| {
+        let (mut room, stop) = (room(), StopSignal::default());
+        let mut task = Task::new(&mut room, person, &stop, 0, false);
+        task.book = Some(book);
+        let mut mind = Script(vec!["nada"], vec![]);
+        task.run("bom dia", Some(&mut mind));
+        assert_eq!(task.calls, 0);
+        room.log
+    };
+    let day = book(&["use o perfil João Vitor", "escreva Ana no campo Nome", "clique em Salvar", "role devagar"]);
+    let mut person = Someone::default();
+    assert_eq!(run(&day, &mut person), ["por trás em 3: Nome do cliente=Ana", "por trás em 3: Salvar"]);
+    assert!(matches!(person.read[..], [(Reading::Start(_), Some(3))]));
+    assert!(person.said.last().unwrap().contains("pronta"));
+
+    let mut person = Someone { news: vec![vec![], vec!["não, no perfil Trabalho".into()]], ..Someone::default() };
+    assert_eq!(run(&day, &mut person), ["por trás em 2: Nome do cliente=Ana", "por trás em 2: Salvar"], "corrected before the second step");
+
+    let mut person = Someone::default();
+    assert!(run(&book(&["clique em Enviar no perfil João Vitor", "clique em Salvar"]), &mut person).is_empty(), "sending still asks");
+    assert!(person.asked[0].contains("Enviar") && person.said.last().unwrap().contains("passo 1"));
+}
+
+#[test]
+fn opening_a_program_never_takes_the_keyboard_of_who_types() {
+    assert_eq!(does("abra a calculadora").0, ["abrir calculadora"]);
+    let (mut room, mut person) = (Room { typing: false, ..room() }, Someone::default());
+    ask(&mut room, &mut person, "abra a calculadora", None);
+    assert_eq!(room.log, ["abrir calculadora", "FRENTE calculadora"]);
+}

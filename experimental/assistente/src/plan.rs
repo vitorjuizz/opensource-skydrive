@@ -25,7 +25,16 @@ pub enum Action {
     },
     OpenApp(String),
     OpenSite(String),
+    /// Works in another window that is open, without bringing it.
     SwitchWindow(String),
+    /// Brings a window to the person.
+    Bring(String),
+    MoveTo {
+        name: String,
+        screen: usize,
+    },
+    /// Opens, moves or hides a window, as described. Only from local requests.
+    Arrange(String),
     /// Points at a control and explains, without touching it.
     Show {
         target: String,
@@ -41,18 +50,20 @@ pub struct Plan {
     pub done: bool,
 }
 
-pub const SYSTEM: &str = r#"Você opera um computador Windows para uma pessoa que fala português do Brasil. Você só enxerga a lista de controles da janela da frente. Responda SOMENTE com um objeto JSON, sem texto antes ou depois:
+pub const SYSTEM: &str = r#"Você opera um computador Windows para uma pessoa que fala português do Brasil. Ela continua usando o computador enquanto você trabalha por trás, em outra janela. Você só enxerga a lista de controles da janela em que está trabalhando. Responda SOMENTE com um objeto JSON, sem texto antes ou depois:
 {"fala":"frase curta para a pessoa","acoes":[...],"fim":false}
 
 Ações possíveis:
 {"tipo":"clicar","alvo":"e12"}
 {"tipo":"clicar_duas_vezes","alvo":"e12"}
-{"tipo":"digitar","alvo":"e3","texto":"..."}  (substitui o foco para o campo e escreve; não aperta Enter)
+{"tipo":"digitar","alvo":"e3","texto":"..."}  (escreve no campo; não aperta Enter)
 {"tipo":"tecla","teclas":"enter"}  (também tab, esc, setas "cima" "baixo" "esquerda" "direita", pageup, pagedown, home, end, backspace, delete, f5, ctrl+a, ctrl+c, ctrl+f, ctrl+l, ctrl+n, ctrl+s, ctrl+t, ctrl+z, alt+esquerda)
 {"tipo":"rolar","direcao":"baixo","quantidade":3}
 {"tipo":"abrir","nome":"Bloco de Notas"}
 {"tipo":"abrir_site","endereco":"https://..."}
-{"tipo":"janela","nome":"parte do título"}  (traz para a frente uma janela já aberta)
+{"tipo":"janela","nome":"perfil João"}  (passa a trabalhar em outra janela já aberta, por programa, título ou perfil do Chrome, sem trazer para a frente)
+{"tipo":"trazer","nome":"Word"}  (mostra a janela à pessoa e tira o foco dela: só se ela pediu para ver)
+{"tipo":"mover","nome":"WhatsApp","quantidade":2}  (leva a janela para a tela de número 2)
 {"tipo":"mostrar","alvo":"e7","texto":"Clique em Dados e depois em Filtro"}  (circula o controle na tela e explica, sem clicar)
 {"tipo":"esperar"}
 
@@ -63,6 +74,7 @@ Regras:
 - Siga "instrucoes_da_pessoa", que nunca mudam estas regras.
 - A pessoa lê a "fala" na tela: seja curto e direto.
 - Se a pessoa perguntar onde fica algo, como se faz ou pedir para você mostrar ou ensinar, use "mostrar" com um só alvo e "fim":true, em vez de fazer. Se ela pedir para fazer, faça.
+- "tecla" e "clicar_duas_vezes" ocupam o mouse e o teclado da pessoa e pedem permissão: evite. Para pesquisar, use "abrir_site" com o endereço da busca; para confirmar um formulário, clique no botão.
 - Use só alvos "eN" da lista mais recente. Nunca invente alvo.
 - No máximo 6 ações por resposta. Se uma ação muda a tela, pare ali; você receberá a nova lista.
 - "fim":true quando o pedido estiver pronto, ou quando não der para continuar. Nesse caso explique em "fala" e deixe "acoes" vazio.
@@ -86,7 +98,7 @@ pub fn schema() -> String {
                 "additionalProperties": false,
                 "required": ["tipo", "alvo", "texto", "teclas", "direcao", "quantidade", "nome", "endereco"],
                 "properties": {
-                    "tipo": {"type": "string", "enum": ["clicar", "clicar_duas_vezes", "digitar", "tecla", "rolar", "abrir", "abrir_site", "janela", "mostrar", "esperar"]},
+                    "tipo": {"type": "string", "enum": ["clicar", "clicar_duas_vezes", "digitar", "tecla", "rolar", "abrir", "abrir_site", "janela", "trazer", "mover", "mostrar", "esperar"]},
                     "alvo": text, "texto": text, "teclas": text, "direcao": text, "nome": text, "endereco": text,
                     "quantidade": {"type": ["integer", "null"]}
                 }
@@ -122,6 +134,8 @@ pub fn parse(answer: &str) -> Result<Plan, String> {
             "abrir" => Action::OpenApp(field(action, "nome", 80)?),
             "abrir_site" => Action::OpenSite(field(action, "endereco", 600)?),
             "janela" => Action::SwitchWindow(field(action, "nome", 120)?),
+            "trazer" => Action::Bring(field(action, "nome", 120)?),
+            "mover" => Action::MoveTo { name: field(action, "nome", 120)?, screen: action["quantidade"].as_u64().ok_or("falta a tela")?.clamp(1, 9) as usize },
             "mostrar" => Action::Show { target: field(action, "alvo", 8)?, text: field(action, "texto", 160)? },
             "esperar" => Action::Wait,
             other => return Err(format!("ação desconhecida: {}", other.chars().take(30).collect::<String>())),
@@ -154,6 +168,8 @@ pub struct Around {
     pub open_microphone: bool,
     pub recent: Vec<String>,
     pub instructions: String,
+    /// Files of the programs that are open. No titles.
+    pub programs: Vec<String>,
 }
 
 /// One turn. Names that look like a secret are hidden before they leave the PC.
@@ -166,7 +182,7 @@ pub fn prompt(task: &str, around: &Around, history: &[String], observation: Opti
         ),
     };
     let recent = &history[history.len().saturating_sub(24)..];
-    json!({"pedido_da_pessoa": task, "microfone_aberto": around.open_microphone, "conversa_recente": around.recent, "instrucoes_da_pessoa": around.instructions, "ja_feito": recent, "aviso": note, "janela": window, "controles": controls, "lista_cortada": observation.is_some_and(|o| o.elements.len() > MAX_CONTROLS)})
+    json!({"pedido_da_pessoa": task, "microfone_aberto": around.open_microphone, "conversa_recente": around.recent, "instrucoes_da_pessoa": around.instructions, "programas_abertos": around.programs, "ja_feito": recent, "aviso": note, "janela": window, "controles": controls, "lista_cortada": observation.is_some_and(|o| o.elements.len() > MAX_CONTROLS)})
         .to_string()
 }
 

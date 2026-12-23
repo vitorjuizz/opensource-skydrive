@@ -1,11 +1,14 @@
 //! The loop: look, plan, judge, ask, act, look again.
-use crate::grants::{Scope, Store, scope};
+use crate::grants::{self, Scope, Store, scope};
 use crate::guard::{self, Verdict};
-use crate::local::{self, Command};
+use crate::local::{self, Command, Reading, Request};
+use crate::places::{self, Found, Monitor, Profile, Window};
 use crate::plan::{self, Action};
+use crate::routines::{Book, Routine};
 use ossk_core_types::{Observation, Rect, WindowRef};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 pub const MAX_TURNS: usize = 25;
 
@@ -25,6 +28,18 @@ impl StopSignal {
     }
 }
 
+/// "Pausa": the task waits between two steps until "continue".
+pub static HOLD: AtomicBool = AtomicBool::new(false);
+
+/// Why something was not done without the mouse and the keyboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Hand {
+    /// Only the real mouse or keyboard can do it. Nothing was done.
+    Needed(String),
+    /// It was tried. Doing it again could do it twice.
+    Failed(String),
+}
+
 /// The computer. Errors are short sentences for the person and the model.
 pub trait Desktop {
     fn front(&mut self) -> Option<WindowRef>;
@@ -38,6 +53,54 @@ pub trait Desktop {
     fn open_app(&mut self, name: &str) -> Result<String, String>;
     fn open_site(&mut self, address: &str) -> Result<(), String>;
     fn switch(&mut self, name: &str) -> Result<(), String>;
+    /// `true` when the mouse and the keyboard are also of someone who may be using them.
+    fn shares(&self) -> bool {
+        false
+    }
+    /// Clicks, or writes, behind the person: no mouse, no keyboard, no change of focus.
+    fn quietly(&mut self, _: &Observation, _: usize, _: Option<&str>) -> Result<(), Hand> {
+        Err(Hand::Needed("sem acessibilidade".into()))
+    }
+    /// The same for the scroll. The largest amount goes to the end.
+    fn quiet_scroll(&mut self, _: &WindowRef, _: bool, _: u32) -> Result<(), Hand> {
+        Err(Hand::Needed("sem acessibilidade".into()))
+    }
+    /// Everything open, on every monitor, the one on top first.
+    fn windows(&mut self) -> Vec<Window> {
+        Vec::new()
+    }
+    fn profiles(&mut self) -> Vec<Profile> {
+        Vec::new()
+    }
+    fn monitors(&mut self) -> Vec<Monitor> {
+        Vec::new()
+    }
+    /// Ready to be read. A minimized one opens behind the others.
+    fn enter(&mut self, _: &Window) -> Result<WindowRef, String> {
+        Err("a janela fechou".into())
+    }
+    fn knows_app(&mut self, _: &str) -> bool {
+        true
+    }
+    fn bring(&mut self, _: &Window) -> Result<(), String> {
+        Err("não consegui trazer a janela".into())
+    }
+    fn move_window(&mut self, _: &Window, _: &Monitor) -> Result<(), String> {
+        Err("não consegui mover a janela".into())
+    }
+    fn minimize(&mut self, _: &Window) {}
+    /// Opens a profile of Chrome, or a page in it, without taking the focus.
+    fn open_profile(&mut self, _: &Profile, _: Option<&str>) -> Result<(), String> {
+        Err("não achei o Chrome".into())
+    }
+    /// The window that the last opening made, after `settle`.
+    fn opened(&mut self) -> Option<Window> {
+        None
+    }
+    /// Shows what was opened, unless the person is typing. `false` when it stayed behind.
+    fn present(&mut self, _: &Window) -> bool {
+        true
+    }
     /// Draws on the screen around a place, without touching it.
     fn show(&mut self, place: &Rect, text: &str);
     /// The person used the mouse or the keyboard during the last step. Waits until
@@ -58,6 +121,10 @@ pub trait Person {
     fn news(&mut self) -> Vec<String> {
         Vec::new()
     }
+    /// The reading runs by itself, beside any task.
+    fn read(&mut self, _: Reading, _: Option<&Window>) -> Result<(), String> {
+        Err("a leitura não está disponível".into())
+    }
 }
 
 /// What the card shows.
@@ -75,6 +142,15 @@ pub enum Answer {
     No,
     Once,
     Always,
+}
+
+/// What the person has to choose between, kept for the next sentence.
+#[derive(Debug, Clone)]
+pub struct Doubt {
+    request: Request,
+    windows: Vec<Window>,
+    profiles: Vec<Profile>,
+    labels: Vec<String>,
 }
 
 pub trait Mind {
@@ -96,10 +172,40 @@ pub struct Task<'a> {
     /// Releases of the person. `None` asks everything.
     pub grants: Option<&'a Mutex<Store>>,
     pub around: plan::Around,
+    pub book: Option<&'a Mutex<Book>>,
+    /// Asks before the texts of a window go to the model.
+    pub consent: bool,
+    /// Left by the last task, and by this one.
+    pub doubt: Option<Doubt>,
+    /// How many times the model was called.
+    pub calls: u32,
+    /// When the first action began.
+    pub acted: Option<Instant>,
+    /// Where the task works. `None` is the window in front.
+    pub target: Option<Window>,
+    behind: bool,
+    /// "Use o perfil X": the next tasks begin there too.
+    pub stay: bool,
+    /// The person allowed the mouse and the keyboard in this task, or did not.
+    hands: Option<bool>,
+    sent: Vec<(String, bool)>,
+    chosen: Option<Window>,
+    /// "não, no outro": where one window was meant, another is used.
+    swap: Option<(isize, Window)>,
     typed_in: Option<String>,
     /// Steps released in this task that may run without another card: the ones that
     /// failed before acting, and plain menus, which close when a card is clicked.
     spare: Vec<String>,
+}
+
+/// The end of a request that needs no model.
+enum Local {
+    Done(String),
+    /// Nothing to say.
+    Quiet,
+    Refused(String),
+    /// The model may still do it.
+    Model,
 }
 
 enum Outcome {
@@ -112,56 +218,376 @@ enum Outcome {
 
 impl<'a> Task<'a> {
     pub fn new(desktop: &'a mut dyn Desktop, person: &'a mut dyn Person, stop: &'a StopSignal, started: u64, careful: bool) -> Self {
-        Self { desktop, person, stop, started, careful, grants: None, around: plan::Around::default(), typed_in: None, spare: Vec::new() }
+        Self {
+            desktop,
+            person,
+            stop,
+            started,
+            careful,
+            grants: None,
+            around: plan::Around::default(),
+            book: None,
+            consent: false,
+            doubt: None,
+            calls: 0,
+            acted: None,
+            target: None,
+            behind: false,
+            stay: false,
+            hands: None,
+            sent: Vec::new(),
+            chosen: None,
+            swap: None,
+            typed_in: None,
+            spare: Vec::new(),
+        }
     }
 
     fn stopped(&self) -> bool {
         self.stop.now() != self.started
     }
 
+    /// Waits while the person asked for a pause.
+    fn rest(&mut self) {
+        let mut told = false;
+        while HOLD.load(Ordering::Relaxed) && !self.stopped() {
+            if !std::mem::replace(&mut told, true) {
+                self.person.status("Em pausa. Diga \"continue\"");
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+
     fn look(&mut self) -> (Option<Observation>, String) {
-        let Some(window) = self.desktop.front() else { return (None, "nenhuma janela aberta na frente".into()) };
+        let window = match self.target.clone() {
+            Some(target) => match self.desktop.enter(&target) {
+                Ok(window) => window,
+                Err(error) => return (None, error),
+            },
+            None => match self.desktop.front() {
+                Some(window) => window,
+                None => return (None, "nenhuma janela aberta na frente".into()),
+            },
+        };
         if guard::private_window(&window) {
-            return (None, "a janela da frente é de banco, pagamento ou senhas: não leio nem mexo nela".into());
+            return (None, "essa janela é de banco, pagamento ou senhas: não leio nem mexo nela".into());
         }
         match self.desktop.observe(&window) {
             Ok(observation) => (Some(observation), String::new()),
-            Err(error) => (None, format!("não consegui ler a janela da frente: {error}")),
+            Err(error) => (None, format!("não consegui ler a janela: {error}")),
         }
     }
 
     pub fn run(&mut self, text: &str, mind: Option<&mut dyn Mind>) {
-        match local::parse(text) {
-            Some(Command::Stop) => return self.person.say("Parado."),
-            Some(command) => {
-                if let Some(answer) = self.run_local(&command) {
-                    return self.person.say(&answer);
-                }
-            }
-            None => {}
+        if let Some(request) = self.choose(text) {
+            return self.finish_local(&request);
         }
-        let Some(mind) = mind else { return self.person.say("Para esse pedido preciso do Claude Code ou do Codex instalado e com o login do seu plano.") };
+        let routine = self.book.and_then(|book| book.lock().ok()?.find(text).cloned());
+        if let Some(routine) = routine {
+            return self.run_routine(&routine);
+        }
+        if let Some(request) = local::request(text) {
+            if request.command == Command::Stop {
+                return self.person.say("Parado.");
+            }
+            match self.run_local(&request, false) {
+                Local::Done(answer) | Local::Refused(answer) => return self.person.say(&answer),
+                Local::Quiet => return,
+                Local::Model => {}
+            }
+        }
+        let Some(mind) = mind else { return self.person.say("Para esse pedido preciso do ChatGPT (Codex) ou do Claude Code instalado e com o login do seu plano.") };
         self.run_with(text, mind);
     }
 
-    /// `None` when the model should handle it instead.
-    fn run_local(&mut self, command: &Command) -> Option<String> {
-        let (action, observation) = match command {
-            Command::Stop => return None,
-            Command::Open(name) => (Action::OpenApp(name.clone()), None),
-            Command::Key(keys) => (Action::Key((*keys).into()), self.look().0),
-            Command::Scroll { down, amount } => (Action::Scroll { down: *down, amount: *amount }, self.look().0),
-            Command::Click(name) => {
-                let observation = self.look().0?;
-                let index = local::find(&observation, name)?;
-                (Action::Click { target: format!("e{}", index + 1), double: false }, Some(observation))
+    fn finish_local(&mut self, request: &Request) {
+        match self.run_local(request, false) {
+            Local::Done(answer) | Local::Refused(answer) => self.person.say(&answer),
+            Local::Quiet => {}
+            Local::Model => self.person.say("Não consegui fazer isso na janela escolhida."),
+        }
+    }
+
+    /// The answer to "qual deles?".
+    fn choose(&mut self, text: &str) -> Option<Request> {
+        let doubt = self.doubt.take()?;
+        let index = local::ordinal(text).map(|n| n - 1).filter(|n| *n < doubt.labels.len()).or_else(|| {
+            let said = places::sound(local::correction(text).as_deref().unwrap_or(text));
+            let mut fits = doubt.labels.iter().enumerate().filter(|(_, label)| said.len() > 2 && places::sound(label).contains(&said));
+            let first = fits.next()?.0;
+            fits.next().is_none().then_some(first)
+        })?;
+        let mut request = doubt.request;
+        if let Some(window) = doubt.windows.get(index) {
+            self.chosen = Some(window.clone());
+        } else if let Some(profile) = doubt.profiles.get(index) {
+            request.command = Command::OpenProfile(profile.name.clone());
+        }
+        Some(request)
+    }
+
+    fn run_routine(&mut self, routine: &Routine) {
+        let total = routine.steps.len();
+        for (index, step) in routine.steps.iter().enumerate() {
+            self.rest();
+            if self.stopped() {
+                return self.person.say("Parado.");
+            }
+            self.hear(&mut String::new());
+            self.person.status(&format!("{}: passo {} de {total}", routine.name, index + 1));
+            let Some(request) = local::request(step) else { return self.person.say(&format!("Parei: não entendi o passo {} (\"{step}\").", index + 1)) };
+            let why = match self.run_local(&request, true) {
+                Local::Done(_) | Local::Quiet if self.stopped() => return self.person.say("Parado."),
+                Local::Done(_) | Local::Quiet => continue,
+                Local::Refused(why) => why,
+                Local::Model => "não achei o que era para usar nesse passo".into(),
+            };
+            if self.stopped() {
+                return self.person.say("Parado.");
+            }
+            return self.person.say(&format!("Parei a rotina {} no passo {} (\"{step}\"): {why}", routine.name, index + 1));
+        }
+        self.person.say(&format!("Rotina {} pronta.", routine.name));
+    }
+
+    /// The window that the name means, or what to answer.
+    fn window(&mut self, name: &str, request: &Request) -> Result<Window, Local> {
+        if let Some(window) = self.chosen.take() {
+            return Ok(window);
+        }
+        let (windows, profiles) = (self.desktop.windows(), self.desktop.profiles());
+        let window = match places::find_window(name, &windows, &profiles) {
+            Found::One(window) => window,
+            Found::Many(list) => {
+                // Several windows of one profile: the last one used, on top.
+                let same = list.iter().all(|w| w.profile.is_some() && w.profile == list[0].profile);
+                if same && !matches!(request.command, Command::Move(..) | Command::Minimize(_)) {
+                    list[0].clone()
+                } else {
+                    return Err(self.ask_which(request, list, Vec::new(), &profiles));
+                }
+            }
+            Found::None => {
+                let known = matches!(places::find_profile(name.rsplit("perfil ").next().unwrap_or(name), &profiles), Found::One(_));
+                return Err(Local::Refused(if known {
+                    format!("O perfil {name} está fechado. Diga \"abra o perfil\" para abrir.").replace("perfil perfil", "perfil")
+                } else {
+                    format!("Não achei nenhuma janela aberta com o nome \"{name}\".")
+                }));
             }
         };
-        match self.step(&action, observation.as_ref()) {
-            Outcome::Done | Outcome::Changed => Some("Pronto.".into()),
-            Outcome::Refused(why) => Some(why),
-            Outcome::Failed(_) if self.stopped() => Some("Parado.".into()),
-            Outcome::Failed(_) => None,
+        Ok(match &self.swap {
+            Some((old, new)) if *old == window.handle => new.clone(),
+            _ => window,
+        })
+    }
+
+    fn ask_which(&mut self, request: &Request, windows: Vec<Window>, options: Vec<Profile>, profiles: &[Profile]) -> Local {
+        let mut labels: Vec<String> = windows.iter().map(|window| places::label(window, profiles)).chain(options.iter().map(|profile| profile.name.clone())).collect();
+        labels.truncate(4);
+        let list = labels.iter().enumerate().map(|(index, label)| format!("{}: {label}", index + 1)).collect::<Vec<_>>().join("; ");
+        self.doubt = Some(Doubt { request: request.clone(), windows, profiles: options, labels });
+        Local::Refused(format!("Qual deles? {list}. Diga o número ou o nome."))
+    }
+
+    /// Moves and opens windows, with the same card of the careful mode.
+    fn arrange(&mut self, what: String, work: impl FnOnce(&mut dyn Desktop) -> Result<(), String>) -> Result<(), Local> {
+        let action = Action::Arrange(what);
+        self.allowed(&action, None, None, &guard::describe(&action, None, None)).map_err(|why| Local::Refused(why.unwrap_or("Tudo bem, não fiz.".into())))?;
+        self.acted.get_or_insert_with(Instant::now);
+        work(self.desktop).map_err(|error| if self.stopped() { Local::Refused("Parado.".into()) } else { Local::Refused(format!("Não deu certo: {error}.")) })
+    }
+
+    /// The window that an opening made becomes the place of the task.
+    fn settle_open(&mut self) -> bool {
+        self.desktop.settle(true);
+        let Some(window) = self.desktop.opened() else { return true };
+        let shown = !self.behind && self.desktop.present(&window);
+        self.target = Some(window);
+        shown
+    }
+
+    fn open_profile(&mut self, name: &str, request: &Request, address: Option<&str>) -> Result<String, Local> {
+        let profiles = self.desktop.profiles();
+        let profile = match places::find_profile(name, &profiles) {
+            Found::One(profile) => profile,
+            Found::Many(list) => return Err(self.ask_which(request, Vec::new(), list, &profiles)),
+            Found::None => {
+                return Err(Local::Refused(if profiles.is_empty() {
+                    "Não achei os perfis do Chrome neste computador.".into()
+                } else {
+                    format!("Não achei o perfil \"{name}\". Tenho: {}.", profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "))
+                }));
+            }
+        };
+        let windows = self.desktop.windows();
+        if let (Found::One(window), None) = (places::find_window(&format!("perfil {}", profile.name), &windows, &profiles).first(), address) {
+            self.target = Some(window.clone());
+            if self.behind {
+                return Ok(format!("{} já está aberto. Continuo por trás.", profile.name));
+            }
+            self.arrange(format!("Trazer para a frente o perfil {}", profile.name), |desktop| desktop.bring(&window))?;
+            return Ok(format!("{} já estava aberto.", profile.name));
+        }
+        self.arrange(format!("Abrir o perfil {} do Chrome", profile.name), |desktop| desktop.open_profile(&profile, address))?;
+        Ok(if self.settle_open() || self.behind { format!("Abri {}.", profile.name) } else { format!("Abri {} sem tirar seu foco. Para ver, diga \"mostre {}\".", profile.name, profile.name) })
+    }
+
+    /// `patient` waits for a control that the last step is still loading.
+    fn run_local(&mut self, request: &Request, patient: bool) -> Local {
+        match self.try_local(request, patient) {
+            Ok(local) | Err(local) => local,
+        }
+    }
+
+    fn try_local(&mut self, request: &Request, patient: bool) -> Result<Local, Local> {
+        self.behind = request.behind;
+        let site = if let Command::Site(address) = &request.command { Some(address.clone()) } else { None };
+        if let Some(name) = &request.target {
+            // A page for a profile that is closed opens the profile with it.
+            if let (Some(address), Some(profile)) = (&site, name.strip_prefix("perfil ")) {
+                if let Verdict::Go = guard::judge(&Action::OpenSite(address.clone()), None, None, None) {
+                    return self.open_profile(profile, request, Some(address)).map(Local::Done);
+                }
+            }
+            self.target = Some(self.window(name, request)?);
+        }
+        let done = |text: &str| Ok(Local::Done(text.into()));
+        match &request.command {
+            Command::Stop => Ok(Local::Refused("Parado.".into())),
+            Command::Open(name) => {
+                if !self.desktop.knows_app(name) {
+                    let profiles = self.desktop.profiles();
+                    if places::find_profile(name, &profiles) != Found::None {
+                        return self.open_profile(name, request, None).map(Local::Done);
+                    }
+                    let windows = self.desktop.windows();
+                    if places::find_window(name, &windows, &profiles) == Found::None {
+                        return Ok(Local::Model);
+                    }
+                    let show = Request { command: Command::Show(name.clone()), ..request.clone() };
+                    return self.try_local(&show, patient);
+                }
+                match self.step(&Action::OpenApp(name.clone()), None) {
+                    Outcome::Done | Outcome::Changed => {
+                        let Some(window) = self.desktop.opened() else { return done("Pronto.") };
+                        let shown = !self.behind && self.desktop.present(&window);
+                        self.target = Some(window);
+                        done(if shown || self.behind { "Pronto." } else { "Abri sem tirar seu foco. Para ver, diga \"mostre\" e o nome." })
+                    }
+                    other => Ok(self.local(other)),
+                }
+            }
+            Command::OpenProfile(name) => self.open_profile(name, request, None).map(Local::Done),
+            Command::Show(name) => {
+                // A name that is nothing here is a lesson for the model: "mostre o filtro".
+                let window = match self.window(name, request) {
+                    Err(Local::Refused(text)) if text.starts_with("Não achei nenhuma") => return Ok(Local::Model),
+                    other => other?,
+                };
+                self.target = Some(window.clone());
+                self.arrange(format!("Trazer para a frente \"{}\"", guard::clean(&window.title)), |desktop| desktop.bring(&window))?;
+                done("Pronto.")
+            }
+            Command::Use(name) if matches!(name.as_str(), "frente" | "da frente" | "minha" | "atual") => {
+                (self.target, self.stay) = (None, true);
+                done("Volto a trabalhar na janela da frente.")
+            }
+            Command::Use(name) => {
+                self.stay = true;
+                let window = self.window(name, request)?;
+                let text = format!("Vou trabalhar em \"{}\", sem tirar seu foco.", guard::clean(&window.title));
+                self.target = Some(window);
+                Ok(Local::Done(text))
+            }
+            Command::Where(name) => {
+                let window = self.window(name, request)?;
+                let state = if window.minimized {
+                    "minimizada"
+                } else if window.covered {
+                    "atrás de outra janela"
+                } else {
+                    "visível"
+                };
+                Ok(Local::Done(format!("\"{}\" está na tela {}, {state}.", guard::clean(&window.title), window.monitor)))
+            }
+            Command::Minimize(name) => {
+                let window = self.window(name, request)?;
+                self.arrange(format!("Minimizar \"{}\"", guard::clean(&window.title)), |desktop| {
+                    desktop.minimize(&window);
+                    Ok(())
+                })?;
+                done("Pronto.")
+            }
+            Command::Move(name, screen) => {
+                let window = self.window(name, request)?;
+                let monitors = self.desktop.monitors();
+                let target = places::find_screen(screen, window.monitor, &monitors).map_err(|why| Local::Refused(format!("Não movi: {why}.")))?;
+                if target.number == window.monitor {
+                    return Ok(Local::Done(format!("Já está na tela {}.", target.number)));
+                }
+                self.arrange(format!("Mover \"{}\" para a tela {}", guard::clean(&window.title), target.number), |desktop| desktop.move_window(&window, target))?;
+                Ok(Local::Done(format!("Movi para a tela {}.", target.number)))
+            }
+            Command::Wait(seconds) => {
+                let until = Instant::now() + Duration::from_secs(*seconds);
+                while Instant::now() < until && !self.stopped() {
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                done("Pronto.")
+            }
+            Command::Read(reading) => {
+                self.acted.get_or_insert_with(Instant::now);
+                let target = self.target.clone();
+                self.person.read(*reading, target.as_ref()).map_err(|why| Local::Refused(format!("{why}.")))?;
+                Ok(Local::Quiet)
+            }
+            Command::Site(address) => {
+                let result = self.step(&Action::OpenSite(address.clone()), None);
+                if matches!(result, Outcome::Changed) {
+                    if let Some(window) = self.desktop.opened() {
+                        self.target = Some(window);
+                    }
+                }
+                Ok(self.local(result))
+            }
+            Command::Key(keys) => {
+                let observation = self.look().0;
+                let result = self.step(&Action::Key((*keys).into()), observation.as_ref());
+                Ok(self.local(result))
+            }
+            Command::Scroll { down, amount } => {
+                let observation = self.look().0;
+                let result = self.step(&Action::Scroll { down: *down, amount: *amount }, observation.as_ref());
+                Ok(self.local(result))
+            }
+            Command::Click(name) => self.on_control(patient, |o| local::find(o, name), |target| Action::Click { target, double: false }),
+            Command::Write { text, field } => self.on_control(patient, |o| local::find_field(o, field), |target| Action::Type { target, text: text.clone() }),
+        }
+    }
+
+    fn on_control(&mut self, patient: bool, find: impl Fn(&Observation) -> Option<usize>, action: impl Fn(String) -> Action) -> Result<Local, Local> {
+        let until = Instant::now() + Duration::from_secs(if patient { 8 } else { 0 });
+        loop {
+            if let (Some(observation), _) = self.look() {
+                if let Some(index) = find(&observation) {
+                    let result = self.step(&action(format!("e{}", index + 1)), Some(&observation));
+                    return Ok(self.local(result));
+                }
+            }
+            if Instant::now() >= until || self.stopped() {
+                return Ok(Local::Model);
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
+    fn local(&self, outcome: Outcome) -> Local {
+        match outcome {
+            Outcome::Done | Outcome::Changed => Local::Done("Pronto.".into()),
+            Outcome::Refused(why) => Local::Refused(why),
+            Outcome::Failed(_) if self.stopped() => Local::Refused("Parado.".into()),
+            Outcome::Failed(_) => Local::Model,
         }
     }
 
@@ -171,13 +597,26 @@ impl<'a> Task<'a> {
         let mut errors = 0;
         let mut repeated = (String::new(), 0);
         for turn in 0..MAX_TURNS {
+            self.rest();
             if self.stopped() {
                 return self.person.say("Parado.");
             }
             self.hear(&mut text);
             self.person.status(if turn == 0 { "Lendo a janela…" } else { "Conferindo o resultado…" });
-            let (observation, note) = self.look();
+            let (mut observation, mut note) = self.look();
+            if let Some(o) = observation.as_ref().filter(|_| self.consent) {
+                if !self.may_send(&o.window.clone()) {
+                    observation = None;
+                    note = "a pessoa não autorizou enviar os textos dessa janela: não insista, faça sem ela ou explique".into();
+                }
+            }
+            if self.stopped() {
+                return self.person.say("Parado.");
+            }
+            let windows = self.desktop.windows();
+            self.around.programs = windows.iter().map(|w| w.process.clone()).filter(|p| !p.is_empty()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
             self.person.status("Pensando…");
+            self.calls += 1;
             let (stop, started) = (self.stop, self.started);
             let answer = mind.ask(&plan::prompt(&text, &self.around, &history, observation.as_ref(), &note), &|| stop.now() != started);
             if self.stopped() {
@@ -208,6 +647,7 @@ impl<'a> Task<'a> {
             }
             let mut changed = false;
             for action in &plan.actions {
+                self.rest();
                 if self.stopped() {
                     return self.person.say("Parado.");
                 }
@@ -248,6 +688,16 @@ impl<'a> Task<'a> {
     fn hear(&mut self, text: &mut String) -> bool {
         let news = self.person.news();
         for more in &news {
+            if let Some(name) = local::correction(more) {
+                let ask = Request { command: Command::Use(name.clone()), target: None, behind: true };
+                if let Ok(window) = self.window(&name, &ask) {
+                    let old = self.target.as_ref().map_or(0, |w| w.handle);
+                    self.person.status(&format!("Mudando para \"{}\"", guard::clean(&window.title)));
+                    self.swap = Some((old, window.clone()));
+                    self.target = Some(window);
+                }
+                self.doubt = None;
+            }
             text.push_str("\nA pessoa disse depois: ");
             text.push_str(more);
         }
@@ -261,42 +711,90 @@ impl<'a> Task<'a> {
         }
     }
 
+    /// The rules and, when they say so, the card. `Ok(true)` when a card was answered.
+    fn allowed(&mut self, action: &Action, element: Option<&ossk_core_types::AccessibleElement>, window: Option<&WindowRef>, what: &str) -> Result<bool, Option<String>> {
+        let verdict = guard::judge(action, element, window, self.typed_in.as_deref());
+        let why = match &verdict {
+            Verdict::Never(why) => return Err(Some(format!("Não faço isso: {why}."))),
+            Verdict::Ask(why) => *why,
+            Verdict::Go if self.careful && !matches!(action, Action::Wait | Action::Show { .. }) => "modo cuidadoso ligado",
+            Verdict::Go => return Ok(false),
+        };
+        let scope = self.grants.and_then(|_| scope(action, element, window, self.typed_in.as_deref()));
+        let menu = element.is_some_and(|e| e.role == "MenuItem") && verdict == Verdict::Go;
+        let spare = self.spare.iter().position(|step| step == what);
+        if let Some(spare) = spare.filter(|_| !menu) {
+            self.spare.remove(spare);
+        }
+        if spare.is_none() && !self.released(scope.as_ref()) {
+            let question = Question { what, why, always: scope.as_ref().map(|scope| scope.label.as_str()), place: element.map(|e| e.bounds.clone()) };
+            if !self.ask(&question, scope.as_ref()) {
+                return Err(None);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The card, and the register of "sempre".
+    fn ask(&mut self, question: &Question, scope: Option<&Scope>) -> bool {
+        self.person.status("Esperando sua permissão…");
+        match (self.person.allows(question), scope) {
+            (Answer::No, _) => return false,
+            (Answer::Always, Some(scope)) => self.keep(scope),
+            (Answer::Always, None) | (Answer::Once, _) => {}
+        }
+        !self.stopped()
+    }
+
+    /// The mouse and the keyboard are of the person: asks once in each task.
+    fn may_take(&mut self, window: &WindowRef) -> Result<(), String> {
+        if !self.desktop.shares() {
+            return Ok(());
+        }
+        let no = "você preferiu não ceder o mouse e o teclado";
+        if let Some(allowed) = self.hands {
+            return if allowed { Ok(()) } else { Err(no.into()) };
+        }
+        let scope = grants::takeover(&window.process);
+        let what = format!("Usar seu mouse e teclado por um instante em \"{}\"", guard::clean(&window.title));
+        let question = Question { what: &what, why: "esta ação não funciona por trás. Pare de digitar antes de permitir", always: self.grants.map(|_| scope.label.as_str()), place: None };
+        let allowed = self.released(Some(&scope)) || self.ask(&question, Some(&scope));
+        self.hands = Some(allowed);
+        if allowed { Ok(()) } else { Err(no.into()) }
+    }
+
+    /// The texts of a window leave this computer only after a yes for that program.
+    fn may_send(&mut self, window: &WindowRef) -> bool {
+        if let Some((_, allowed)) = self.sent.iter().find(|(process, _)| *process == window.process) {
+            return *allowed;
+        }
+        let scope = grants::sending(&window.process);
+        let what = format!("Enviar ao seu plano os textos da janela \"{}\" ({})", guard::clean(&window.title), window.process);
+        let question = Question { what: &what, why: "este pedido precisa da IA para entender a tela", always: self.grants.map(|_| scope.label.as_str()), place: None };
+        let allowed = self.released(Some(&scope)) || self.ask(&question, Some(&scope));
+        self.sent.push((window.process.clone(), allowed));
+        allowed
+    }
+
     fn step(&mut self, action: &Action, observation: Option<&Observation>) -> Outcome {
         let index = self.element(action, observation);
         let element = index.and_then(|i| observation.and_then(|o| o.elements.get(i)));
         let window = observation.map(|o| &o.window);
         let what = guard::describe(action, element, window);
         let verdict = guard::judge(action, element, window, self.typed_in.as_deref());
-        let why = match &verdict {
-            Verdict::Never(why) => return Outcome::Refused(format!("Não faço isso: {why}.")),
-            Verdict::Ask(why) => Some(*why),
-            Verdict::Go if self.careful && !matches!(action, Action::Wait | Action::Show { .. }) => Some("modo cuidadoso ligado"),
-            Verdict::Go => None,
+        let asked = match self.allowed(action, element, window, &what) {
+            Ok(asked) => asked,
+            Err(why) => return Outcome::Refused(if self.stopped() { "Parado.".into() } else { why.unwrap_or("Tudo bem, não fiz.".into()) }),
         };
-        let mut asked = false;
-        if let Some(why) = why {
-            let scope = self.grants.and_then(|_| scope(action, element, window, self.typed_in.as_deref()));
-            let menu = element.is_some_and(|e| e.role == "MenuItem") && verdict == Verdict::Go;
-            let spare = self.spare.iter().position(|step| *step == what);
-            if let Some(spare) = spare.filter(|_| !menu) {
-                self.spare.remove(spare);
-            }
-            asked = true;
-            if spare.is_none() && !self.released(scope.as_ref()) {
-                self.person.status("Esperando sua permissão…");
-                let question = Question { what: &what, why, always: scope.as_ref().map(|scope| scope.label.as_str()), place: element.map(|e| e.bounds.clone()) };
-                match (self.person.allows(&question), &scope) {
-                    (Answer::No, _) => return Outcome::Refused(if self.stopped() { "Parado.".into() } else { "Tudo bem, não fiz.".into() }),
-                    (Answer::Always, Some(scope)) => self.keep(scope),
-                    (Answer::Always, None) | (Answer::Once, _) => {}
-                }
-            }
-        }
         if self.stopped() {
             return Outcome::Failed("parado".into());
         }
         self.person.status(&what);
+        self.acted.get_or_insert_with(Instant::now);
         let result = self.act(action, observation, index);
+        if self.hands == Some(false) && result.is_err() {
+            return Outcome::Refused("Tudo bem, não usei seu mouse nem seu teclado. Esse passo não funciona por trás.".into());
+        }
         let menu = element.is_some_and(|e| e.role == "MenuItem") && verdict == Verdict::Go;
         if asked && (result.is_err() || menu) && !self.spare.contains(&what) {
             self.spare.push(what);
@@ -346,34 +844,100 @@ impl<'a> Task<'a> {
                 return Ok(true);
             }
             Action::OpenSite(address) => {
-                self.desktop.open_site(address)?;
+                let profile = self.target.as_ref().and_then(|window| window.profile.clone());
+                let profile = profile.and_then(|folder| self.desktop.profiles().into_iter().find(|p| p.folder == folder));
+                match profile {
+                    Some(profile) => self.desktop.open_profile(&profile, Some(address))?,
+                    None => self.desktop.open_site(address)?,
+                }
                 return Ok(true);
             }
+            Action::Arrange(_) => return Err("ação desconhecida".into()),
             Action::SwitchWindow(name) => {
-                self.desktop.switch(name)?;
+                if self.desktop.shares() {
+                    let ask = Request { command: Command::Use(name.clone()), target: None, behind: true };
+                    self.target = Some(self.window(name, &ask).map_err(|_| "não achei uma janela só com esse nome")?);
+                } else {
+                    self.desktop.switch(name)?;
+                }
+                return Ok(true);
+            }
+            Action::Bring(name) => {
+                let ask = Request { command: Command::Show(name.clone()), target: None, behind: false };
+                let window = self.window(name, &ask).map_err(|_| "não achei uma janela só com esse nome")?;
+                self.desktop.bring(&window)?;
+                self.target = Some(window);
+                return Ok(true);
+            }
+            Action::MoveTo { name, screen } => {
+                let ask = Request { command: Command::Use(name.clone()), target: None, behind: true };
+                let window = self.window(name, &ask).map_err(|_| "não achei uma janela só com esse nome")?;
+                let monitors = self.desktop.monitors();
+                let target = places::find_screen(&local::Screen::Number(*screen), window.monitor, &monitors)?;
+                self.desktop.move_window(&window, target)?;
                 return Ok(true);
             }
             Action::Scroll { down, amount } => {
-                self.desktop.scroll(&seen()?.window, *down, *amount)?;
+                let window = &seen()?.window;
+                match self.desktop.quiet_scroll(window, *down, *amount) {
+                    Ok(()) => {}
+                    Err(Hand::Failed(why)) => return Err(why),
+                    Err(Hand::Needed(_)) => {
+                        self.may_take(window)?;
+                        self.desktop.scroll(window, *down, *amount)?;
+                    }
+                }
                 return Ok(true);
             }
             Action::Key(keys) => {
-                self.desktop.key(&seen()?.window, keys)?;
+                let seen = seen()?;
+                let quiet = match keys.as_str() {
+                    "home" | "end" => self.desktop.quiet_scroll(&seen.window, keys == "end", u32::MAX),
+                    // The button of the browser does the same without the keyboard.
+                    "alt+esquerda" => match seen.elements.iter().position(|e| e.role == "Button" && matches!(e.name.as_str(), "Voltar" | "Back")) {
+                        Some(back) => self.desktop.quietly(seen, back, None),
+                        None => Err(Hand::Needed(String::new())),
+                    },
+                    _ => Err(Hand::Needed(String::new())),
+                };
+                match quiet {
+                    Ok(()) => {}
+                    Err(Hand::Failed(why)) => return Err(why),
+                    Err(Hand::Needed(_)) => {
+                        self.may_take(&seen.window)?;
+                        self.desktop.key(&seen.window, keys)?;
+                    }
+                }
                 self.typed_in = None;
                 return Ok(keys != "tab");
             }
             Action::Click { double, .. } => {
                 let (seen, index) = (seen()?, index.ok_or("alvo desconhecido")?);
-                let place = self.desktop.locate(seen, index)?;
-                self.desktop.click(&seen.window, &place, *double)?;
+                let quiet = if *double { Err(Hand::Needed(String::new())) } else { self.desktop.quietly(seen, index, None) };
+                match quiet {
+                    Ok(()) => {}
+                    Err(Hand::Failed(why)) => return Err(why),
+                    Err(Hand::Needed(_)) => {
+                        self.may_take(&seen.window)?;
+                        let place = self.desktop.locate(seen, index)?;
+                        self.desktop.click(&seen.window, &place, *double)?;
+                    }
+                }
                 self.typed_in = None;
                 return Ok(seen.elements[index].role != "Edit");
             }
             Action::Type { text, .. } => {
                 let (seen, index) = (seen()?, index.ok_or("alvo desconhecido")?);
-                let place = self.desktop.locate(seen, index)?;
-                self.desktop.click(&seen.window, &place, false)?;
-                self.desktop.type_text(&seen.window, text)?;
+                match self.desktop.quietly(seen, index, Some(text)) {
+                    Ok(()) => {}
+                    Err(Hand::Failed(why)) => return Err(why),
+                    Err(Hand::Needed(_)) => {
+                        self.may_take(&seen.window)?;
+                        let place = self.desktop.locate(seen, index)?;
+                        self.desktop.click(&seen.window, &place, false)?;
+                        self.desktop.type_text(&seen.window, text)?;
+                    }
+                }
                 self.typed_in = Some(seen.elements[index].name.clone());
             }
         }

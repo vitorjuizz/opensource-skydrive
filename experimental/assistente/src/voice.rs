@@ -11,6 +11,12 @@ pub const RATE: u32 = 16_000;
 pub const BLOCK: usize = 1_600; // 100 ms
 /// Loudness of the last block, from 0 to 100, for the drawing of the voice.
 pub static LEVEL: AtomicU32 = AtomicU32::new(0);
+/// Last moment with a voice, to measure how long the person waits.
+static VOICE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+pub fn ended() -> std::time::Instant {
+    VOICE.lock().ok().and_then(|time| *time).unwrap_or_else(std::time::Instant::now)
+}
 
 /// Follows the microphone without end and finds where each sentence starts and
 /// stops, by the volume.
@@ -81,6 +87,9 @@ impl Stream {
         if level > (room * 2.8).clamp(260.0, 2_500.0) {
             self.speech += 1;
             self.silence = 0;
+            if let (true, Ok(mut time)) = (self.speech > 1, VOICE.lock()) {
+                *time = Some(std::time::Instant::now());
+            }
         } else {
             self.silence += 1;
         }

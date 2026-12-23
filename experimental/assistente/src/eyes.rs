@@ -1,8 +1,9 @@
 //! The real computer behind `agent::Desktop`. Reading is done by the read-only
 //! driver; menus, which Windows opens as windows without a title, are read here.
-use crate::agent::Desktop;
-use crate::hands;
-use crate::local;
+use crate::agent::{Desktop, Hand};
+use crate::places::{Monitor, Profile, Window};
+use crate::quiet::Quiet;
+use crate::{desk, guard, hands, local};
 use ossk_core_types::{AccessibleElement, Observation, Rect, WindowRef};
 use ossk_driver_api::{DesktopDriver, DriverError};
 use ossk_policy::dictionary::normalize;
@@ -21,6 +22,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::BOOL;
 use windows_driver::WindowsDriver;
 use windows_driver::tree::{self, RawNode};
+
+const BROWSERS: [&str; 3] = ["chrome.exe", "msedge.exe", "brave.exe"];
 
 /// Last window in front that is not ours. The window thread keeps it.
 pub static FRONT: AtomicIsize = AtomicIsize::new(0);
@@ -44,6 +47,10 @@ pub struct Computer {
     apps: Apps,
     started: u64,
     stage: Box<dyn Stage>,
+    quiet: Option<Quiet>,
+    /// What was open before the last opening, and what came after it.
+    before: Vec<isize>,
+    fresh: Option<Window>,
 }
 
 fn handle(id: &str) -> Option<HWND> {
@@ -78,7 +85,7 @@ impl Computer {
                 let _ = client.SetTransactionTimeout(1_000);
             }
         }
-        Ok(Self { driver: WindowsDriver::new().map_err(explain)?, client, apps, started: 0, stage })
+        Ok(Self { driver: WindowsDriver::new().map_err(explain)?, client, apps, started: 0, stage, quiet: Quiet::new().ok(), before: Vec::new(), fresh: None })
     }
 
     pub fn begin(&mut self, started: u64) {
@@ -89,6 +96,19 @@ impl Computer {
     fn popups(&self, window: &WindowRef) -> Vec<Observation> {
         let (Some(main), Some(client)) = (handle(&window.id), &self.client) else { return Vec::new() };
         popup_windows(main).into_iter().filter_map(|popup| read_popup(client, popup)).map(|(id, elements)| Observation { id, window: window.clone(), elements, capabilities: Vec::new() }).collect()
+    }
+
+    fn remember(&mut self) {
+        self.before = desk::windows().iter().map(|w| w.handle).collect();
+        self.fresh = None;
+    }
+
+    /// The pointer shows the place only when it can be seen there.
+    fn point(&self, root: HWND, place: &Rect) {
+        let (x, y) = hands::center(place);
+        if hands::window_at(x, y) == root {
+            self.stage.mark(place);
+        }
     }
 
     fn at_front(&self, window: &WindowRef) -> Result<HWND, String> {
@@ -113,8 +133,10 @@ impl Desktop for Computer {
     fn observe(&mut self, window: &WindowRef) -> Result<Observation, String> {
         let mut result = self.driver.observe(&window.id);
         // Browsers and new apps start to answer after the first question.
-        for _ in 0..3 {
-            if result.as_ref().is_ok_and(|o| o.elements.len() > 12) || hands::STOP.now() != self.started {
+        for _ in 0..8 {
+            // A browser answers first only with its own buttons.
+            let whole = |o: &Observation| o.elements.len() > 12 && (!BROWSERS.contains(&o.window.process.to_lowercase().as_str()) || o.elements.iter().any(|e| e.role == "Document"));
+            if result.as_ref().is_ok_and(whole) || hands::STOP.now() != self.started {
                 break;
             }
             std::thread::sleep(Duration::from_millis(350));
@@ -210,11 +232,13 @@ impl Desktop for Computer {
             }
             local::choose_app(&apps, name).cloned().ok_or(format!("não achei o programa {name}"))?
         };
+        self.remember();
         start("explorer.exe", &[&format!(r"shell:AppsFolder\{}", app.1)])?;
         Ok(app.0)
     }
 
     fn open_site(&mut self, address: &str) -> Result<(), String> {
+        self.remember();
         start(r"System32\rundll32.exe", &["url.dll,FileProtocolHandler", address])
     }
 
@@ -236,18 +260,135 @@ impl Desktop for Computer {
         self.stage.show(place, text);
     }
 
+    fn shares(&self) -> bool {
+        true
+    }
+
+    fn quietly(&mut self, observation: &Observation, index: usize, text: Option<&str>) -> Result<(), Hand> {
+        let needed = |why: &str| Hand::Needed(why.into());
+        let quiet = self.quiet.as_ref().ok_or(needed("sem acessibilidade"))?;
+        let wanted = observation.elements.get(index).ok_or(needed("alvo desconhecido"))?;
+        let root = handle(&observation.window.id).ok_or(needed("janela desconhecida"))?;
+        let live = quiet.find(root, &wanted.id).map_err(|why| needed(&why))?;
+        // SAFETY: reads the name of the control again: the screen may have changed.
+        let name = unsafe { live.CurrentName() }.map(|name| tree::clean_name(&String::from_utf16_lossy(&name))).unwrap_or_default();
+        if name != wanted.name {
+            return Err(Hand::Failed("a tela mudou".into()));
+        }
+        if let Some(place) = Quiet::bounds(&live) {
+            self.point(root, &place);
+            std::thread::sleep(Duration::from_millis(hands::pace(120)));
+        }
+        if hands::STOP.now() != self.started {
+            return Err(Hand::Failed("parado".into()));
+        }
+        match text {
+            Some(text) => quiet.write(&live, text, guard::is_search(&wanted.name)),
+            None => quiet.press(&live),
+        }
+    }
+
+    fn quiet_scroll(&mut self, window: &WindowRef, down: bool, amount: u32) -> Result<(), Hand> {
+        let root = handle(&window.id).ok_or(Hand::Needed("janela desconhecida".into()))?;
+        let scrollers = self.quiet.as_ref().and_then(|quiet| quiet.scrollers(root).ok()).unwrap_or_default();
+        let (scroller, (from, _), hidden) = scrollers.iter().find_map(|s| Some((s, s.position()?, s.hidden()?))).ok_or(Hand::Needed("nada que role por trás".into()))?;
+        self.point(root, &scroller.bounds);
+        if amount == u32::MAX {
+            return scroller.go(if down { 100.0 } else { 0.0 }).map_err(Hand::Failed);
+        }
+        let total = f64::from(amount) * 100.0 / hidden * 100.0 * if down { 1.0 } else { -1.0 };
+        for step in 1..=16 {
+            if hands::STOP.now() != self.started {
+                return Err(Hand::Failed("parado".into()));
+            }
+            // Fast at first and soft at the end.
+            let part = 1.0 - (1.0 - f64::from(step) / 16.0).powi(3);
+            scroller.go(from + total * part).map_err(Hand::Failed)?;
+            std::thread::sleep(Duration::from_millis(hands::pace(16)));
+        }
+        Ok(())
+    }
+
+    fn windows(&mut self) -> Vec<Window> {
+        desk::windows()
+    }
+
+    fn profiles(&mut self) -> Vec<Profile> {
+        desk::profiles()
+    }
+
+    fn monitors(&mut self) -> Vec<Monitor> {
+        desk::monitors()
+    }
+
+    fn enter(&mut self, window: &Window) -> Result<WindowRef, String> {
+        let now = desk::windows().into_iter().find(|w| w.handle == window.handle && w.process == window.process).ok_or("a janela fechou")?;
+        if now.minimized {
+            desk::uncover(&now);
+        }
+        let prefix = format!("hwnd-{:x}-", window.handle as usize);
+        self.driver.list_windows().map_err(explain)?.into_iter().find(|w| w.id.starts_with(&prefix)).ok_or("não consegui abrir a janela minimizada".into())
+    }
+
+    fn knows_app(&mut self, name: &str) -> bool {
+        self.apps.lock().is_ok_and(|apps| apps.is_empty() || local::choose_app(&apps, name).is_some())
+    }
+
+    fn bring(&mut self, window: &Window) -> Result<(), String> {
+        desk::bring(window)
+    }
+
+    fn move_window(&mut self, window: &Window, monitor: &Monitor) -> Result<(), String> {
+        desk::move_to(window, monitor)
+    }
+
+    fn minimize(&mut self, window: &Window) {
+        desk::minimize(window);
+    }
+
+    fn open_profile(&mut self, profile: &Profile, address: Option<&str>) -> Result<(), String> {
+        self.remember();
+        let chrome = desk::chrome().ok_or("não achei o Chrome instalado")?;
+        let folder = format!("--profile-directory={}", profile.folder);
+        // Without an address, a new window; with it, a page in the window that is open.
+        let args = [folder.as_str(), address.unwrap_or("--new-window")];
+        Command::new(chrome).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ()).map_err(|_| "o Chrome não abriu".into())
+    }
+
+    fn opened(&mut self) -> Option<Window> {
+        self.fresh.take()
+    }
+
+    fn present(&mut self, window: &Window) -> bool {
+        !hands::typing() && desk::bring(window).is_ok()
+    }
+
     fn yielded(&mut self) -> Option<bool> {
         let _ = hands::taken().then(|| self.stage.person_took());
         hands::yielded(self.started)
     }
 
     fn settle(&mut self, opened: bool) {
-        let before = FRONT.load(Ordering::Relaxed);
-        let deadline = Instant::now() + Duration::from_secs(if opened { 7 } else { 0 });
-        while Instant::now() < deadline && FRONT.load(Ordering::Relaxed) == before && hands::STOP.now() == self.started {
+        if !opened {
+            return std::thread::sleep(Duration::from_millis(hands::pace(300)));
+        }
+        let front = FRONT.load(Ordering::Relaxed);
+        let deadline = Instant::now() + Duration::from_secs(7);
+        while Instant::now() < deadline && hands::STOP.now() == self.started {
+            let windows = desk::windows();
+            if let Some(window) = windows.iter().find(|w| !self.before.contains(&w.handle)) {
+                self.fresh = Some(window.clone());
+                break;
+            }
+            // It was already open, and came forward by itself.
+            let now = FRONT.load(Ordering::Relaxed);
+            if now != front {
+                self.fresh = windows.into_iter().find(|w| w.handle == now);
+                break;
+            }
             std::thread::sleep(Duration::from_millis(60));
         }
-        std::thread::sleep(Duration::from_millis(if opened { 900 } else { 380 }));
+        std::thread::sleep(Duration::from_millis(350));
     }
 }
 

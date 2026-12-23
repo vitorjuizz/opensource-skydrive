@@ -15,6 +15,8 @@ static ACTING: AtomicBool = AtomicBool::new(false);
 static TAKEN: AtomicBool = AtomicBool::new(false);
 /// Moment of the last touch, in the clock of Windows.
 static TOUCH: AtomicU64 = AtomicU64::new(0);
+/// Moment of the last key of the person, in the same clock.
+static TYPED: AtomicU64 = AtomicU64::new(0);
 /// 0 slow, 1 normal, 2 fast.
 pub static SPEED: AtomicI32 = AtomicI32::new(1);
 static MOVED: AtomicI32 = AtomicI32::new(0);
@@ -57,6 +59,7 @@ unsafe extern "system" fn keyboard(code: i32, message: WPARAM, data: LPARAM) -> 
                 }
             }
             TOUCH.store(key.time.into(), Ordering::Relaxed);
+            TYPED.store(u64::from(key.time) + 1, Ordering::Relaxed);
             if ACTING.load(Ordering::Relaxed) {
                 TAKEN.store(true, Ordering::Relaxed);
             }
@@ -143,6 +146,20 @@ pub fn pace(ms: u64) -> u64 {
         2 => ms / 3,
         _ => ms,
     }
+}
+
+/// The person wrote something a moment ago.
+pub fn typing() -> bool {
+    let last = TYPED.load(Ordering::Relaxed);
+    // SAFETY: only reads the clock that the hooks use.
+    let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
+    last != 0 && now.wrapping_sub((last - 1) as u32) < 4_000
+}
+
+/// Lets the next window come to the front: Windows allows it only to who gave the
+/// last input. This one does nothing.
+pub fn nudge() {
+    let _ = send(&[mouse_input(0, 0, 0, MOUSE_EVENT_FLAGS(0))]);
 }
 
 pub fn taken() -> bool {

@@ -92,21 +92,26 @@ try {
   Check 'click without the model' ((Finished) -and (Marks) -contains 'gravar=') (Log)
 
   Front $fixture
-  Ask 'teste: digitar=Nome=João, ação 2026 😀; clicar=Gravar'
-  Check 'type and click' ((Finished) -and (Marks) -contains 'gravar=João, ação 2026 😀') "$(Log) $(Marks)"
+  Ask 'escreva João, ação 2026 no campo Nome'
+  [void](Finished)
+  Ask 'clique em Gravar'
+  Check 'writes and clicks behind the person' ((Finished) -and (Marks) -contains 'gravar=João, ação 2026') "$(Log) $(Marks)"
 
   Front $fixture
-  Ask 'teste: clicar=Arquivo; clicar=Novo caderno'
-  Check 'menu' ((Finished) -and (Marks) -contains 'menu') "$(Log)`n$([W]::List())"
+  Ask 'teste: clicar=Gravar'
+  Check 'asks before the texts of the window go to the model' ((Until { (Card) -ne [IntPtr]::Zero } 20) -and -not (Test-Path $diary)) (Log)
+  [void][W]::PostMessage([W]::GetDlgItem((Main), 102), 0xF5, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 1
 
   Front $fixture
-  Ask 'teste: clicar=Item 3; rolar=baixo'
-  [void](Finished); Start-Sleep 1
-  Check 'scroll or list click' ((Log) -match 'TERMINEI') (Log)
+  Ask 'fim da página'
+  Check 'asks before it takes the keyboard, or scrolls behind' ((Until { (Card) -ne [IntPtr]::Zero -or (Log) -match 'Assistente: ' } 20)) (Log)
+  [void][W]::PostMessage([W]::GetDlgItem((Main), 102), 0xF5, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 1
 
   Front $fixture
-  Ask 'teste: digitar=Senha=abc123'
-  Check 'password refused' ((Finished) -and (Marks) -notcontains 'senha') (Log)
+  Ask 'escreva abc123 no campo Senha'
+  Check 'password refused' ((Until { (Log) -match 'Assistente: ' -or (Card) -ne [IntPtr]::Zero } 20) -and (Marks) -notcontains 'senha') (Log)
+  [void][W]::PostMessage([W]::GetDlgItem((Main), 102), 0xF5, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 1
+  Front $fixture
   Ask 'clique em Pagar agora'
   Check 'payment refused' ((Finished) -and (Marks) -notcontains 'pagar' -and (Log) -match 'Não faço') (Log)
 
@@ -130,41 +135,25 @@ try {
   Check 'nothing was registered' (-not (Test-Path "$data/permissoes.dat"))
   Check 'card expires as no' ((Until { (Card) -eq [IntPtr]::Zero } 40) -and (Marks) -notcontains 'enviar')
 
-  Front $fixture
-  $text = 'texto comprido ' * 120
-  Ask "teste: digitar=Rascunho=$text; clicar=Gravar"
-  $before = (Marks).Count
-  if (-not (Until { (Test-Path "$marker.rascunho") -and (Get-Item "$marker.rascunho").Length -gt 60 })) { throw "nothing typed: $(Log)" }
-  [void][W]::PostMessage([W]::GetDlgItem((Main), 102), 0xF5, [IntPtr]::Zero, [IntPtr]::Zero)
-  Start-Sleep 1; $first = (Get-Item "$marker.rascunho").Length; Start-Sleep 2; $second = (Get-Item "$marker.rascunho").Length
-  Check 'stop ends the typing' ($first -eq $second -and $first -lt $text.Length -and (Marks).Count -eq $before) "$first $second of $($text.Length)"
-
-  Front $fixture
-  Ask 'teste: mostrar=Gravar=Clique em Gravar'
-  $marks = (Marks).Count
-  Check 'shows without touching' ((Finished) -and (Until { (Bar) -like '*Mostrando*' } 5) -and (Marks).Count -eq $marks) "$(Log) $(Bar)"
-  Photo
-
   $page = Join-Path $work 'pagina.html'; Copy-Item "$PSScriptRoot/pagina.html" $page
   $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
   $processes += Start-Process $edge -PassThru -ArgumentList "--app=file:///$($page.Replace('\', '/'))", "--user-data-dir=$work\edge", '--no-first-run', '--no-default-browser-check', '--disable-sync', '--window-size=600,400', '--window-position=30,30'
   [void](Until { [W]::FindWindow([NullString]::Value, 'OSSK Pagina') -ne [IntPtr]::Zero } 60); Start-Sleep 4
   Front ([W]::FindWindow([NullString]::Value, 'OSSK Pagina'))
-  Ask 'teste: digitar=Busca=bolo de fubá; clicar=Procurar'
+  Ask 'escreva bolo de fubá no campo Busca'
+  [void](Finished)
+  Ask 'clique em Procurar'
   [void](Finished)
   Check 'browser page' (Until { [W]::FindWindow([NullString]::Value, 'VISTO bolo de fubá') -ne [IntPtr]::Zero } 10) "$(Log)`n$([W]::List())"
 
   Ask 'abrir Notepad'
   Check 'opens a program' ((Finished) -and (Until { @(Get-Process notepad -ErrorAction SilentlyContinue).Count -gt 0 } 15)) (Log)
   Start-Sleep 2
-  Ask 'teste: tecla=ctrl+a; esperar=1'
-  Check 'key in the new program' ((Finished) -and (Log) -match 'TERMINEI') (Log)
-
   Ask 'abrir https://example.com'
   [void](Finished)
   Write-Host "talk without the model file: $([W]::Text([W]::GetDlgItem((Main), 101)))"
   Check 'still alive' (-not $processes[1].HasExited)
-  Check 'the password name went, its value did not' (-not (Select-String -Path $diary -SimpleMatch 'abc123' | Where-Object { $_.Line -notmatch 'pedido_da_pessoa":"teste: digitar=Senha' }))
+  Check 'no call to the model without a yes' (-not (Test-Path $diary))
 } catch { $failures.Add("$_"); Write-Host "FAILED $_ $($_.ScriptStackTrace)" } finally {
   Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   $size = [Windows.Forms.SystemInformation]::VirtualScreen
