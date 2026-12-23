@@ -48,3 +48,7 @@ Consulte [ARQUITETURA.md](ARQUITETURA.md) e comece pelo Marco 0: contrato de aç
 
 - [MODELO-DE-AMEACA.md](MODELO-DE-AMEACA.md): ativos, fronteiras de confiança, ameaças e controles verificáveis.
 - [PLANO-DE-AUDITORIA.md](PLANO-DE-AUDITORIA.md): processo reprodutível para avaliar upstreams, licenças, drivers e dependências antes de qualquer integração.
+
+## Complemento de 22 dez 2026
+
+- [COMPLEMENTO-2026-12-22.md](COMPLEMENTO-2026-12-22.md): fontes oficiais a auditar, ordem Windows primeiro, MVP demonstrável, matriz de cérebros/custos, nome/marca, licença pendente, backlog inicial, critério de funcionamento, acessibilidade e português brasileiro.
