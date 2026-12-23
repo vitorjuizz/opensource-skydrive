@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://opensource-skydrive.local/schemas/v1/action-proposal.schema.json",
+  "title": "OpenSource SkyDrive Action Proposal",
+  "type": "object",
+  "required": ["session_id", "action_id", "correlation_id", "basis_observation_id", "kind", "risk", "idempotency_key"],
+  "properties": {
+    "session_id": { "type": "string", "minLength": 1 },
+    "action_id": { "type": "string", "minLength": 1 },
+    "correlation_id": { "type": "string", "minLength": 1 },
+    "basis_observation_id": { "type": "string", "minLength": 1 },
+    "kind": { "enum": ["observe", "guide", "click", "type_text", "key_combo", "delete", "send", "purchase", "install"] },
+    "risk": { "enum": ["read_only", "reversible_write", "consequential", "sensitive"] },
+    "idempotency_key": { "type": "string", "minLength": 1 }
+  },
+  "additionalProperties": false
+}
