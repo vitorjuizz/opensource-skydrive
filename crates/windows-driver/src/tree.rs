@@ -87,11 +87,7 @@ pub fn role_name(control_type: i32) -> &'static str {
         "SemanticZoom",
         "AppBar",
     ];
-    control_type
-        .checked_sub(50_000)
-        .and_then(|index| usize::try_from(index).ok())
-        .and_then(|index| ROLES.get(index).copied())
-        .unwrap_or("Unknown")
+    control_type.checked_sub(50_000).and_then(|index| usize::try_from(index).ok()).and_then(|index| ROLES.get(index).copied()).unwrap_or("Unknown")
 }
 
 /// One line, without control or text-direction characters, and of limited size.
@@ -119,23 +115,14 @@ fn rect(bounds: Option<[i32; 4]>) -> Option<Rect> {
     let [left, top, right, bottom] = bounds?;
     let width = u32::try_from(i64::from(right) - i64::from(left)).ok()?;
     let height = u32::try_from(i64::from(bottom) - i64::from(top)).ok()?;
-    (width > 0 && height > 0).then_some(Rect {
-        x: left,
-        y: top,
-        width,
-        height,
-    })
+    (width > 0 && height > 0).then_some(Rect { x: left, y: top, width, height })
 }
 
 fn element_id(node: &RawNode, path: &str) -> String {
     if node.runtime_id.is_empty() {
         return format!("path{path}");
     }
-    let parts: Vec<String> = node
-        .runtime_id
-        .iter()
-        .map(|part| format!("{part:x}"))
-        .collect();
+    let parts: Vec<String> = node.runtime_id.iter().map(|part| format!("{part:x}")).collect();
     format!("uia-{}", parts.join("."))
 }
 
@@ -168,28 +155,15 @@ pub fn convert(root: &RawNode) -> (Vec<AccessibleElement>, ConversionReport) {
             continue;
         };
         let role = role_name(node.control_type);
-        let name = if protected {
-            PROTECTED_NAME.to_owned()
-        } else {
-            clean_name(node.name.as_deref().unwrap_or_default())
-        };
+        let name = if protected { PROTECTED_NAME.to_owned() } else { clean_name(node.name.as_deref().unwrap_or_default()) };
         if name.is_empty() && matches!(role, "Pane" | "Group" | "Custom" | "Window" | "Unknown") {
             report.structural += 1;
             continue;
         }
-        elements.push(AccessibleElement {
-            id: element_id(node, &path),
-            role: role.to_owned(),
-            name,
-            bounds,
-        });
+        elements.push(AccessibleElement { id: element_id(node, &path), role: role.to_owned(), name, bounds });
     }
     let mut seen = HashSet::new();
-    let repeated: HashSet<String> = elements
-        .iter()
-        .filter(|e| !seen.insert(e.id.clone()))
-        .map(|e| e.id.clone())
-        .collect();
+    let repeated: HashSet<String> = elements.iter().filter(|e| !seen.insert(e.id.clone())).map(|e| e.id.clone()).collect();
     let before = elements.len();
     elements.retain(|e| !repeated.contains(&e.id));
     report.ambiguous = before - elements.len();

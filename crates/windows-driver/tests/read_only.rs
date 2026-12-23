@@ -8,18 +8,12 @@ use std::path::Path;
 
 fn read(path: &str) -> String {
     // On Windows, git may check the files out with CRLF.
-    fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
-        .unwrap()
-        .replace("\r\n", "\n")
+    fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path)).unwrap().replace("\r\n", "\n")
 }
 
 /// Source without comments: they may name what the crate does not do.
 fn code(path: &str) -> String {
-    read(path)
-        .lines()
-        .map(|line| line.split("//").next().unwrap_or_default())
-        .collect::<Vec<_>>()
-        .join("\n")
+    read(path).lines().map(|line| line.split("//").next().unwrap_or_default()).collect::<Vec<_>>().join("\n")
 }
 
 fn sources() -> Vec<String> {
@@ -27,10 +21,7 @@ fn sources() -> Vec<String> {
     for folder in ["src", "examples"] {
         for entry in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(folder)).unwrap() {
             let entry = entry.unwrap();
-            assert!(
-                entry.file_type().unwrap().is_file(),
-                "new folder: include it here"
-            );
+            assert!(entry.file_type().unwrap().is_file(), "new folder: include it here");
             found.push(format!("{folder}/{}", entry.file_name().to_string_lossy()));
         }
     }
@@ -41,27 +32,11 @@ fn sources() -> Vec<String> {
 #[test]
 fn windows_modules_for_input_and_clipboard_are_not_compiled() {
     let manifest = read("Cargo.toml");
-    let features = manifest
-        .split("features = [")
-        .nth(1)
-        .unwrap()
-        .split(']')
-        .next()
-        .unwrap();
+    let features = manifest.split("features = [").nth(1).unwrap().split(']').next().unwrap();
     let features: Vec<_> = features.split('"').skip(1).step_by(2).collect();
     assert_eq!(
         features,
-        [
-            "std",
-            "Win32_Foundation",
-            "Win32_Graphics_Dwm",
-            "Win32_System_Com",
-            "Win32_System_Ole",
-            "Win32_System_Threading",
-            "Win32_UI_Accessibility",
-            "Win32_UI_HiDpi",
-            "Win32_UI_WindowsAndMessaging",
-        ],
+        ["std", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging",],
         "a new feature needs a security review"
     );
     assert!(manifest.contains("default-features = false"));
@@ -73,26 +48,8 @@ fn only_known_crates_enter_the_build() {
     let lock = read("../../Cargo.lock");
     let mut graph: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for package in lock.split("[[package]]").skip(1) {
-        let name = package
-            .split("name = \"")
-            .nth(1)
-            .unwrap()
-            .split('"')
-            .next()
-            .unwrap();
-        let depends = package
-            .split("dependencies = [")
-            .nth(1)
-            .map(|list| {
-                list.split(']')
-                    .next()
-                    .unwrap()
-                    .split('"')
-                    .skip(1)
-                    .step_by(2)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let name = package.split("name = \"").nth(1).unwrap().split('"').next().unwrap();
+        let depends = package.split("dependencies = [").nth(1).map(|list| list.split(']').next().unwrap().split('"').skip(1).step_by(2).collect()).unwrap_or_default();
         graph.insert(name, depends);
     }
     let mut reached = BTreeSet::new();
@@ -104,12 +61,7 @@ fn only_known_crates_enter_the_build() {
         }
     }
     for name in reached {
-        assert!(
-            name.starts_with("ossk-")
-                || name.starts_with("windows")
-                || ["proc-macro2", "quote", "syn", "unicode-ident"].contains(&name),
-            "unexpected dependency: {name}"
-        );
+        assert!(name.starts_with("ossk-") || name.starts_with("windows") || ["proc-macro2", "quote", "syn", "unicode-ident"].contains(&name), "unexpected dependency: {name}");
     }
 }
 
@@ -117,15 +69,8 @@ fn only_known_crates_enter_the_build() {
 #[test]
 fn functions_imported_from_windows_are_the_reviewed_ones() {
     let code = code("src/win32.rs");
-    let imports: String = code
-        .split(';')
-        .filter(|item| item.trim_start().starts_with("use windows::"))
-        .collect::<Vec<_>>()
-        .join(",");
-    let found: BTreeSet<&str> = imports
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .filter(|word| !word.is_empty() && *word != "use")
-        .collect();
+    let imports: String = code.split(';').filter(|item| item.trim_start().starts_with("use windows::")).collect::<Vec<_>>().join(",");
+    let found: BTreeSet<&str> = imports.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|word| !word.is_empty() && *word != "use").collect();
     let reviewed: BTreeSet<&str> = [
         "windows",
         "Win32",
@@ -191,15 +136,8 @@ fn functions_imported_from_windows_are_the_reviewed_ones() {
     .into();
     assert_eq!(found, reviewed);
     // Full paths and globs would escape the list above.
-    let body: String = code
-        .split(';')
-        .filter(|item| !item.trim_start().starts_with("use "))
-        .collect::<Vec<_>>()
-        .join(";");
-    assert_eq!(
-        body.matches("windows::").count(),
-        body.matches("windows::core::Result").count()
-    );
+    let body: String = code.split(';').filter(|item| !item.trim_start().starts_with("use ")).collect::<Vec<_>>().join(";");
+    assert_eq!(body.matches("windows::").count(), body.matches("windows::core::Result").count());
     assert!(!imports.contains('*') && !imports.contains(" as "));
 }
 
@@ -254,18 +192,7 @@ fn source_has_no_word_for_input_writing_or_network() {
         "command::new",
     ];
     // Nothing is logged or saved either. Only the example prints, when asked.
-    const NO_LOG: [&str; 10] = [
-        "println!",
-        "eprintln!",
-        "print!",
-        "dbg!",
-        "log::",
-        "tracing",
-        "outputdebugstring",
-        "std::fs",
-        "file::",
-        "extern \"c\"",
-    ];
+    const NO_LOG: [&str; 10] = ["println!", "eprintln!", "print!", "dbg!", "log::", "tracing", "outputdebugstring", "std::fs", "file::", "extern \"c\""];
     for file in sources() {
         let text = code(&file).to_lowercase();
         for word in FORBIDDEN {

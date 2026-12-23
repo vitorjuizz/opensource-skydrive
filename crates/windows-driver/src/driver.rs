@@ -49,9 +49,7 @@ impl WindowsDriver {
     /// Fails with `UnsupportedPlatform` on any system other than Windows.
     #[cfg(windows)]
     pub fn new() -> Result<Self, DriverError> {
-        Ok(Self::with_backend(Box::new(
-            crate::win32::Win32Backend::new(),
-        )))
+        Ok(Self::with_backend(Box::new(crate::win32::Win32Backend::new())))
     }
 
     /// Fails with `UnsupportedPlatform` on any system other than Windows.
@@ -63,28 +61,16 @@ impl WindowsDriver {
     #[cfg(any(windows, test))]
     fn with_backend(backend: Box<dyn Backend>) -> Self {
         let accessibility = backend.accessibility_available();
-        Self {
-            backend,
-            accessibility,
-            stopped: false,
-        }
+        Self { backend, accessibility, stopped: false }
     }
 
     fn ensure_running(&self) -> Result<(), DriverError> {
-        if self.stopped {
-            Err(DriverError::Stopped)
-        } else {
-            Ok(())
-        }
+        if self.stopped { Err(DriverError::Stopped) } else { Ok(()) }
     }
 
     fn ensure_accessibility(&self) -> Result<(), DriverError> {
         self.ensure_running()?;
-        if self.accessibility {
-            Ok(())
-        } else {
-            Err(DriverError::CapabilityUnavailable("accessibility_tree"))
-        }
+        if self.accessibility { Ok(()) } else { Err(DriverError::CapabilityUnavailable("accessibility_tree")) }
     }
 
     /// Position, scale and state of a window. Works without UI Automation.
@@ -94,39 +80,19 @@ impl WindowsDriver {
     }
 
     /// Same as `observe`, plus how complete the result is.
-    pub fn observe_with_report(
-        &self,
-        window_id: &str,
-    ) -> Result<(Observation, ScanReport), DriverError> {
+    pub fn observe_with_report(&self, window_id: &str) -> Result<(Observation, ScanReport), DriverError> {
         self.ensure_accessibility()?;
         let before = self.backend.window_details(window_id)?;
         let scan = self.backend.scan(window_id)?;
         // The window may have moved, closed or changed page during the scan.
         let after = self.backend.window_details(window_id)?;
-        if before.window != after.window || before.bounds != after.bounds || before.dpi != after.dpi
-        {
-            return Err(DriverError::CapabilityUnavailable(
-                "window_changed_during_scan",
-            ));
+        if before.window != after.window || before.bounds != after.bounds || before.dpi != after.dpi {
+            return Err(DriverError::CapabilityUnavailable("window_changed_during_scan"));
         }
         let (elements, conversion) = tree::convert(&scan.root);
-        let observation = Observation {
-            id: format!(
-                "win-{:x}-{}",
-                std::process::id(),
-                NEXT_OBSERVATION.fetch_add(1, Ordering::Relaxed)
-            ),
-            window: after.window,
-            elements,
-            capabilities: self.capabilities(),
-        };
-        Ok((
-            observation,
-            ScanReport {
-                conversion,
-                truncated: scan.truncated,
-            },
-        ))
+        let observation =
+            Observation { id: format!("win-{:x}-{}", std::process::id(), NEXT_OBSERVATION.fetch_add(1, Ordering::Relaxed)), window: after.window, elements, capabilities: self.capabilities() };
+        Ok((observation, ScanReport { conversion, truncated: scan.truncated }))
     }
 }
 
@@ -152,53 +118,30 @@ impl DesktopDriver for WindowsDriver {
     }
 
     fn observe(&self, window_id: &str) -> Result<Observation, DriverError> {
-        self.observe_with_report(window_id)
-            .map(|(observation, _)| observation)
+        self.observe_with_report(window_id).map(|(observation, _)| observation)
     }
 
     /// Reads the window again and answers only if the target is still the same:
     /// same window and title, identifier, role, name and position. Otherwise it
     /// returns `ElementNotFound`, and the caller has to observe again.
-    fn guide(
-        &self,
-        observation: &Observation,
-        target_id: &str,
-    ) -> Result<GuideAnnotation, DriverError> {
+    fn guide(&self, observation: &Observation, target_id: &str) -> Result<GuideAnnotation, DriverError> {
         self.ensure_accessibility()?;
-        let target = observation
-            .elements
-            .iter()
-            .find(|e| e.id == target_id)
-            .ok_or(DriverError::ElementNotFound)?;
+        let target = observation.elements.iter().find(|e| e.id == target_id).ok_or(DriverError::ElementNotFound)?;
         let now = self.observe(&observation.window.id)?;
         if now.window != observation.window || !now.elements.contains(target) {
             return Err(DriverError::ElementNotFound);
         }
-        let Rect {
-            x,
-            y,
-            width,
-            height,
-        } = target.bounds;
+        let Rect { x, y, width, height } = target.bounds;
         let subject = match target.name.as_str() {
             "" => format!("{} sem nome", target.role),
             PROTECTED_NAME => format!("{} protegido: só você preenche", target.role),
             name => format!("{} \"{name}\"", target.role),
         };
-        Ok(GuideAnnotation {
-            element: target.clone(),
-            message: format!(
-                "{subject}, em x={x}, y={y}, {width}x{height} px. Nenhuma ação foi feita."
-            ),
-        })
+        Ok(GuideAnnotation { element: target.clone(), message: format!("{subject}, em x={x}, y={y}, {width}x{height} px. Nenhuma ação foi feita.") })
     }
 
     fn stop(&mut self) -> StopResult {
-        if std::mem::replace(&mut self.stopped, true) {
-            StopResult::AlreadyStopped
-        } else {
-            StopResult::Stopped
-        }
+        if std::mem::replace(&mut self.stopped, true) { StopResult::AlreadyStopped } else { StopResult::Stopped }
     }
 }
 
@@ -226,65 +169,35 @@ mod tests {
         }
         fn window_details(&self, id: &str) -> Result<WindowDetails, DriverError> {
             let details = self.0.details.borrow().clone();
-            if details.window.id == id {
-                Ok(details)
-            } else {
-                Err(DriverError::WindowNotFound)
-            }
+            if details.window.id == id { Ok(details) } else { Err(DriverError::WindowNotFound) }
         }
         fn scan(&self, _: &str) -> Result<Scan, DriverError> {
             self.0.scans.set(self.0.scans.get() + 1);
             if self.0.move_during_scan.get() {
                 self.0.details.borrow_mut().bounds.x += 10;
             }
-            Ok(Scan {
-                root: self.0.root.borrow().clone(),
-                truncated: true,
-            })
+            Ok(Scan { root: self.0.root.borrow().clone(), truncated: true })
         }
     }
 
     fn button(id: i32, name: &str) -> RawNode {
-        RawNode {
-            runtime_id: vec![42, id],
-            control_type: 50_000,
-            name: Some(name.into()),
-            bounds: Some([10, 20, 90, 44]),
-            is_password: Some(false),
-            is_offscreen: Some(false),
-            children: vec![],
-        }
+        RawNode { runtime_id: vec![42, id], control_type: 50_000, name: Some(name.into()), bounds: Some([10, 20, 90, 44]), is_password: Some(false), is_offscreen: Some(false), children: vec![] }
     }
 
     fn driver(accessibility: bool) -> (WindowsDriver, Rc<State>) {
         let state = Rc::new(State {
             accessibility,
             details: RefCell::new(WindowDetails {
-                window: WindowRef {
-                    id: "w1".into(),
-                    title: "Janela".into(),
-                    process: "fixture.exe".into(),
-                },
-                bounds: Rect {
-                    x: 0,
-                    y: 0,
-                    width: 400,
-                    height: 300,
-                },
+                window: WindowRef { id: "w1".into(), title: "Janela".into(), process: "fixture.exe".into() },
+                bounds: Rect { x: 0, y: 0, width: 400, height: 300 },
                 dpi: 96,
                 foreground: true,
             }),
-            root: RefCell::new(RawNode {
-                children: vec![button(1, "Salvar")],
-                ..button(0, "")
-            }),
+            root: RefCell::new(RawNode { children: vec![button(1, "Salvar")], ..button(0, "") }),
             move_during_scan: Cell::new(false),
             scans: Cell::new(0),
         });
-        (
-            WindowsDriver::with_backend(Box::new(Fake(state.clone()))),
-            state,
-        )
+        (WindowsDriver::with_backend(Box::new(Fake(state.clone()))), state)
     }
 
     #[test]
@@ -294,19 +207,8 @@ mod tests {
         let (o, report) = d.observe_with_report("w1").unwrap();
         assert!(report.truncated);
         let g = d.guide(&o, "uia-2a.1").unwrap();
-        assert_eq!(
-            g.element.bounds,
-            Rect {
-                x: 10,
-                y: 20,
-                width: 80,
-                height: 24
-            }
-        );
-        assert_eq!(
-            g.message,
-            "Button \"Salvar\", em x=10, y=20, 80x24 px. Nenhuma ação foi feita."
-        );
+        assert_eq!(g.element.bounds, Rect { x: 10, y: 20, width: 80, height: 24 });
+        assert_eq!(g.message, "Button \"Salvar\", em x=10, y=20, 80x24 px. Nenhuma ação foi feita.");
     }
 
     #[test]
@@ -330,11 +232,7 @@ mod tests {
             let (d, state) = driver(true);
             let o = d.observe("w1").unwrap();
             change(&state);
-            assert_eq!(
-                d.guide(&o, "uia-2a.1"),
-                Err(DriverError::ElementNotFound),
-                "{index}"
-            );
+            assert_eq!(d.guide(&o, "uia-2a.1"), Err(DriverError::ElementNotFound), "{index}");
         }
     }
 
@@ -352,12 +250,7 @@ mod tests {
     fn window_that_moves_during_the_scan_is_refused() {
         let (d, state) = driver(true);
         state.move_during_scan.set(true);
-        assert_eq!(
-            d.observe("w1"),
-            Err(DriverError::CapabilityUnavailable(
-                "window_changed_during_scan"
-            ))
-        );
+        assert_eq!(d.observe("w1"), Err(DriverError::CapabilityUnavailable("window_changed_during_scan")));
     }
 
     #[test]
@@ -373,14 +266,7 @@ mod tests {
     #[test]
     fn only_read_capabilities_are_declared() {
         let (d, _) = driver(true);
-        assert_eq!(
-            d.capabilities(),
-            [
-                Capability::WindowEnumeration,
-                Capability::WindowObservation,
-                Capability::AccessibilityTree
-            ]
-        );
+        assert_eq!(d.capabilities(), [Capability::WindowEnumeration, Capability::WindowObservation, Capability::AccessibilityTree]);
     }
 
     #[test]
@@ -400,9 +286,6 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn other_systems_fail_explicitly() {
-        assert_eq!(
-            WindowsDriver::new().err(),
-            Some(DriverError::UnsupportedPlatform)
-        );
+        assert_eq!(WindowsDriver::new().err(), Some(DriverError::UnsupportedPlatform));
     }
 }

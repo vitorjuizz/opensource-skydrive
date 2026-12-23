@@ -6,8 +6,7 @@ use ossk_driver_api::{DesktopDriver, DriverError};
 use std::process::ExitCode;
 use windows_driver::WindowsDriver;
 
-const USAGE: &str =
-    "usage: inspect <doctor | list | details WINDOW | observe WINDOW | guide WINDOW TARGET>";
+const USAGE: &str = "usage: inspect <doctor | list | details WINDOW | observe WINDOW | guide WINDOW TARGET>";
 
 fn run(args: &[&str]) -> Result<(), DriverError> {
     let driver = WindowsDriver::new()?;
@@ -21,10 +20,7 @@ fn run(args: &[&str]) -> Result<(), DriverError> {
         ["details", id] => {
             let d = driver.window_details(id)?;
             println!("\"{}\" ({})", d.window.title, d.window.process);
-            println!(
-                "{:?}, {} dpi, foreground: {}",
-                d.bounds, d.dpi, d.foreground
-            );
+            println!("{:?}, {} dpi, foreground: {}", d.bounds, d.dpi, d.foreground);
         }
         ["observe", id] => {
             let (observation, report) = driver.observe_with_report(id)?;

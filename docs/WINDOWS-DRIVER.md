@@ -34,7 +34,7 @@ A versão mínima vem do modo de DPI usado. O teste real rodou só no Windows do
 
 ## Executar
 
-No Windows, com Rust estável, na raiz do projeto:
+No Windows, com o Rust 1.85.1 do projeto, na raiz do projeto:
 
 ```powershell
 cargo run -p windows-driver --example inspect -- doctor

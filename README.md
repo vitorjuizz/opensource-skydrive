@@ -78,3 +78,14 @@ O primeiro driver Windows real, somente leitura, está em [docs/WINDOWS-DRIVER.m
 ## UX, produto e acessibilidade
 
 Consulte [UX-PRODUTO-ACESSIBILIDADE.md](UX-PRODUTO-ACESSIBILIDADE.md) para fluxos completos, estados do HUD, card de aprovação local, regras de interação, acessibilidade, wireframes/Mermaid, decisões de UX, dúvidas abertas e critérios de teste de usabilidade.
+
+## HUD e aprovações — base visual
+
+Consulte [docs/UX-HUD-E-APROVACOES.md](docs/UX-HUD-E-APROVACOES.md) e o protótipo local em `prototypes/desktop-ui/index.html`. É uma base visual navegável, sem conta, API key, internet ou servidor; ainda não está conectada ao driver real.
+
+
+## Desenvolvimento reprodutível
+
+- [INSTALACAO-WINDOWS.md](docs/INSTALACAO-WINDOWS.md): execução local de desenvolvimento no Windows; ainda não há instalador para usuário final.
+- [DEPENDENCY-AND-LICENSE-INVENTORY.md](docs/DEPENDENCY-AND-LICENSE-INVENTORY.md): dependências atuais, licença dupla e regra contra incorporação GPL no core.
+- [ROADMAP-PARA-PRIMEIRO-INSTALADOR.md](docs/ROADMAP-PARA-PRIMEIRO-INSTALADOR.md): gates objetivos para o primeiro `.exe`/MSI assinado.
