@@ -75,12 +75,25 @@ try {
   if ($sessions -lt 10) { $failures.Add("sessions: $sessions") }
   if ($protected -lt 100) { $failures.Add("protected fields: $protected") }
 
+  # The detectors of change have to see a change. This script makes it, after the
+  # sessions ended; the product has no way to.
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  foreach ($title in $titles) {
+    $root = [Windows.Automation.AutomationElement]::RootElement.FindFirst('Children', (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty, $title)))
+    $button = $root.FindFirst('Descendants', (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty, 'Salvar')))
+    $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+  }
+  Start-Sleep 3
+  $changed = @(Get-Content $env:OSSK_MARKER -ErrorAction SilentlyContinue | Sort-Object -Unique)
+  if (@(Get-Process msedge | Where-Object MainWindowTitle -like 'TOUCHED*').Count) { $changed += 'browser' }
+  foreach ($name in 'winforms', 'wpf', 'browser') { if ($changed -notcontains $name) { $failures.Add("the change detector did not see: $name") } }
+
   # AV-PRI-05: the words of the windows, or any image, saved during the sessions.
   $planted = Join-Path ([IO.Path]::GetTempPath()) 'ossk-g0-planted.bin'
   [IO.File]::WriteAllBytes($planted, [Text.Encoding]::Unicode.GetBytes("x$value"))
   $folders = [IO.Path]::GetTempPath(), $env:LOCALAPPDATA, $env:APPDATA, $env:ProgramData, "$HOME\Documents", (Get-Location).Path | Sort-Object -Unique
   $files = @(Get-ChildItem $folders -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $since -and -not $_.FullName.StartsWith($work) } | Sort-Object FullName -Unique)
-  $hits = @(); $images = @(); $unread = 0
+  $hits = @(); $images = @(); $unread = @()
   foreach ($file in $files) {
     try {
       $stream = [IO.File]::Open($file.FullName, 'Open', 'Read', 'ReadWrite, Delete')
@@ -89,7 +102,7 @@ try {
       $text = [Text.Encoding]::Latin1.GetString($memory.ToArray()).Replace("`0", '')
       if ($text.Contains($bait) -or $text.Contains($value)) { $hits += $file.FullName }
       if ($text -cmatch '^(\x89PNG|\xFF\xD8\xFF|BM.{4}\x36|GIF8|RIFF.{0,4}WEBP)') { $images += $file.FullName }
-    } catch { $unread++ }
+    } catch { $unread += $file.Name }
   }
   if ($hits -notcontains $planted) { $failures.Add('the disk search did not see the planted file') }
   $hits = @($hits | Where-Object { $_ -ne $planted })
@@ -104,7 +117,7 @@ try {
     windows = "$($os.Caption) $($os.Version)"; monitors = [Windows.Forms.Screen]::AllScreens.Count
     edge = (Get-Item $edge).VersionInfo.ProductVersion
     windows_read = $rows; sessions = $sessions; guided = $guided; protected_fields = $protected
-    network = $net; network_control = $seen; files_checked = $files.Count; files_not_readable = $unread
+    change_control = $changed; network = $net; network_control = $seen; files_checked = $files.Count; files_not_readable = $unread
     text_on_disk = $hits.Count; images_on_disk = $images.Count; failures = $failures
   } | ConvertTo-Json -Depth 5 | Tee-Object $Report
 } finally {
