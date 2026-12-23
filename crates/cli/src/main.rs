@@ -4,7 +4,7 @@ use ossk_policy::{Decision, PolicyConfig, PolicyEngine};
 use ossk_simulator::FakeWindowsDriver;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: ossk-cli <doctor|observe|guide|stop|self-check>";
+const USAGE: &str = "usage: ossk-cli <doctor|windows|observe|guide|stop|self-check>";
 
 fn capability_name(capability: &Capability) -> &'static str {
     match capability {
@@ -21,8 +21,7 @@ fn capability_name(capability: &Capability) -> &'static str {
 /// Built from what the driver declares, never from fixed text.
 fn doctor(driver: &dyn DesktopDriver) -> String {
     let capabilities = driver.capabilities();
-    let names: Vec<String> =
-        capabilities.iter().map(|c| format!("\"{}\"", capability_name(c))).collect();
+    let names: Vec<String> = capabilities.iter().map(|capability| format!("\"{}\"", capability_name(capability))).collect();
     format!(
         "{{\"platform\":\"{}\",\"simulated\":true,\"network_listener\":{},\"input_injection\":{},\"capabilities\":[{}],\"missing_permissions\":[]}}",
         driver.platform(),
@@ -30,6 +29,11 @@ fn doctor(driver: &dyn DesktopDriver) -> String {
         capabilities.contains(&Capability::InputInjection),
         names.join(",")
     )
+}
+
+/// Explicit safe status until a read-only Windows driver is compiled into the app.
+fn windows_status() -> &'static str {
+    "{\"status\":\"unavailable\",\"driver\":\"windows\",\"reason\":\"windows_guide_only_driver_not_included\",\"input_injection\":false,\"network_listener\":false}"
 }
 
 /// Runs the checks it reports. Returns the names of the ones that failed.
@@ -43,28 +47,11 @@ fn self_check(driver: &mut dyn DesktopDriver) -> Vec<&'static str> {
     let capabilities = driver.capabilities();
     check("no_input_injection", !capabilities.contains(&Capability::InputInjection));
     check("no_network_listener", !capabilities.contains(&Capability::NetworkListener));
-    check(
-        "observe_and_guide",
-        driver.observe("win-1").and_then(|o| driver.guide(&o, "search")).is_ok(),
-    );
+    check("observe_and_guide", driver.observe("win-1").and_then(|observation| driver.guide(&observation, "search")).is_ok());
     let config = PolicyConfig { max_steps: 1, accepted_observation_id: "obs-1".into() };
-    let refused = [
-        ActionKind::Click,
-        ActionKind::TypeText,
-        ActionKind::KeyCombo,
-        ActionKind::Delete,
-        ActionKind::Send,
-        ActionKind::Purchase,
-        ActionKind::Install,
-    ]
-    .into_iter()
-    .all(|kind| {
+    let refused = [ActionKind::Click, ActionKind::TypeText, ActionKind::KeyCombo, ActionKind::Delete, ActionKind::Send, ActionKind::Purchase, ActionKind::Install].into_iter().all(|kind| {
         let proposal = ActionProposal {
-            correlation: Correlation {
-                session_id: "self-check".into(),
-                action_id: "self-check".into(),
-                correlation_id: "self-check".into(),
-            },
+            correlation: Correlation { session_id: "self-check".into(), action_id: "self-check".into(), correlation_id: "self-check".into() },
             kind,
             risk: RiskClass::ReadOnly,
             basis_observation_id: "obs-1".into(),
@@ -83,14 +70,9 @@ fn run(command: &str) -> Result<String, String> {
     let mut driver = FakeWindowsDriver::default();
     match command {
         "doctor" => Ok(doctor(&driver)),
-        "observe" => {
-            driver.observe("win-1").map(|o| format!("{o:?}")).map_err(|e| format!("{e:?}"))
-        }
-        "guide" => driver
-            .observe("win-1")
-            .and_then(|o| driver.guide(&o, "search"))
-            .map(|g| format!("{g:?}"))
-            .map_err(|e| format!("{e:?}")),
+        "windows" => Ok(windows_status().into()),
+        "observe" => driver.observe("win-1").map(|observation| format!("{observation:?}")).map_err(|error| format!("{error:?}")),
+        "guide" => driver.observe("win-1").and_then(|observation| driver.guide(&observation, "search")).map(|guide| format!("{guide:?}")).map_err(|error| format!("{error:?}")),
         "stop" => Ok(format!("{:?} (simulator)", driver.stop())),
         "self-check" => match self_check(&mut driver) {
             failed if failed.is_empty() => Ok("OK: 5 checks passed on the offline simulator".into()),
@@ -126,6 +108,14 @@ mod tests {
             assert!(text.contains(capability_name(&capability)));
         }
         assert!(text.contains("\"input_injection\":false") && text.contains("missing_permissions"));
+    }
+
+    #[test]
+    fn windows_command_declares_the_real_driver_is_not_available() {
+        let text = run("windows").unwrap();
+        assert!(text.contains("\"status\":\"unavailable\""));
+        assert!(text.contains("\"input_injection\":false"));
+        assert!(text.contains("\"network_listener\":false"));
     }
 
     #[test]
