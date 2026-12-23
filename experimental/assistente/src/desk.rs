@@ -206,15 +206,29 @@ pub fn bring(window: &Window) -> Result<(), String> {
     Err("o Windows não deixou trazer a janela; ela está piscando na barra de tarefas".into())
 }
 
-/// Shows a minimized window without giving it the keyboard. Behind the window in use.
+/// Shows a minimized window without giving it the keyboard, behind the one in use.
 pub fn uncover(window: &Window) {
+    let target = hwnd(window);
     // SAFETY: changes how a window is shown, without activating it.
     unsafe {
-        let _ = ShowWindowAsync(hwnd(window), SW_SHOWNOACTIVATE);
-        std::thread::sleep(Duration::from_millis(250));
         let front = GetForegroundWindow();
-        let _ = SetWindowPos(hwnd(window), Some(front), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        let _ = ShowWindowAsync(target, SW_SHOWNOACTIVATE);
+        for _ in 0..60 {
+            if !IsIconic(target).as_bool() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = SetWindowPos(target, Some(front), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
     }
+}
+
+/// Chrome sleeps in a window that was never seen, and does not tell its controls.
+/// Behind the others, where nobody sees, it opens again and wakes.
+pub fn wake(window: &Window) {
+    minimize(window);
+    std::thread::sleep(Duration::from_millis(120));
+    uncover(window);
 }
 
 pub fn minimize(window: &Window) {

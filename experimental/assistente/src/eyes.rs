@@ -133,13 +133,23 @@ impl Desktop for Computer {
     fn observe(&mut self, window: &WindowRef) -> Result<Observation, String> {
         let mut result = self.driver.observe(&window.id);
         // Browsers and new apps start to answer after the first question.
-        for _ in 0..8 {
+        for turn in 0..6 {
             // A browser answers first only with its own buttons.
-            let whole = |o: &Observation| o.elements.len() > 12 && (!BROWSERS.contains(&o.window.process.to_lowercase().as_str()) || o.elements.iter().any(|e| e.role == "Document"));
+            let whole = |o: &Observation| {
+                o.elements.len() > 12 && {
+                    let page = o.elements.iter().position(|e| e.role == "Document");
+                    !BROWSERS.contains(&o.window.process.to_lowercase().as_str()) || page.is_some_and(|page| page + 1 < o.elements.len())
+                }
+            };
             if result.as_ref().is_ok_and(whole) || hands::STOP.now() != self.started {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(350));
+            if turn == 1 && BROWSERS.contains(&window.process.to_lowercase().as_str()) {
+                if let Some(hidden) = handle(&window.id).and_then(|h| desk::windows().into_iter().find(|w| w.handle == h.0 as isize && w.covered)) {
+                    desk::wake(&hidden);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(300));
             let again = self.driver.observe(&window.id);
             if again.is_ok() || result.is_err() {
                 result = again;

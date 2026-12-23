@@ -5,6 +5,7 @@ use crate::local::{Pace, Reading};
 use crate::places::Window;
 use crate::quiet::{Quiet, Scroller};
 use ossk_core_types::Rect;
+use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
@@ -53,6 +54,8 @@ struct Page {
     /// Exact position, in percent. Windows gives it back rounded.
     at: f64,
     last: Instant,
+    /// Places asked in the last moments: the page answers a little late.
+    trail: VecDeque<(Instant, f64)>,
     paused: bool,
     seen: u64,
     /// The line being read, and since when.
@@ -60,6 +63,20 @@ struct Page {
     /// The page does not tell its lines.
     blind: u32,
     arrow: bool,
+}
+
+impl Page {
+    /// The wheel of the person wins: a place that was not asked here is theirs.
+    fn follow(&mut self, now: f64, tolerance: f64) {
+        while self.trail.len() > 1 && self.trail.front().is_some_and(|(time, _)| time.elapsed() > Duration::from_millis(1_500)) {
+            self.trail.pop_front();
+        }
+        let from = self.trail.front().map_or(self.at, |(_, at)| *at);
+        if now < from.min(self.at) - tolerance || now > from.max(self.at) + tolerance {
+            self.at = now;
+            self.trail.clear();
+        }
+    }
 }
 
 struct Reader {
@@ -146,10 +163,8 @@ impl Reader {
                 self.same_page()?;
                 let page = self.page.as_mut().ok_or(missing)?;
                 // From where it is now: the person may have moved a little.
-                if let Some((now, _)) = page.scroller.position() {
-                    if (now - page.at).abs() > 0.02 {
-                        page.at = now;
-                    }
+                if let Some((now, view)) = page.scroller.position() {
+                    page.follow(now, 100.0 * 4.0 / hidden(page, view));
                 }
                 page.paused = false;
                 page.last = Instant::now();
@@ -220,7 +235,7 @@ impl Reader {
         };
         let address = self.quiet.page(root).map(|(_, address)| address).unwrap_or_else(|| window.title.clone());
         let at = scroller.position().map_or(0.0, |(at, _)| at);
-        self.page = Some(Page { window, address, scroller, at, last: Instant::now(), paused: false, seen: self.stop.now(), line: None, blind: 0, arrow });
+        self.page = Some(Page { window, address, scroller, at, last: Instant::now(), trail: VecDeque::new(), paused: false, seen: self.stop.now(), line: None, blind: 0, arrow });
         Ok(())
     }
 
@@ -252,16 +267,14 @@ impl Reader {
         page.last = Instant::now();
         let gone = "A página da leitura mudou ou fechou. Quando voltar a ela, diga \"continue\"";
         let (now, view) = page.scroller.position().ok_or(gone)?;
-        // The wheel of the person wins.
-        if (now - page.at).abs() > 100.0 * 4.0 / hidden(page, view) {
-            page.at = now;
-        }
+        page.follow(now, 100.0 * 4.0 / hidden(page, view));
         if now >= 99.99 && page.at >= 99.99 {
             self.end();
             (self.tell)(Tell::Say("Cheguei ao fim da página.".into()));
             return Ok(());
         }
         page.at = (page.at + speed * passed / hidden(page, view) * 100.0).min(100.0);
+        page.trail.push_back((Instant::now(), page.at));
         page.scroller.go(page.at).map_err(|_| gone.to_string())
     }
 

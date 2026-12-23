@@ -191,6 +191,8 @@ struct State {
     drawn: Option<(Mode, String, u32, bool)>,
     born: Instant,
     level: f32,
+    /// Last drawing of the pointer.
+    painted: Option<((f32, f32), bool)>,
     /// Where the pointer is, where it goes and until when it stays.
     at: Option<(f32, f32)>,
     goal: (f32, f32),
@@ -524,6 +526,7 @@ pub fn run() {
             drawn: None,
             born: Instant::now(),
             level: 0.0,
+            painted: None,
             at: None,
             goal: (0.0, 0.0),
             leaves: None,
@@ -1486,15 +1489,18 @@ fn point_line(line: Option<Rect>) {
 }
 
 fn move_pointer() {
-    let Some((window, at, big, scale, first)) = with(|state| {
+    let Some((window, at, big, scale)) = with(|state| {
         let (mut x, mut y) = state.at?;
         let step = if state.calm { 1.0 } else { 0.34 };
         x += (state.goal.0 - x) * step;
         y += (state.goal.1 - y) * step;
-        let first = state.at == Some((x, y));
+        // The end of the way, so the drawing can rest.
+        if (state.goal.0 - x).abs() + (state.goal.1 - y).abs() < 0.5 {
+            (x, y) = state.goal;
+        }
         state.at = Some((x, y));
         let big = if state.mode == Mode::Working && !state.calm { (state.born.elapsed().as_secs_f32() * 6.0).sin().abs() } else { 0.4 };
-        Some((state.pointer, (x, y), big, state.scale, first))
+        Some((state.pointer, (x, y), big, state.scale))
     })
     .flatten() else {
         return;
@@ -1504,12 +1510,13 @@ fn move_pointer() {
     unsafe {
         if over {
             let _ = ShowWindow(window, SW_HIDE);
-            with(|state| (state.at, state.on_line) = (None, false));
+            with(|state| (state.at, state.on_line, state.painted) = (None, false, None));
             return;
         }
-        let on_line = with(|state| state.on_line) == Some(true);
+        let (on_line, same) = with(|state| (state.on_line, state.painted.replace((at, state.on_line)) == Some((at, state.on_line)))).unwrap_or_default();
+        let still = same && (on_line || big == 0.4);
         let drawing = if on_line { look::arrow(scale) } else { look::pointer(scale, big) };
-        if let Some(drawing) = drawing.filter(|_| !first || (big != 0.4 && !on_line)) {
+        if let Some(drawing) = drawing.filter(|_| !still) {
             drawing.canvas.present(window, (at.0 - POINTER * scale) as i32, (at.1 - POINTER * scale) as i32);
         }
         if !IsWindowVisible(window).as_bool() {
