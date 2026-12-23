@@ -278,7 +278,7 @@ fn dark() -> bool {
 
 /// Windows writes colors with blue first.
 fn color(argb: u32) -> COLORREF {
-    COLORREF((argb & 0xFF) << 16 | argb & 0xFF00 | argb >> 16 & 0xFF)
+    COLORREF(((argb & 0xFF) << 16) | (argb & 0xFF00) | ((argb >> 16) & 0xFF))
 }
 
 pub fn run() {
@@ -926,7 +926,7 @@ fn redraw_bar() {
 }
 
 fn part_at(parts: &[(Part, draw::Area)], l: LPARAM, scale: f32) -> Option<Part> {
-    let (x, y) = ((l.0 & 0xFFFF) as i16 as f32 / scale, (l.0 >> 16 & 0xFFFF) as i16 as f32 / scale);
+    let (x, y) = ((l.0 & 0xFFFF) as i16 as f32 / scale, ((l.0 >> 16) & 0xFFFF) as i16 as f32 / scale);
     parts.iter().find(|(_, place)| place.has(x, y)).map(|(part, _)| *part)
 }
 
