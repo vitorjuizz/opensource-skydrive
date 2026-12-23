@@ -39,7 +39,7 @@ pub fn parse(text: &str) -> Option<Command> {
     };
     match *words.first()? {
         "abrir" | "abra" | "abre" | "abri" => rest(1).map(Command::Open),
-        "clicar" | "clique" | "clica" | "clic" | "clico" => rest(1).map(Command::Click),
+        "clicar" | "clique" | "clica" | "clic" | "clico" | "cliquei" | "clickei" => rest(1).map(Command::Click),
         _ => None,
     }
 }
