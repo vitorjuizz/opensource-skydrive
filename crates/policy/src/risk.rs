@@ -119,7 +119,7 @@ pub struct Context<'a> {
     pub targets: u32,
 }
 
-impl<'a> Context<'a> {
+impl Context<'_> {
     /// Everything unknown, so every write starts from the safe answer.
     pub fn new(intent: Intent, origin: Origin, in_scope: bool) -> Self {
         Self {
