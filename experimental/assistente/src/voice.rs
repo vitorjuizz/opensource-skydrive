@@ -272,8 +272,8 @@ struct Shared {
     done: u64,
     /// Sentences that ended and were not delivered yet.
     waiting: Vec<u64>,
-    /// What the light model understood of the newest whole speech.
-    light: (u64, u32, String),
+    /// What the light model understood of each whole speech not delivered yet.
+    light: std::collections::BTreeMap<u64, (u32, String)>,
 }
 
 impl Shared {
@@ -291,13 +291,16 @@ impl Shared {
     /// request is worse than a wrong letter: then the light text is the one used.
     fn whole(&self, sentence: u64, speech: u32, text: String) -> String {
         let size = |text: &str| text.chars().count();
-        let same = (self.light.0, self.light.1) == (sentence, speech);
-        if same && size(&text) >= 20 && size(&text) * 5 < size(&self.light.2) * 4 { self.light.2.clone() } else { text }
+        match self.light.get(&sentence) {
+            Some((same, light)) if *same == speech && size(&text) >= 20 && size(&text) * 5 < size(light) * 4 => light.clone(),
+            _ => text,
+        }
     }
 
     fn finish(&mut self, sentence: u64) {
         self.done = sentence;
         self.waiting.retain(|other| *other > sentence);
+        self.light.retain(|other, _| *other > sentence);
     }
 }
 
@@ -379,7 +382,9 @@ fn show(mut ears: Ears, line: &Line, shared: &Mutex<Shared>, tell: &impl Fn(Hear
         let text = ears.transcribe(&piece.samples)?;
         if piece.step == Step::Paused {
             if let Ok(mut state) = shared.lock() {
-                state.light = (piece.sentence, piece.speech, text.clone());
+                if state.done < piece.sentence {
+                    state.light.insert(piece.sentence, (piece.speech, text.clone()));
+                }
             }
         }
         let late = shared.lock().is_ok_and(|state| state.better >= (piece.sentence, piece.speech) || state.done >= piece.sentence);
@@ -663,7 +668,7 @@ mod tests {
     #[test]
     fn a_cut_sentence_is_replaced_by_the_whole_one() {
         let whole = "Abra o boco de notas, escreva banana, tomate e depois salve na área de trabalho.";
-        let state = Shared { light: (3, 40, whole.into()), ..Shared::default() };
+        let state = Shared { light: [(3, (40, whole.into())), (4, (9, "Clique em Arquivo.".into()))].into(), ..Shared::default() };
         let cut = "Abra o Bloco de Notas, escreva banana, to";
         assert_eq!(state.whole(3, 40, cut.into()), whole);
         assert_eq!(state.whole(3, 41, cut.into()), cut, "another speech");
