@@ -57,8 +57,6 @@ jobs:
           Get-ChildItem "$env:LOCALAPPDATA/Programs/Assistente OSSK" -Recurse | ForEach-Object FullName
       - name: click, type, menus, limits and stop
         shell: pwsh
-        env:
-          OSSK_FOTO: 1
         run: ./testes/windows.ps1 -Folder "$env:LOCALAPPDATA/Programs/Assistente OSSK" -Tools "$env:RUNNER_TEMP/entrega/testes"
       - name: Portuguese voice with the real model
         if: always()
