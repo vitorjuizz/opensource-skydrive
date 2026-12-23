@@ -154,3 +154,17 @@ Resposta "não" ou "não sei" bloqueia a rota afetada. Registrar data, versão d
 5. Comportamento do Codex com login vencido e chave de API salva.
 6. Combinação exata de opções que deixa só as ferramentas do SkyDrive em cada CLI.
 7. Relatos de usuários sobre [créditos usados antes do fim da cota](https://github.com/anthropics/claude-code/issues/32544) no Claude Code. São relatos, não fato confirmado; reforçam manter créditos desligados.
+
+## 9. Mensagem pronta para a Anthropic (L-15 e L-25)
+
+Enviar pelo [formulário indicado na página legal](https://www.anthropic.com/contact-sales?utm_source=claude_code&utm_medium=docs&utm_content=legal_compliance_contact_sales). **Ainda não foi enviada.** Guardar a resposta com a data.
+
+> Hello,
+>
+> I maintain a free, open-source Windows app that helps people find controls on their own screen. It runs locally and has no paid tier. Before I release it, I want to be sure it follows your terms for Claude Code, so I would be grateful for a written answer to three questions:
+>
+> 1. May the app start the unmodified Claude Code that the user has already installed, using `claude -p` and the user's own Claude subscription login? The app would never see, store or transmit the credentials.
+> 2. May the app refuse to start when the active credential is an API key or a cloud provider instead of the subscription? The aim is to spare users unexpected charges, but your terms say that products may not restrict authentication methods.
+> 3. Does the answer change if the app never starts Claude Code, and the user only registers it as a local MCP server?
+>
+> Until I hear from you, the first option stays out of the release. Thank you for your help.

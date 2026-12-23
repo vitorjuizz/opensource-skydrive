@@ -39,3 +39,12 @@ Isso não autoriza input real, distribuição pública, provider remoto, rede lo
 - Uma declaração de modelo não substitui termo oficial do provider.
 - Falta de evidência mantém o item aberto.
 - Nenhum aceite externo libera automaticamente input: os gates do [REGISTRO-DE-RISCOS.md](../REGISTRO-DE-RISCOS.md) continuam cumulativos.
+
+## Aceite pendente do G0
+
+Depende só de decisão do mantenedor, com base em [G0-RELATORIO.md](G0-RELATORIO.md):
+
+1. Aceitar ou recusar a correção da L-17.
+2. Manter WinUI no G0 ou adiar para o G1, por escrito.
+3. Aceitar a auditoria do Windows como prova da AV-PRI-01 ou exigir captura de pacotes.
+4. Indicar quem revisa sem ter escrito o código.

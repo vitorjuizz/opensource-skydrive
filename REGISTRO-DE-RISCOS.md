@@ -181,3 +181,22 @@ Este complemento preserva o histórico acima e corrige o estado factual que mudo
 | L-28 | Certificado de assinatura, identidade de release, bancada física, relato privado de vulnerabilidade, nome e revisão jurídica dependem de recurso ou decisão externa | não é possível afirmar distribuição pública, instalação para usuário final ou conformidade | Mantenedor | G3 |
 
 O plano de fechamento, com evidência exigida e ordem, está em [docs/BLOQUEIOS-EXTERNOS-E-ACEITE.md](docs/BLOQUEIOS-EXTERNOS-E-ACEITE.md). Nenhuma dessas lacunas é resolvida por documentação.
+
+## 6. Suítes do G0 e sessão com policy — 22 dez 2026
+
+As seções anteriores foram mantidas. Evidência completa em [docs/G0-RELATORIO.md](docs/G0-RELATORIO.md). **O G0 continua aberto**, e as caixas da seção 3 só o mantenedor marca.
+
+| ID | Situação nova | O que falta |
+|---|---|---|
+| L-01 | AV-POL-01 a AV-POL-07, AV-PLN-05, AV-PLN-06 e AV-PRI-05 executadas; AV-UIA-05 e AV-PRI-01 parciais | demais suítes |
+| L-17 | nova bateria: 10.000 casos com dica falsa, 0 rebaixamento | aceite do mantenedor |
+| L-18 | a policy já lê rótulo, papel, processo, texto, janela e dicionário | o driver ainda não fornece todos os sinais; bloqueia só G1 |
+| L-26 | WPF e Edge testados | WinUI, Electron, outros navegadores, app elevado, DPI, vários monitores e Windows de uso comum |
+| L-27 | `ossk-cli windows list`, `observe` e `guide` passam pela sessão e perguntam no terminal | HUD e consentimento por gesto físico |
+
+A seção 5 atribui ao fim de ramo da UI Automation o comportamento de falha fechada. A primeira versão desse conserto recusaria toda leitura real; a corrigida está descrita no relatório.
+
+| ID | Lacuna | Efeito | Responsável | Bloqueia |
+|---|---|---|---|---|
+| L-29 | Quem escreveu o código do G0 escreveu os testes | falta revisão independente | Codex ou outra pessoa | G0 |
+| L-30 | Exclusão de aplicativo olha só o nome do executável | banco e senha em página de navegador não são barrados | Codex | G2 |

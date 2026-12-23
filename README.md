@@ -76,6 +76,7 @@ O primeiro driver Windows real, somente leitura, está em [docs/WINDOWS-DRIVER.m
 - [REGISTRO-DE-RISCOS.md](REGISTRO-DE-RISCOS.md): riscos com controle, teste e responsável; lacunas e gates.
 - [docs/AUDITORIA-CARTOES.md](docs/AUDITORIA-CARTOES.md): LowFly, Opensky, Anil Matcha, Valen, Dive Makeup, Skylite e Wingmate.
 - [docs/PROVEDORES-VERIFICACAO.md](docs/PROVEDORES-VERIFICACAO.md): o que é confirmado e incerto no uso de Codex e Claude Code.
+- [docs/G0-RELATORIO.md](docs/G0-RELATORIO.md): suítes executadas, resultados e o que falta para o primeiro gate.
 - [docs/JOURNAL-E-REPLAY-SECURE.md](docs/JOURNAL-E-REPLAY-SECURE.md): requisitos do journal e do replay somente visual.
 
 ## UX, produto e acessibilidade
