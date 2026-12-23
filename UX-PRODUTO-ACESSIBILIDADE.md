@@ -787,3 +787,64 @@ sequenceDiagram
 - Respostas faladas são curtas; detalhes estão em texto/legenda.
 - O agente não declara sucesso quando a verificação é incerta.
 - O relatório final é compreensível sem abrir detalhes técnicos.
+
+## 12. Complemento de pesquisa validável e decisões novas
+
+Este complemento apenas acrescenta links e decisões. Nada do conteúdo acima
+foi removido.
+
+### Documentos ligados
+
+- [docs/PLANO-DE-TESTE-DE-USABILIDADE.md](docs/PLANO-DE-TESTE-DE-USABILIDADE.md):
+  participantes, cenários, roteiro, métricas, aprovação/reprovação,
+  consentimento, proteção de dados e testes de acessibilidade.
+- [docs/VOZ-LOCAL-PTBR.md](docs/VOZ-LOCAL-PTBR.md): mapa de STT, TTS e VAD
+  locais, separando informação confirmada de benchmark necessário.
+- [docs/NOME-E-POSICIONAMENTO.md](docs/NOME-E-POSICIONAMENTO.md): critérios
+  para nome próprio, riscos de “SkyDrive” e identidade original, sem escolher
+  marca definitiva.
+- `prototypes/desktop-ui/cenarios.html`: protótipo local offline para mudança
+  de janela, contexto desatualizado, cota atingida, local x serviço externo,
+  erro de provider e relatório final.
+
+### Decisão: estado “limite do plano atingido”
+
+Décimo estado do HUD, ao lado dos nove já definidos. Entra quando a cota do
+plano em uso acaba, o provider devolve erro de cota ou o login do plano vence
+no meio da sessão.
+
+| Campo | Definição |
+|---|---|
+| Mensagem curta | **“Limite do plano atingido. Pausei aqui.”** |
+| Linha de contexto | Feito e falta em uma frase: “Fiz 3 de 5 passos. Nada foi enviado.” |
+| Ênfase visual | Pausa, não erro: mesmo peso do estado **pausado**, ícone de pausa e nome do plano. Sem vermelho, contagem regressiva ou urgência. |
+| Plano e cota | Nome do plano em uso e cota restante quando conhecida; se desconhecida, “cota não informada pelo plano”, nunca número estimado. |
+| Ações | **Continuar neste computador (modelo local)**, **Esperar e retomar depois**, **Encerrar e ver o relatório**. **Parar** continua visível. |
+| Nunca aparece | Comprar crédito, assinar, trocar de conta/provider, campo de chave de API ou login dentro do HUD. |
+| Voz | Mensagem falada uma vez, curta. Voz não retoma sozinha quando a cota voltar e nunca aprova ação consequencial. |
+| Acessibilidade | Anunciado como pausa, não alerta; teclado, alto contraste, escala de 200% e redução de movimento. |
+
+Fluxo: pausar no passo atual, não executar o próximo, não desfazer o que já
+foi verificado, não trocar de rota sozinho e, ao retomar, observar a tela de
+novo antes de agir. O relatório registra pausa por limite, plano em uso e se
+continuou em modelo local.
+
+Microcopy:
+
+- Título: “Limite do plano atingido”
+- Corpo: “Pausei aqui para não gastar além do seu plano. Nada foi enviado,
+  apagado ou pago.”
+- Login vencido: “O login do seu plano venceu. Pausei aqui. Entre de novo no
+  aplicativo do plano e me chame para continuar.”
+
+### Decisões de produto reforçadas
+
+1. Observação/guia nunca deve parecer controle do PC.
+2. **Parar**, **Negar** e uso de serviço externo nunca ficam escondidos.
+3. Erro de provider pausa; não há troca automática de provider, conta ou
+   cobrança.
+4. Modo local e serviço externo são escolhas explícitas; trocar de local para
+   externo encerra a sessão e pede novo consentimento.
+5. Relatório final separa **feito**, **não feito** e **bloqueado**.
+6. Nome público final continua decisão do mantenedor; “SkyDrive” é tratado
+   como nome de pesquisa com risco de marca/confusão, não como marca aprovada.
