@@ -221,10 +221,10 @@ fn data_folder() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("OSSK Assistente")
 }
 
-/// The program that listens and its model.
+/// The program that listens and the folder of its models.
 fn voice_files(folder: &Path) -> (PathBuf, PathBuf) {
     let beside = std::env::current_exe().ok().and_then(|path| path.parent().map(Path::to_path_buf)).unwrap_or_default();
-    (beside.join("voz").join("ouvido.exe"), folder.join("modelo").join(voice::MODEL_NAME))
+    (beside.join("voz").join("ouvido.exe"), folder.join("modelo"))
 }
 
 fn setting(folder: &Path, name: &str) -> Option<String> {
@@ -262,9 +262,12 @@ fn worker(errands: Receiver<Errand>, window: Sender<ToWindow>, apps: Apps, folde
                 mind.reset();
                 mind.warm();
             }
-            recent.push(format!("Pessoa: {text}"));
-            if !person.said.is_empty() {
-                recent.push(format!("Você: {}", person.said));
+            // A refused request may carry a password: it does not go out again.
+            if !person.said.starts_with("Não faço isso") {
+                recent.push(format!("Pessoa: {text}"));
+                if !person.said.is_empty() {
+                    recent.push(format!("Você: {}", person.said));
+                }
             }
             let extra = recent.len().saturating_sub(8);
             recent.drain(..extra);
@@ -954,7 +957,7 @@ fn set_mic(on: bool) {
 
 /// `false` when it will not open.
 fn start_mic(owner: Option<HWND>, folder: &Path) -> bool {
-    let (program, model) = voice_files(folder);
+    let (program, models) = voice_files(folder);
     if !program.is_file() {
         say("O reconhecimento de voz não foi instalado. Instale o programa de novo.");
         return false;
@@ -972,8 +975,8 @@ fn start_mic(owner: Option<HWND>, folder: &Path) -> bool {
         let before = std::fs::read_to_string(&file).unwrap_or_default();
         let _ = std::fs::write(file, format!("{before}\naviso_microfone=1\n"));
     }
-    if !voice::ready(&program, &model) {
-        return download(owner, model);
+    if !voice::missing(&models).is_empty() {
+        return download(owner, models);
     }
     let on = Arc::new(AtomicBool::new(true));
     let Some(tell) = with(|state| {
@@ -983,7 +986,7 @@ fn start_mic(owner: Option<HWND>, folder: &Path) -> bool {
         return false;
     };
     let mine = on.clone();
-    voice::open_microphone(program, model, on, move |event| {
+    voice::open_microphone(program, models, on, move |event| {
         // What a closed microphone still had to say does not count.
         if mine.load(Ordering::Relaxed) {
             let _ = tell.send(ToWindow::Hear(event));
@@ -992,12 +995,13 @@ fn start_mic(owner: Option<HWND>, folder: &Path) -> bool {
     true
 }
 
-fn download(owner: Option<HWND>, model: PathBuf) -> bool {
+fn download(owner: Option<HWND>, models: PathBuf) -> bool {
     if is_busy() {
         return false;
     }
-    let text = "Para entender sua voz neste computador, preciso baixar uma vez o modelo de voz (190 MB), do site huggingface.co.\n\nBaixar agora?";
-    if message(owner, text, MB_YESNO | MB_ICONQUESTION) != IDYES {
+    let size = voice::missing(&models).iter().map(|model| model.size).sum::<u64>() / 1_000_000;
+    let text = format!("Para entender sua voz neste computador, preciso baixar uma vez o modelo de voz ({size} MB), do site huggingface.co.\n\nBaixar agora?");
+    if message(owner, &text, MB_YESNO | MB_ICONQUESTION) != IDYES {
         return false;
     }
     let started = STOP.now();
@@ -1012,7 +1016,7 @@ fn download(owner: Option<HWND>, model: PathBuf) -> bool {
         let progress = |percent| {
             let _ = tell.send(ToWindow::Status(format!("Baixando o modelo de voz, {percent}%")));
         };
-        let result = voice::download(&model, progress, &|| STOP.now() != started);
+        let result = voice::download(&models, progress, &|| STOP.now() != started);
         let _ = tell.send(ToWindow::Busy(false));
         let _ = tell.send(match result {
             Ok(()) => ToWindow::VoiceReady,

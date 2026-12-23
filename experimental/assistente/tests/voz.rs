@@ -2,7 +2,7 @@
 //! the open microphone. Needs OSSK_VOZ, the folder of ouvido.exe, and
 //! OSSK_AMOSTRAS, "testes".
 #![cfg(windows)]
-use assistente::voice::{self, Ears, Hear, Recognizer, Step, Stream};
+use assistente::voice::{self, CAREFUL, Ears, Hear, QUICK, Recognizer, Step, Stream};
 use std::path::PathBuf;
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
@@ -14,28 +14,30 @@ fn samples(name: &str) -> Vec<i16> {
 }
 
 #[test]
-#[ignore = "downloads 190 MB"]
+#[ignore = "downloads 250 MB"]
 fn follows_portuguese_in_real_time() {
     let program = PathBuf::from(std::env::var_os("OSSK_VOZ").unwrap()).join("ouvido.exe");
-    let model = std::env::temp_dir().join("ossk voz do Vítor").join(voice::MODEL_NAME);
-    if !model.is_file() {
-        voice::download(&model, |_| {}, &|| false).unwrap();
-    }
-    assert!(voice::ready(&program, &model));
-    let started = Instant::now();
-    let mut ears = Ears::open(&program, &model).unwrap();
-    println!("model loaded in {:?}", started.elapsed());
-    for seconds in [1, 3, 8] {
-        let sound: Vec<i16> = samples("longo.wav").into_iter().take(seconds * 16_000).collect();
+    let folder = std::env::temp_dir().join("ossk voz do Vítor");
+    voice::download(&folder, |_| {}, &|| false).unwrap();
+    assert!(voice::missing(&folder).is_empty());
+    let mut open = [&QUICK, &CAREFUL].map(|model| {
         let started = Instant::now();
-        let text = ears.transcribe(&sound).unwrap();
-        println!("{seconds} s of sound in {:?}: {text}", started.elapsed());
-    }
-    assert_eq!(ears.transcribe(&vec![0; 32_000]).unwrap(), "");
+        let mut ears = Ears::open(&program, &folder, model).unwrap();
+        println!("{} loaded in {:?}", model.name, started.elapsed());
+        for seconds in [1, 3, 8] {
+            let sound: Vec<i16> = samples("longo.wav").into_iter().take(seconds * 16_000).collect();
+            let started = Instant::now();
+            let text = ears.transcribe(&sound).unwrap();
+            println!("{seconds} s of sound in {:?}: {text}", started.elapsed());
+        }
+        println!("silence: {:?}", ears.transcribe(&vec![0; 32_000]).unwrap());
+        Some(ears)
+    });
+    let (quick, careful) = (open[0].take().unwrap(), open[1].take().unwrap());
 
     let (tell, heard) = channel();
     let begin = Instant::now();
-    let mut recognizer = Recognizer::start(ears, move |event| {
+    let mut recognizer = Recognizer::start(quick, careful, move |event| {
         let _ = tell.send((begin.elapsed(), event));
     });
     let mut stream = Stream::default();

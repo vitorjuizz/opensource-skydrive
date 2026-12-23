@@ -23,7 +23,7 @@ O modelo só propõe. O código em `src/guard.rs` decide:
 
 ## Microfone sempre ligado
 
-O modelo de voz fica carregado em `ouvido.exe`, um processo local sem rede. O texto aparece na barra enquanto a pessoa fala, e a frase vai para o modelo do plano depois de 0,8 s de silêncio. Falar durante uma tarefa muda o pedido em andamento.
+Dois modelos de voz, um leve para o texto ao vivo e um melhor para a frase final, ficam carregados em `ouvido.exe`, processo local sem rede. O texto aparece na barra enquanto a pessoa fala, e a frase vai para o modelo do plano depois de 0,8 s de silêncio. Falar durante uma tarefa muda o pedido em andamento.
 
 - Botão laranja quer dizer microfone aberto. Desligado, o dispositivo é fechado e o sinal do Windows some.
 - O som não é gravado. O texto entendido vai para o provedor, inclusive conversa por perto e som de vídeo. A primeira ligação explica isso e pede confirmação.

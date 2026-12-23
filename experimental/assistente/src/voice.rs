@@ -127,10 +127,22 @@ pub fn clean(text: &str) -> String {
     if invented.iter().any(|phrase| lower.contains(phrase)) || !out.chars().any(char::is_alphanumeric) { String::new() } else { out }
 }
 
-pub const MODEL_NAME: &str = "ggml-small-q5_1.bin";
-pub const MODEL_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin";
-pub const MODEL_SHA256: &str = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb";
-pub const MODEL_SIZE: u64 = 190_085_487;
+/// A voice model: exactly this file, from this address.
+pub struct Model {
+    pub name: &'static str,
+    sha256: &'static str,
+    pub size: u64,
+}
+/// Light, for the words that appear while the person speaks.
+pub const QUICK: Model = Model { name: "ggml-base-q5_1.bin", sha256: "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898", size: 59_707_625 };
+/// Better, for the sentence that counts.
+pub const CAREFUL: Model = Model { name: "ggml-small-q5_1.bin", sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb", size: 190_085_487 };
+const SOURCE: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/";
+
+/// Models that still have to be downloaded to this folder.
+pub fn missing(folder: &Path) -> Vec<Model> {
+    [QUICK, CAREFUL].into_iter().filter(|model| !folder.join(model.name).is_file()).collect()
+}
 
 /// The program that listens, with the model loaded.
 pub struct Ears {
@@ -139,17 +151,14 @@ pub struct Ears {
     output: BufReader<ChildStdout>,
 }
 
-pub fn ready(program: &Path, model: &Path) -> bool {
-    program.is_file() && model.is_file()
-}
-
 impl Ears {
     /// Takes about a second.
-    pub fn open(program: &Path, model: &Path) -> Result<Self, String> {
-        // Half of the processor stays for the programs of the person.
-        let threads = std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).clamp(2, 6));
+    pub fn open(program: &Path, folder: &Path, model: &Model) -> Result<Self, String> {
+        // One core stays for the programs of the person.
+        let threads = std::thread::available_parallelism().map_or(3, |n| (n.get() - 1).clamp(2, 8));
+        let beams = if model.name == CAREFUL.name { "3" } else { "1" };
         let mut command = Command::new(program);
-        command.arg(model).arg(threads.to_string());
+        command.arg(folder.join(model.name)).arg(threads.to_string()).arg(beams);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -197,63 +206,89 @@ pub enum Hear {
     Failed(String),
 }
 
+struct Piece {
+    sentence: u64,
+    /// How much speech it covers: the same amount has the same words.
+    speech: u32,
+    step: Step,
+    samples: Vec<i16>,
+}
+
 #[derive(Default)]
 struct Queue {
     /// Only the newest one matters.
-    now: Option<(u64, u32, bool, Vec<i16>)>,
-    ended: VecDeque<(u64, u32, Vec<i16>)>,
+    now: Option<Piece>,
+    ended: VecDeque<Piece>,
     closed: bool,
 }
 
-/// Takes the sound of the stream and gives the text, in order.
+type Line = Arc<(Mutex<Queue>, Condvar)>;
+
+fn next(line: &Line) -> Option<Piece> {
+    let (lock, bell) = &**line;
+    let mut queue = lock.lock().ok()?;
+    loop {
+        if queue.closed {
+            return None;
+        }
+        if let Some(piece) = queue.ended.pop_front().or_else(|| queue.now.take()) {
+            return Some(piece);
+        }
+        queue = bell.wait(queue).ok()?;
+    }
+}
+
+/// Takes the sound of the stream and gives the text, in order. The light model
+/// shows the words at once, and the better one gives the sentence.
 pub struct Recognizer {
-    queue: Arc<(Mutex<Queue>, Condvar)>,
+    lines: [Line; 2],
     sentence: u64,
 }
 
 impl Recognizer {
-    pub fn start(mut ears: Ears, tell: impl Fn(Hear) + Send + 'static) -> Self {
-        let queue = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
-        let shared = queue.clone();
+    pub fn start(mut quick: Ears, mut careful: Ears, tell: impl Fn(Hear) + Send + Clone + 'static) -> Self {
+        let lines = [Line::default(), Line::default()];
+        // Last sentence and speech with the better text: older words do not show.
+        let better = Arc::new(Mutex::new((0_u64, 0_u32)));
+        let (line, seen, say) = (lines[0].clone(), better.clone(), tell.clone());
         std::thread::spawn(move || {
-            // Last text, with its sentence and how much speech it covers.
-            let mut known: Option<(u64, u32, String)> = None;
-            loop {
-                let (id, speech, ended, paused, samples) = {
-                    let (lock, bell) = &*shared;
-                    let Ok(mut queue) = lock.lock() else { return };
-                    loop {
-                        if queue.closed {
-                            return;
+            while let Some(piece) = next(&line) {
+                match quick.transcribe(&piece.samples) {
+                    Ok(text) => {
+                        let late = seen.lock().is_ok_and(|seen| *seen >= (piece.sentence, piece.speech));
+                        if !text.is_empty() && !late {
+                            say(Hear::Words(text, false));
                         }
-                        if let Some((id, speech, samples)) = queue.ended.pop_front() {
-                            break (id, speech, true, true, samples);
-                        }
-                        if let Some((id, speech, paused, samples)) = queue.now.take() {
-                            break (id, speech, false, paused, samples);
-                        }
-                        let Ok(next) = bell.wait(queue) else { return };
-                        queue = next;
                     }
-                };
+                    Err(error) => return say(Hear::Failed(error)),
+                }
+            }
+        });
+        let line = lines[1].clone();
+        std::thread::spawn(move || {
+            let mut known: Option<(u64, u32, String)> = None;
+            while let Some(piece) = next(&line) {
                 // The pause already gave the text of this same speech.
                 let text = match &known {
-                    Some((other, same, text)) if *other == id && *same == speech => text.clone(),
-                    _ => match ears.transcribe(&samples) {
+                    Some((sentence, speech, text)) if (*sentence, *speech) == (piece.sentence, piece.speech) => text.clone(),
+                    _ => match careful.transcribe(&piece.samples) {
                         Ok(text) => text,
                         Err(error) => return tell(Hear::Failed(error)),
                     },
                 };
-                known = Some((id, speech, text.clone()));
-                match (ended, text.is_empty()) {
+                if let Ok(mut better) = better.lock() {
+                    *better = (piece.sentence, piece.speech);
+                }
+                known = Some((piece.sentence, piece.speech, text.clone()));
+                match (piece.step == Step::Ended, text.is_empty()) {
                     (true, true) => tell(Hear::Nothing),
                     (true, false) => tell(Hear::Sentence(text)),
                     (false, true) => {}
-                    (false, false) => tell(Hear::Words(text, paused)),
+                    (false, false) => tell(Hear::Words(text, true)),
                 }
             }
         });
-        Self { queue, sentence: 0 }
+        Self { lines, sentence: 0 }
     }
 
     /// Called after each block, by who reads the microphone. Never waits.
@@ -264,13 +299,14 @@ impl Recognizer {
         if !matches!(step, Step::Due | Step::Paused | Step::Ended) {
             return;
         }
-        let (lock, bell) = &*self.queue;
+        let (lock, bell) = &*self.lines[usize::from(step != Step::Due)];
         if let Ok(mut queue) = lock.lock() {
+            let piece = Piece { sentence: self.sentence, speech: stream.speech(), step, samples: stream.samples.clone() };
             if step == Step::Ended {
                 queue.now = None;
-                queue.ended.push_back((self.sentence, stream.speech(), stream.samples.clone()));
+                queue.ended.push_back(piece);
             } else {
-                queue.now = Some((self.sentence, stream.speech(), step == Step::Paused, stream.samples.clone()));
+                queue.now = Some(piece);
             }
             bell.notify_one();
         }
@@ -279,25 +315,39 @@ impl Recognizer {
 
 impl Drop for Recognizer {
     fn drop(&mut self) {
-        if let Ok(mut queue) = self.queue.0.lock() {
-            queue.closed = true;
-            self.queue.1.notify_one();
+        for line in &self.lines {
+            if let Ok(mut queue) = line.0.lock() {
+                queue.closed = true;
+                line.1.notify_one();
+            }
         }
     }
 }
 
-/// Downloads the voice model once, over https, and keeps it only if it is exactly
-/// the expected file.
+/// Downloads what is missing, over https, and keeps each file only if it is exactly
+/// the expected one.
 #[cfg(windows)]
-pub fn download(model: &Path, mut progress: impl FnMut(u32), stopped: &dyn Fn() -> bool) -> Result<(), String> {
+pub fn download(folder: &Path, mut progress: impl FnMut(u32), stopped: &dyn Fn() -> bool) -> Result<(), String> {
+    let models = missing(folder);
+    let total: u64 = models.iter().map(|model| model.size).sum();
+    let mut before = 0;
+    for model in &models {
+        fetch(folder, model, |size| progress(((before + size) * 100 / total.max(1)).min(100) as u32), stopped)?;
+        before += model.size;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn fetch(folder: &Path, model: &Model, mut progress: impl FnMut(u64), stopped: &dyn Fn() -> bool) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     let system = std::env::var_os("SYSTEMROOT").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into()).join("System32");
-    let part = model.with_extension("part");
-    std::fs::create_dir_all(model.parent().ok_or("pasta inválida")?).map_err(|_| "sem acesso à pasta do programa")?;
+    let part = folder.join(model.name).with_extension("part");
+    std::fs::create_dir_all(folder).map_err(|_| "sem acesso à pasta do programa")?;
     let mut child = Command::new(system.join("curl.exe"))
         .args(["--fail", "--location", "--silent", "--proto", "=https", "--proto-redir", "=https", "--retry", "3", "--continue-at", "-", "--output"])
         .arg(&part)
-        .arg(MODEL_URL)
+        .arg(format!("{SOURCE}{}", model.name))
         .creation_flags(0x0800_0000)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -313,7 +363,7 @@ pub fn download(model: &Path, mut progress: impl FnMut(u32), stopped: &dyn Fn() 
             let _ = child.wait();
             return Err("download interrompido".into());
         }
-        progress((std::fs::metadata(&part).map_or(0, |m| m.len()) * 100 / MODEL_SIZE).min(100) as u32);
+        progress(std::fs::metadata(&part).map_or(0, |m| m.len()));
         std::thread::sleep(std::time::Duration::from_millis(400));
     };
     if !ok {
@@ -321,11 +371,11 @@ pub fn download(model: &Path, mut progress: impl FnMut(u32), stopped: &dyn Fn() 
     }
     let output = Command::new(system.join("certutil.exe")).arg("-hashfile").arg(&part).arg("SHA256").creation_flags(0x0800_0000).output().map_err(|_| "não consegui conferir o arquivo")?;
     let text = String::from_utf8_lossy(&output.stdout).to_lowercase();
-    if !text.lines().any(|line| line.replace(' ', "").trim() == MODEL_SHA256) {
+    if !text.lines().any(|line| line.replace(' ', "").trim() == model.sha256) {
         let _ = std::fs::remove_file(&part);
         return Err("o arquivo de voz veio diferente do esperado e foi apagado".into());
     }
-    std::fs::rename(&part, model).map_err(|_| "não consegui guardar o arquivo de voz".into())
+    std::fs::rename(&part, folder.join(model.name)).map_err(|_| "não consegui guardar o arquivo de voz".into())
 }
 
 /// Reads the microphone while `on` is true. When it returns, the microphone is
@@ -378,13 +428,13 @@ pub fn microphone(on: &AtomicBool, mut block: impl FnMut(&[i16])) -> Result<(), 
 
 /// The open microphone, on its own thread, until `on` is false.
 #[cfg(windows)]
-pub fn open_microphone(program: PathBuf, model: PathBuf, on: Arc<AtomicBool>, tell: impl Fn(Hear) + Send + Clone + 'static) {
+pub fn open_microphone(program: PathBuf, folder: PathBuf, on: Arc<AtomicBool>, tell: impl Fn(Hear) + Send + Clone + 'static) {
     std::thread::spawn(move || {
-        let ears = match Ears::open(&program, &model) {
+        let (quick, careful) = match Ears::open(&program, &folder, &QUICK).and_then(|quick| Ok((quick, Ears::open(&program, &folder, &CAREFUL)?))) {
             Ok(ears) => ears,
             Err(error) => return tell(Hear::Failed(error)),
         };
-        let mut recognizer = Recognizer::start(ears, tell.clone());
+        let mut recognizer = Recognizer::start(quick, careful, tell.clone());
         let mut stream = Stream::default();
         tell(Hear::Open);
         let result = microphone(&on, |block| {

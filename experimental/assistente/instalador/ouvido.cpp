@@ -15,7 +15,8 @@
 static void quiet(ggml_log_level, const char *, void *) {}
 
 int main(int argc, char ** argv) {
-    if (argc != 3) return 2;
+    if (argc != 4) return 2;
+    const int beams = std::atoi(argv[3]);
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
     whisper_log_set(quiet, nullptr);
@@ -39,7 +40,7 @@ int main(int argc, char ** argv) {
         sound.assign(std::max<std::size_t>(count, 17600), 0.0f);
         for (std::size_t i = 0; i < count; i++) sound[i] = samples[i] / 32768.0f;
 
-        auto params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+        auto params = whisper_full_default_params(beams > 1 ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
         params.n_threads = std::clamp(std::atoi(argv[2]), 1, 16);
         params.language = "pt";
         params.no_context = true;
@@ -48,6 +49,7 @@ int main(int argc, char ** argv) {
         params.suppress_nst = true;
         params.temperature_inc = 0.0f;
         params.greedy.best_of = 1;
+        params.beam_search.beam_size = beams;
         params.max_tokens = 120;
         params.print_progress = params.print_realtime = params.print_timestamps = params.print_special = false;
         // The engine always looks at 30 s. Looking at less is faster.
@@ -55,7 +57,12 @@ int main(int argc, char ** argv) {
         std::string text;
         if (whisper_full(context, params, sound.data(), static_cast<int>(sound.size())) == 0) {
             for (int i = 0; i < whisper_full_n_segments(context); i++) {
-                if (whisper_full_get_segment_no_speech_prob(context, i) < 0.75f) text += whisper_full_get_segment_text(context, i);
+                if (whisper_full_get_segment_no_speech_prob(context, i) > 0.75f) continue;
+                // Words made out of noise come with little certainty.
+                float sum = 0.0f;
+                const int tokens = whisper_full_n_tokens(context, i);
+                for (int t = 0; t < tokens; t++) sum += whisper_full_get_token_p(context, i, t);
+                if (tokens > 0 && sum / tokens > 0.40f) text += whisper_full_get_segment_text(context, i);
             }
         }
         std::replace_if(text.begin(), text.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');

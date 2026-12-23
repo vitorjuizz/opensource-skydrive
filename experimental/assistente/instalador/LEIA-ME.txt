@@ -5,7 +5,7 @@ ANTES DE USAR
    - Claude: abra o PowerShell, cole  irm https://claude.ai/install.ps1 | iex
      Depois digite  claude  e entre com a sua conta.
    - ChatGPT: instale o Codex e digite  codex login
-2. Abra o Assistente OSSK e clique em Falar. Na primeira vez ele baixa o modelo de voz (190 MB).
+2. Abra o Assistente OSSK e clique em Falar. Na primeira vez ele baixa o modelo de voz (250 MB).
 
 COMO USAR
 - A barra fica no alto da tela. Botão laranja: o microfone está ligado, é só falar.
