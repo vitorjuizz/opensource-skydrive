@@ -1,5 +1,7 @@
 pub mod agent;
 pub mod brain;
+#[cfg(windows)]
+pub mod clip;
 pub mod codex;
 #[cfg(windows)]
 pub mod desk;

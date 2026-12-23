@@ -162,6 +162,8 @@ pub fn clean(text: &str) -> String {
         }
     }
     let out = once(&out.split_whitespace().collect::<Vec<_>>());
+    // The rest of the sentence before.
+    let out = out.trim_start_matches(['.', ',', '…', ';', ':', '!', '?', '-', ' ']).to_string();
     let lower = out.to_lowercase();
     let invented = ["amara.org", "legendas pela comunidade", "obrigado por assistir", "inscreva-se no canal", "legendas em português"];
     if invented.iter().any(|phrase| lower.contains(phrase)) || !out.chars().any(char::is_alphanumeric) { String::new() } else { out }

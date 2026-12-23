@@ -116,6 +116,13 @@ pub fn scope(action: &Action, element: Option<&AccessibleElement>, window: Optio
             }
             make(&["escrever", &program, &title, &name], format!("Escrever qualquer texto no campo \"{}\"{at}", guard::clean(&element.name)))
         }
+        Action::Paste { .. } => {
+            let element = element?;
+            if name.is_empty() {
+                return None;
+            }
+            make(&["colar_link", &program, &title, &name], format!("Colar links no campo \"{}\"{at}", guard::clean(&element.name)))
+        }
         Action::Key(keys) => {
             if matches!(keys.as_str(), "delete" | "f5") {
                 return None;

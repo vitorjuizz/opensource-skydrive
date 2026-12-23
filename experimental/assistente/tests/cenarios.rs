@@ -374,7 +374,37 @@ fn works_while_the_person_types() {
     report.check("a pessoa não sentiu", typist.check("rotinas"), "");
     report.check("zero chamadas ao modelo até aqui", !model.exists(), std::fs::read_to_string(&model).unwrap_or_default());
 
-    println!("\n8. Pedido que precisa do modelo");
+    println!("\n8. Copiar e colar um link");
+    // The page by http, as a site has.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let link = format!("http://127.0.0.1:{}/?p=Copia", server.local_addr().unwrap().port());
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let page = std::fs::read("testes/leitura.html").unwrap();
+        for mut stream in server.incoming().flatten() {
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+            let _ = stream.read(&mut [0; 4_000]);
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", page.len()).and_then(|()| stream.write_all(&page));
+        }
+    });
+    let args = ["--profile-directory=Default", &link];
+    let _ = Command::new(desk::chrome().unwrap()).args(args).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    until(15, || open("OSSK Copia")).expect("the page to copy");
+    wait(1_500);
+    assistente::clip::write("antes").unwrap();
+    let answer = app.ask("copie o link da página no perfil Trabalho");
+    let copied = assistente::clip::read();
+    report.check("copia o link da página", copied == Ok(Some(link.clone())), format!("{copied:?} {answer}"));
+    app.say("cole o link no campo Busca no perfil Trabalho");
+    report.check("pede antes de colar, e não cola sozinho", App::card() && open("texto http").is_none(), app.text(LOG));
+    app.say("para");
+    wait(500);
+    assistente::clip::write("4111 1111 1111 1111").unwrap();
+    let answer = app.ask("cole o texto no campo Busca no perfil Trabalho");
+    report.check("não cola cartão", answer.contains("Não faço isso") && open("4111").is_none(), &answer);
+    report.check("zero chamadas ao modelo ao copiar e colar", !model.exists(), "");
+
+    println!("\n9. Pedido que precisa do modelo");
     app.say("teste: clicar=Marcar");
     report.check("pede antes de enviar os textos da janela", App::card() && !model.exists(), app.text(LOG));
     app.say("para");

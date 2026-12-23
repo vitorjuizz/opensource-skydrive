@@ -23,6 +23,8 @@ const LOGIN: &str = "senha e login ficam sempre com você";
 const CONSEQUENCE: &str = "pode enviar, apagar, instalar ou confirmar algo";
 const LINES: &str = "o texto tem quebra de linha, que pode enviar";
 const ENTER: &str = "Enter pode enviar ou confirmar";
+const PASTE_LINK: &str = "confira o link e o lugar. Colar não envia";
+const PASTE: &str = "confira o que está copiado e o lugar. Colar não envia";
 const KEYS: &str = "pode gravar, reenviar ou apagar";
 
 /// Words of forms the person fills by hand.
@@ -116,7 +118,7 @@ pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Optio
     }
     let risky = risky_program(&window.process);
     match action {
-        Action::Scroll { .. } => Go,
+        Action::Scroll { .. } | Action::CopyLink => Go,
         Action::Show { .. } => {
             if element.is_some() {
                 Go
@@ -173,6 +175,11 @@ pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Optio
                 Go
             }
         }
+        Action::Paste { target, text } => match judge(&Action::Type { target: target.clone(), text: text.clone() }, element, Some(window), typed_in) {
+            Go if is_link(text) => Ask(PASTE_LINK),
+            Go => Ask(PASTE),
+            other => other,
+        },
         Action::Key(keys) => match keys.as_str() {
             _ if risky => Ask("esse programa pode mudar o sistema"),
             "tab" | "esc" | "cima" | "baixo" | "esquerda" | "direita" | "pageup" | "pagedown" | "home" | "end" | "backspace" | "ctrl+a" | "ctrl+c" | "ctrl+f" | "ctrl+l" | "ctrl+n" | "ctrl+t"
@@ -206,9 +213,21 @@ fn site(address: &str) -> Verdict {
     if money || login { Ask("o endereço parece de compra ou login") } else { Go }
 }
 
+/// Only an address, that the person can recognize in the card.
+pub fn is_link(text: &str) -> bool {
+    let text = text.trim();
+    (text.starts_with("https://") || text.starts_with("http://")) && text.len() > 10 && !text.contains(char::is_whitespace)
+}
+
+/// Chats keep the text in their own way: only the real keyboard is safe there.
+pub fn is_chat(name: &str) -> bool {
+    let name = dictionary::normalize(name);
+    ["mensagem", "message", "comentario", "comment"].iter().any(|word| name.contains(word)) && !is_search(&name)
+}
+
 /// Whether a card with this reason may offer "Permitir sempre".
 pub fn may_be_kept(why: &str) -> bool {
-    matches!(why, CONSEQUENCE | LINES | ENTER | KEYS)
+    matches!(why, CONSEQUENCE | LINES | ENTER | KEYS | PASTE_LINK)
 }
 
 pub fn clean(text: &str) -> String {
@@ -224,6 +243,9 @@ pub fn describe(action: &Action, element: Option<&AccessibleElement>, window: Op
     match action {
         Action::Click { double, .. } => format!("{} {what}{place}", if *double { "Clicar duas vezes em" } else { "Clicar em" }),
         Action::Type { text, .. } => format!("Escrever \"{}\" no campo {what}{place}", clean(text)),
+        Action::Paste { text, .. } if text.is_empty() => format!("Colar no campo {what}{place} o que está copiado"),
+        Action::Paste { text, .. } => format!("Colar \"{}\" no campo {what}{place}", clean(text)),
+        Action::CopyLink => format!("Copiar o link da página{place}"),
         Action::Key(keys) => format!("Apertar {}{place}", clean(keys)),
         Action::Scroll { down, .. } => format!("Rolar para {}{place}", if *down { "baixo" } else { "cima" }),
         Action::OpenApp(name) => format!("Abrir o programa \"{}\"", clean(name)),
@@ -256,6 +278,19 @@ mod tests {
     }
     fn key(keys: &str, typed_in: Option<&str>) -> Verdict {
         judge(&Action::Key(keys.into()), None, Some(&window("Editor", "app.exe")), typed_in)
+    }
+
+    #[test]
+    fn pasting_always_asks_and_never_a_secret() {
+        let paste = |name: &str, text: &str| judge(&Action::Paste { target: "e1".into(), text: text.into() }, Some(&element("Edit", name)), Some(&window("WhatsApp", "app.exe")), None);
+        let news = "https://g1.globo.com/politica/noticia/2026/12/23/lula-anuncia-senador-camilo-santana-como-novo-ministro-da-casa-civil-e-outros-ministros.ghtml";
+        assert_eq!(paste("Digite uma mensagem", news), Verdict::Ask(PASTE_LINK));
+        assert_eq!(paste("Digite uma mensagem", "um texto qualquer"), Verdict::Ask(PASTE));
+        assert!(may_be_kept(PASTE_LINK) && !may_be_kept(PASTE));
+        for (name, text) in [("Senha", news), ("Número do cartão", news), ("Digite uma mensagem", "4111 1111 1111 1111"), ("Digite uma mensagem", "123456")] {
+            assert!(matches!(paste(name, text), Verdict::Never(_)), "{name}");
+        }
+        assert!(is_chat("Digite uma mensagem") && is_chat("Type a message") && !is_chat("Pesquisar mensagens") && !is_chat("Nome"));
     }
 
     #[test]

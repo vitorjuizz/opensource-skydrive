@@ -79,6 +79,14 @@ pub trait Desktop {
     fn enter(&mut self, _: &Window) -> Result<WindowRef, String> {
         Err("a janela fechou".into())
     }
+    /// What the person copied.
+    fn copied(&mut self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    /// Copies the address of the page of this window.
+    fn copy_address(&mut self, _: &WindowRef) -> Result<(), String> {
+        Err("não consegui ler o endereço da página".into())
+    }
     fn knows_app(&mut self, _: &str) -> bool {
         true
     }
@@ -189,6 +197,8 @@ pub struct Task<'a> {
     /// The person allowed the mouse and the keyboard in this task, or did not.
     hands: Option<bool>,
     sent: Vec<(String, bool)>,
+    /// Cards answered with a yes.
+    cards: u32,
     chosen: Option<Window>,
     /// "não, no outro": where one window was meant, another is used.
     swap: Option<(isize, Window)>,
@@ -236,6 +246,7 @@ impl<'a> Task<'a> {
             stay: false,
             hands: None,
             sent: Vec::new(),
+            cards: 0,
             chosen: None,
             swap: None,
             typed_in: None,
@@ -356,8 +367,15 @@ impl<'a> Task<'a> {
             return Ok(window);
         }
         let (windows, profiles) = (self.desktop.windows(), self.desktop.profiles());
-        let window = match places::find_window(name, &windows, &profiles) {
+        // Work that only needs a place may take the closest name and the one in sight.
+        let easy = matches!(request.command, Command::Use(_) | Command::Paste(_) | Command::CopyLink);
+        let found = match places::find_window(name, &windows, &profiles) {
+            Found::None if easy && !name.contains("perfil") => places::find_loose(name, &windows),
+            other => other,
+        };
+        let window = match found {
             Found::One(window) => window,
+            Found::Many(list) if easy && places::seen(&list).is_some() => places::seen(&list).cloned().ok_or(Local::Model)?,
             Found::Many(list) => {
                 // Several windows of one profile: the last one used, on top.
                 let same = list.iter().all(|w| w.profile.is_some() && w.profile == list[0].profile);
@@ -367,6 +385,8 @@ impl<'a> Task<'a> {
                     return Err(self.ask_which(request, list, Vec::new(), &profiles));
                 }
             }
+            // The place may be a site inside another program.
+            Found::None if matches!(request.command, Command::Paste(_)) => return Err(Local::Model),
             Found::None => {
                 let known = matches!(places::find_profile(name.rsplit("perfil ").next().unwrap_or(name), &profiles), Found::One(_));
                 return Err(Local::Refused(if known {
@@ -380,6 +400,21 @@ impl<'a> Task<'a> {
             Some((old, new)) if *old == window.handle => new.clone(),
             _ => window,
         })
+    }
+
+    /// For the model: which names would do. Titles stay here.
+    fn which(&mut self) -> String {
+        let profiles = self.desktop.profiles();
+        let names: Vec<String> = self
+            .doubt
+            .take()
+            .map(|doubt| doubt.windows)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|w| profiles.iter().find(|p| Some(&p.folder) == w.profile.as_ref()))
+            .map(|p| format!("perfil {}", p.name))
+            .collect();
+        if names.is_empty() { "nenhuma janela com esse nome; use um nome de programas_abertos".into() } else { format!("há mais de uma; escolha: {}", names.join(", ")) }
     }
 
     fn ask_which(&mut self, request: &Request, windows: Vec<Window>, options: Vec<Profile>, profiles: &[Profile]) -> Local {
@@ -562,6 +597,29 @@ impl<'a> Task<'a> {
                 Ok(self.local(result))
             }
             Command::Click(name) => self.on_control(patient, |o| local::find(o, name), |target| Action::Click { target, double: false }),
+            Command::Paste(field) => self.on_control(
+                patient,
+                |o| match field {
+                    Some(name) => local::find_field(o, name),
+                    None => local::paste_field(o),
+                },
+                |target| Action::Paste { target, text: String::new() },
+            ),
+            Command::CopyLink => {
+                if self.target.is_none() {
+                    // The page that is seen, when another program is in front.
+                    let front = self.desktop.front().map(|w| w.process.to_lowercase()).unwrap_or_default();
+                    if !matches!(front.as_str(), "chrome.exe" | "msedge.exe") {
+                        self.target = Some(self.window("chrome", request)?);
+                    }
+                }
+                let observation = self.look().0;
+                match self.step(&Action::CopyLink, observation.as_ref()) {
+                    Outcome::Failed(why) if !self.stopped() => Ok(Local::Refused(format!("Não copiei: {why}."))),
+                    Outcome::Done | Outcome::Changed => done("Copiei o link da página."),
+                    other => Ok(self.local(other)),
+                }
+            }
             Command::Write { text, field } => self.on_control(patient, |o| local::find_field(o, field), |target| Action::Type { target, text: text.clone() }),
         }
     }
@@ -615,6 +673,12 @@ impl<'a> Task<'a> {
             }
             let windows = self.desktop.windows();
             self.around.programs = windows.iter().map(|w| w.process.clone()).filter(|p| !p.is_empty()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+            self.around.copied = match self.desktop.copied() {
+                Ok(Some(text)) if guard::is_link(&text) => "um link",
+                Ok(Some(_)) => "um texto",
+                Ok(None) => "nada em texto",
+                Err(_) => "algo que não posso usar",
+            };
             self.person.status("Pensando…");
             self.calls += 1;
             let (stop, started) = (self.stop, self.started);
@@ -706,7 +770,7 @@ impl<'a> Task<'a> {
 
     fn element(&self, action: &Action, observation: Option<&Observation>) -> Option<usize> {
         match action {
-            Action::Click { target, .. } | Action::Type { target, .. } | Action::Show { target, .. } => plan::index_of(target, observation?.elements.len()),
+            Action::Click { target, .. } | Action::Type { target, .. } | Action::Paste { target, .. } | Action::Show { target, .. } => plan::index_of(target, observation?.elements.len()),
             _ => None,
         }
     }
@@ -743,6 +807,7 @@ impl<'a> Task<'a> {
             (Answer::Always, Some(scope)) => self.keep(scope),
             (Answer::Always, None) | (Answer::Once, _) => {}
         }
+        self.cards += 1;
         !self.stopped()
     }
 
@@ -780,12 +845,32 @@ impl<'a> Task<'a> {
         let index = self.element(action, observation);
         let element = index.and_then(|i| observation.and_then(|o| o.elements.get(i)));
         let window = observation.map(|o| &o.window);
-        let what = guard::describe(action, element, window);
+        // The text comes from the computer, not from the model.
+        let filled = match action {
+            Action::Paste { target, .. } => match self.desktop.copied() {
+                Ok(Some(text)) if text.chars().count() <= 2_000 => Some(Action::Paste { target: target.clone(), text: text.trim().into() }),
+                Ok(Some(_)) => return Outcome::Refused("O que está copiado é longo demais para eu colar.".into()),
+                Ok(None) => return Outcome::Refused("Não há texto copiado. Diga \"copie o link da página\" ou copie e peça de novo.".into()),
+                Err(why) => return Outcome::Refused(format!("Não colei: {why}.")),
+            },
+            _ => None,
+        };
+        let action = filled.as_ref().unwrap_or(action);
+        let mut what = guard::describe(action, element, window);
+        // One card for both: the link and the keyboard.
+        let keyboard = matches!(action, Action::Paste { .. }) && self.desktop.shares() && self.hands.is_none() && element.is_some_and(|e| guard::is_chat(&e.name));
+        if keyboard {
+            what.push_str(", usando seu mouse e teclado por um instante");
+        }
+        let cards = self.cards;
         let verdict = guard::judge(action, element, window, self.typed_in.as_deref());
         let asked = match self.allowed(action, element, window, &what) {
             Ok(asked) => asked,
             Err(why) => return Outcome::Refused(if self.stopped() { "Parado.".into() } else { why.unwrap_or("Tudo bem, não fiz.".into()) }),
         };
+        if keyboard && self.cards > cards {
+            self.hands = Some(true);
+        }
         if self.stopped() {
             return Outcome::Failed("parado".into());
         }
@@ -856,7 +941,7 @@ impl<'a> Task<'a> {
             Action::SwitchWindow(name) => {
                 if self.desktop.shares() {
                     let ask = Request { command: Command::Use(name.clone()), target: None, behind: true };
-                    self.target = Some(self.window(name, &ask).map_err(|_| "não achei uma janela só com esse nome")?);
+                    self.target = Some(self.window(name, &ask).map_err(|_| self.which())?);
                 } else {
                     self.desktop.switch(name)?;
                 }
@@ -926,9 +1011,14 @@ impl<'a> Task<'a> {
                 self.typed_in = None;
                 return Ok(seen.elements[index].role != "Edit");
             }
-            Action::Type { text, .. } => {
+            Action::CopyLink => {
+                let window = &seen()?.window;
+                self.desktop.copy_address(window)?;
+            }
+            Action::Type { text, .. } | Action::Paste { text, .. } => {
                 let (seen, index) = (seen()?, index.ok_or("alvo desconhecido")?);
-                match self.desktop.quietly(seen, index, Some(text)) {
+                let quiet = if guard::is_chat(&seen.elements[index].name) { Err(Hand::Needed(String::new())) } else { self.desktop.quietly(seen, index, Some(text)) };
+                match quiet {
                     Ok(()) => {}
                     Err(Hand::Failed(why)) => return Err(why),
                     Err(Hand::Needed(_)) => {

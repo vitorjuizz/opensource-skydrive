@@ -15,6 +15,8 @@ struct Room {
     fails: bool,
     typing: bool,
     fresh: Option<Window>,
+    copied: Option<String>,
+    chat: bool,
 }
 fn window(handle: isize, process: &str, title: &str, profile: Option<&str>) -> Window {
     let bounds = Rect { x: 0, y: 0, width: 800, height: 600 };
@@ -23,7 +25,7 @@ fn window(handle: isize, process: &str, title: &str, profile: Option<&str>) -> W
 fn room() -> Room {
     let windows =
         vec![window(1, "whatsapp.exe", "WhatsApp", None), window(2, "chrome.exe", "Notícias - Google Chrome", Some("Default")), window(3, "chrome.exe", "Planilha - Google Chrome", Some("Profile 1"))];
-    Room { windows, log: vec![], deaf: false, fails: false, typing: true, fresh: None }
+    Room { windows, log: vec![], deaf: false, fails: false, typing: true, fresh: None, copied: None, chat: false }
 }
 fn title(w: &Window) -> String {
     w.title.split(' ').next().unwrap().to_string()
@@ -38,7 +40,7 @@ impl Desktop for Room {
         Ok(WindowRef { id: w.handle.to_string(), title: w.title.clone(), process: w.process.clone() })
     }
     fn observe(&mut self, window: &WindowRef) -> Result<Observation, String> {
-        let elements = [("Button", "Salvar"), ("Edit", "Nome do cliente"), ("Button", "Enviar"), ("Button", "Voltar")];
+        let elements = [("Button", "Salvar"), ("Edit", if self.chat { "Digite uma mensagem" } else { "Nome do cliente" }), ("Button", "Enviar"), ("Button", "Voltar")];
         let element =
             |(i, (role, name)): (usize, &(&str, &str))| AccessibleElement { id: i.to_string(), role: (*role).into(), name: (*name).into(), bounds: Rect { x: i as i32, y: 0, width: 9, height: 9 } };
         Ok(Observation { id: "o".into(), window: window.clone(), elements: elements.iter().enumerate().map(element).collect(), capabilities: vec![] })
@@ -110,6 +112,13 @@ impl Desktop for Room {
                 Monitor { handle: number as isize, number, primary: x == 0, whole: r.clone(), work: r }
             })
             .into()
+    }
+    fn copied(&mut self) -> Result<Option<String>, String> {
+        Ok(self.copied.clone())
+    }
+    fn copy_address(&mut self, w: &WindowRef) -> Result<(), String> {
+        self.copied = Some(format!("https://exemplo.com.br/{}", w.id));
+        Ok(())
     }
     fn knows_app(&mut self, name: &str) -> bool {
         name == "calculadora"
@@ -235,6 +244,39 @@ fn the_mouse_and_the_keyboard_need_a_yes() {
     let (mut room, mut person) = (Room { fails: true, ..room() }, Someone { answers: vec![Answer::Once], ..Someone::default() });
     ask(&mut room, &mut person, "clique em Salvar no perfil João Vitor", None);
     assert!(room.log.is_empty() && person.asked.is_empty());
+}
+
+#[test]
+fn copies_a_link_and_pastes_it_with_one_card() {
+    let mut room = Room { chat: true, ..room() };
+    room.windows[0] = window(1, "gestao repassa.exe", "Gestao Repassa", None);
+    room.windows[2].covered = true;
+    let mut person = Someone::default();
+    ask(&mut room, &mut person, "cole o link", None);
+    assert!(person.said[0].contains("Não há texto copiado") && person.asked.is_empty());
+    ask(&mut room, &mut person, "copie o link da página", None);
+    assert_eq!(room.copied.as_deref(), Some("https://exemplo.com.br/2"), "the page that is seen");
+
+    ask(&mut room, &mut person, "cole o link", None);
+    assert!(room.log.is_empty() && person.asked.len() == 1, "a no is a no");
+    assert!(person.asked[0].contains("https://exemplo.com.br/2") && person.asked[0].contains("Digite uma mensagem") && person.asked[0].contains("mouse e teclado"));
+    person.answers = vec![Answer::Once];
+    ask(&mut room, &mut person, "cole o link na Gestão WhatsApp", None);
+    assert_eq!((room.log.join("|"), person.asked.len()), ("MOUSE em 1|TECLADO em 1: https://exemplo.com.br/2".into(), 2));
+}
+
+#[test]
+fn the_model_pastes_without_seeing_what_was_copied() {
+    let mut room = Room { chat: true, copied: Some("https://exemplo.com.br/segredo".into()), ..room() };
+    room.windows[0] = window(1, "gestao repassa.exe", "Gestao Repassa", None);
+    let mut person = Someone { answers: vec![Answer::Once], ..Someone::default() };
+    let mut mind =
+        Script(vec![r#"{"fala":"","acoes":[{"tipo":"janela","nome":"Gestão WhatsApp"},{"tipo":"esperar"}],"fim":false}"#, r#"{"fala":"","acoes":[{"tipo":"colar","alvo":"e2"}],"fim":true}"#], vec![]);
+    let stop = StopSignal::default();
+    let mut task = Task::new(&mut room, &mut person, &stop, 0, false);
+    task.run("cole no grupo Rascunho o link que eu copiei, por favor", Some(&mut mind));
+    assert!(mind.1.iter().all(|prompt| prompt.contains("um link") && !prompt.contains("exemplo.com.br")));
+    assert_eq!(room.log.join("|"), "MOUSE em 1|TECLADO em 1: https://exemplo.com.br/segredo");
 }
 
 #[test]

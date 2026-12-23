@@ -226,6 +226,24 @@ pub fn find_window(name: &str, windows: &[Window], profiles: &[Profile]) -> Foun
     }
 }
 
+/// When the whole name is nowhere: "gestão whatsapp" is the program "Gestao Repassa".
+/// The first words say more than the last ones.
+pub fn find_loose(name: &str, windows: &[Window]) -> Found<Window> {
+    let clean = normalize(name);
+    let words: Vec<String> = clean.split(' ').filter(|word| word.len() >= 4 && !matches!(*word, "janela" | "programa" | "aplicativo" | "grupo" | "perfil" | "tela")).map(sound).collect();
+    best(windows.iter().map(|window| {
+        let names = format!(" {} {} ", sound(&window.title), sound(window.process.trim_end_matches(".exe")));
+        let score = words.iter().enumerate().filter(|(_, word)| names.contains(&format!(" {word} "))).map(|(index, _)| 1 << (10_usize.saturating_sub(index))).sum::<u32>();
+        (score, window.clone())
+    }))
+}
+
+/// The only one that the person can see now.
+pub fn seen(list: &[Window]) -> Option<&Window> {
+    let mut seen = list.iter().filter(|window| !window.covered && !window.minimized);
+    seen.next().filter(|_| seen.next().is_none())
+}
+
 /// What tells one window from another, in a short question.
 pub fn label(window: &Window, profiles: &[Profile]) -> String {
     let profile = window.profile.as_ref().and_then(|folder| profiles.iter().find(|p| p.folder.replace(' ', "") == folder.replace(' ', "")));
@@ -335,6 +353,13 @@ mod tests {
         assert_eq!(find("word"), [5]);
         assert_eq!(find("relatorio"), [5]);
         assert_eq!(find("chrome"), [2, 3, 4], "asks which");
+        let more = [window(7, "gestao repassa.exe", "Gestao Repassa", None), window(8, "chrome.exe", "WhatsApp - Google Chrome", Some("Default"))];
+        assert!(matches!(find_loose("gestão whatsapp", &more), Found::One(w) if w.handle == 7));
+        assert_eq!(find_loose("planilha de vendas", &more), Found::None);
+        let mut behind = more[1].clone();
+        behind.covered = true;
+        assert_eq!(seen(&[more[0].clone(), behind]).map(|w| w.handle), Some(7));
+        assert_eq!(seen(&more), None);
         assert_eq!(find("perfil trabalho"), [2, 3]);
         assert!(find("perfil joao pedro").is_empty(), "closed");
         assert!(find("photoshop").is_empty());

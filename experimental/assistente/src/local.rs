@@ -57,6 +57,9 @@ pub enum Command {
         down: bool,
         amount: u32,
     },
+    /// What is copied, in the only field for text, or in the one that is named.
+    Paste(Option<String>),
+    CopyLink,
     Key(&'static str),
     Site(String),
     Wait(u64),
@@ -207,6 +210,67 @@ fn quoted(text: &str) -> String {
 }
 
 /// Requests whose words matter as they were written.
+/// "copie o link da página" and "cole o link", with nothing else that needs thought.
+fn copying(words: &[&str]) -> Option<Command> {
+    let (first, rest) = words.split_first()?;
+    match *first {
+        "copie" | "copia" | "copiar" => {
+            const KNOWN: [&str; 26] = [
+                "o",
+                "a",
+                "link",
+                "endereco",
+                "url",
+                "da",
+                "do",
+                "de",
+                "dessa",
+                "desta",
+                "deste",
+                "desse",
+                "essa",
+                "esta",
+                "pagina",
+                "noticia",
+                "site",
+                "materia",
+                "artigo",
+                "reportagem",
+                "aba",
+                "aberta",
+                "aberto",
+                "que",
+                "chrome",
+                "atual",
+            ];
+            let link = rest.iter().any(|word| matches!(*word, "link" | "endereco" | "url"));
+            (link && rest.iter().all(|word| KNOWN.contains(word))).then_some(Command::CopyLink)
+        }
+        "cole" | "cola" | "colar" => {
+            let field = rest.iter().position(|word| *word == "campo").map(|at| (at, rest[at + 1..].join(" ")));
+            let what = field.as_ref().map_or(rest, |(at, _)| &rest[..*at]);
+            const WHAT: [&str; 16] = ["o", "a", "link", "endereco", "texto", "isso", "aqui", "ai", "que", "copiei", "copiou", "voce", "eu", "esta", "copiado", "no"];
+            (what.iter().all(|word| WHAT.contains(word)) && field.as_ref().is_none_or(|(_, name)| !name.is_empty())).then(|| Command::Paste(field.map(|(_, name)| name)))
+        }
+        _ => None,
+    }
+}
+
+/// The sentence stops in a word that asks for another: the person is only thinking.
+pub fn unfinished(text: &str) -> bool {
+    let trimmed = text.trim_end();
+    let clean = normalize(text);
+    let last = clean.split(' ').next_back().unwrap_or_default();
+    trimmed.ends_with("...")
+        || trimmed.ends_with('…')
+        || trimmed.ends_with(',')
+        || [
+            "o", "a", "os", "as", "um", "uma", "de", "do", "da", "dos", "das", "no", "na", "nos", "nas", "em", "e", "ou", "que", "para", "pra", "pro", "por", "pelo", "pela", "com", "ao", "ate", "se",
+            "mas", "meu", "minha", "esse", "essa", "este", "esta", "quando", "porque", "sobre",
+        ]
+        .contains(&last)
+}
+
 fn literal(text: &str) -> Option<Command> {
     let text = text.trim().trim_end_matches('.');
     if let Some(rest) = after(text, &["escreva", "escreve", "escrever", "digite", "digita", "digitar"]) {
@@ -267,6 +331,9 @@ pub fn parse(text: &str) -> Option<Command> {
     if words.len() > 12 || mixed(&words, text) {
         return None;
     }
+    if let Some(command) = copying(&words) {
+        return Some(command);
+    }
     let rest = &words[1..];
     let short = |command: Option<Command>| command.filter(|_| words.len() <= 7);
     match first {
@@ -326,12 +393,27 @@ pub fn request(text: &str) -> Option<Request> {
                     !name.is_empty()
                         && matches!(
                             command,
-                            Command::Click(_) | Command::Write { .. } | Command::Scroll { .. } | Command::Key(_) | Command::Site(_) | Command::Read(Reading::Start(_) | Reading::Arrow)
+                            Command::Click(_)
+                                | Command::Paste(_)
+                                | Command::CopyLink
+                                | Command::Write { .. }
+                                | Command::Scroll { .. }
+                                | Command::Key(_)
+                                | Command::Site(_)
+                                | Command::Read(Reading::Start(_) | Reading::Arrow)
                         )
                 }) {
                     let profile = mark.contains("chrome") || mark.contains("perfil");
                     return make(command, Some(if profile { format!("perfil {name}") } else { name }));
                 }
+            }
+        }
+        // "cole o link no WhatsApp". A group or a person inside it is for the model.
+        if let Some(at) = [" no ", " na "].iter().filter_map(|mark| lower.rfind(mark)).max() {
+            let place = normalize(&text[at + 4..]);
+            let inside = place.split(' ').any(|word| matches!(word, "grupo" | "conversa" | "contato" | "chat" | "campo" | "mensagem"));
+            if let Some(command @ (Command::Paste(None) | Command::CopyLink)) = parse(&text[..at]).filter(|_| !inside && !place.is_empty()) {
+                return make(command, Some(place));
             }
         }
         // The name alone only where nothing else could be meant.
@@ -385,6 +467,14 @@ pub fn find_field(observation: &Observation, name: &str) -> Option<usize> {
     let only = |mut list: Vec<usize>| if list.len() == 1 { list.pop() } else { None };
     only(fields().filter(|(_, e)| crate::places::sound(&e.name) == wanted).map(|(i, _)| i).collect())
         .or_else(|| only(fields().filter(|(_, e)| e.role != "Document" && format!(" {} ", crate::places::sound(&e.name)).contains(&format!(" {wanted} "))).map(|(i, _)| i).collect()))
+}
+
+/// Where a text is pasted when no field was named: the message, or the only field.
+pub fn paste_field(observation: &Observation) -> Option<usize> {
+    let fields: Vec<(usize, &str)> = observation.elements.iter().enumerate().filter(|(_, e)| e.role == "Edit").map(|(index, e)| (index, e.name.as_str())).collect();
+    let only = |list: Vec<usize>| if let [one] = list[..] { Some(one) } else { None };
+    only(fields.iter().filter(|(_, name)| crate::guard::is_chat(name)).map(|(index, _)| *index).collect())
+        .or_else(|| only(fields.iter().filter(|(_, name)| !crate::guard::is_search(name)).map(|(index, _)| *index).collect()))
 }
 
 /// Best program for a spoken name.
@@ -481,6 +571,29 @@ mod tests {
         assert_eq!(parse("Pesquise no Google por preço do dólar"), Some(Command::Site("https://www.google.com/search?q=pre%C3%A7o+do+d%C3%B3lar".into())));
         assert_eq!(parse("abra o site uol.com.br"), Some(Command::Site("https://uol.com.br".into())));
         assert_eq!(parse("abrir https://example.com"), Some(Command::Site("https://example.com".into())));
+    }
+
+    #[test]
+    fn copies_pastes_and_waits_for_the_rest() {
+        let parts = |text: &str| request(text).map(|r| (r.command, r.target));
+        for text in ["Copie o link da notícia", "copia o link dessa página", "copie o endereço do site"] {
+            assert_eq!(parts(text), Some((Command::CopyLink, None)), "{text}");
+        }
+        assert_eq!(parts("copie o link no perfil Trabalho"), Some((Command::CopyLink, Some("perfil trabalho".into()))));
+        for text in ["cole o link", "Cole aqui.", "cola o que eu copiei", "cole"] {
+            assert_eq!(parts(text), Some((Command::Paste(None), None)), "{text}");
+        }
+        assert_eq!(parts("cole o link no WhatsApp"), Some((Command::Paste(None), Some("whatsapp".into()))));
+        assert_eq!(parts("cole o link no campo Mensagem"), Some((Command::Paste(Some("mensagem".into())), None)));
+        for text in ["Cole no grupo Rascunho o link", "cole o link no grupo Rascunho", "copie o link e cole no WhatsApp", "copie o primeiro parágrafo"] {
+            assert_eq!(parts(text), None, "{text}");
+        }
+        for text in ["O link que você acabou de", "Você copiou a notícia, que estava aberta no", "WhatsApp, do lado do Visual...", "abre o"] {
+            assert!(unfinished(text), "{text}");
+        }
+        for text in ["cole o link", "Para tudo.", "Abra o programa Gestão"] {
+            assert!(!unfinished(text), "{text}");
+        }
     }
 
     #[test]

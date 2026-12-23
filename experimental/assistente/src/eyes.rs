@@ -340,6 +340,21 @@ impl Desktop for Computer {
         self.driver.list_windows().map_err(explain)?.into_iter().find(|w| w.id.starts_with(&prefix)).ok_or("não consegui abrir a janela minimizada".into())
     }
 
+    fn copied(&mut self) -> Result<Option<String>, String> {
+        crate::clip::read()
+    }
+
+    fn copy_address(&mut self, window: &WindowRef) -> Result<(), String> {
+        let (root, quiet) = (handle(&window.id).ok_or("a janela fechou")?, self.quiet.as_ref().ok_or("sem acessibilidade")?);
+        for _ in 0..8 {
+            if let Some(address) = quiet.page(root).and_then(|(_, address)| address).filter(|address| guard::is_link(address)) {
+                return crate::clip::write(&address);
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        Err("não consegui ler o endereço dessa página".into())
+    }
+
     fn knows_app(&mut self, name: &str) -> bool {
         self.apps.lock().is_ok_and(|apps| apps.is_empty() || local::choose_app(&apps, name).is_some())
     }

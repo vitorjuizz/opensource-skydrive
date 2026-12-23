@@ -73,6 +73,8 @@ impl Talk {
         let ended = text.ends_with(['.', '!', '?']);
         let (quiet_enough, still_enough) = if command {
             (450, 250)
+        } else if local::unfinished(&text) {
+            (2_600, 900)
         } else if ended {
             (650, 350)
         } else {
@@ -315,10 +317,24 @@ mod tests {
         assert_eq!(talk.tick(at(1_400)), None, "says the pause once");
         talk.word(" bloco de", at(1_600));
         assert!(matches!(talk.tick(at(1_950)), Some(Hear::Words(_, true))));
-        talk.word(" notas e escreve", at(1_960));
+        talk.word(" notas e escreve isso", at(1_960));
         assert!(!matches!(talk.tick(at(2_300)), Some(Hear::Sentence(_))));
-        assert_eq!(talk.tick(at(2_520)), Some(Hear::Sentence("Abre o bloco de notas e escreve".into())));
+        assert_eq!(talk.tick(at(2_520)), Some(Hear::Sentence("Abre o bloco de notas e escreve isso".into())));
         assert_eq!(talk.tick(at(9_000)), None);
+    }
+
+    #[test]
+    fn a_sentence_that_stops_in_the_middle_waits_for_the_rest() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut talk = Talk::default();
+        talk.loud(at(0));
+        talk.word("O link que você acabou de", at(300));
+        assert!(!matches!(talk.tick(at(2_000)), Some(Hear::Sentence(_))));
+        talk.loud(at(2_100));
+        talk.word(" copiar", at(2_500));
+        assert!(!matches!(talk.tick(at(2_900)), Some(Hear::Sentence(_))));
+        assert_eq!(talk.tick(at(3_100)), Some(Hear::Sentence("O link que você acabou de copiar".into())));
     }
 
     #[test]

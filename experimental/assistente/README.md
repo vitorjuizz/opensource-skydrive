@@ -64,6 +64,10 @@ Há dois jeitos de ouvir.
 - Frase que não é pedido para o computador deve ser ignorada. Quem decide é o modelo, então pode errar; as barreiras acima continuam.
 - Por voz dá para negar um cartão e parar. Permitir, nunca.
 
+## Copiar e colar
+
+"Copie o link da página" lê o endereço da aba, sem teclado. "Cole o link" mostra um cartão com o conteúdo e o lugar, e só depois escreve. Colar não envia. O conteúdo copiado nunca vai para a IA: ela sabe apenas se é um link ou um texto. Senha, cartão, documento e o que um gerenciador de senhas marcou como secreto não são colados. "Permitir sempre" existe só para links. Ctrl+V continua proibido, porque colaria sem mostrar o quê.
+
 ## Permitir sempre
 
 O cartão oferece "Permitir sempre" e diz até onde a autorização vai. Ela vale para o mesmo tipo de ação, no mesmo controle e no mesmo programa. Em navegadores, em botões genéricos como "OK" e no Enter, vale só para o mesmo título de janela.
