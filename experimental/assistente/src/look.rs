@@ -1,0 +1,289 @@
+//! How the assistant looks: the bar at the top, its pointer, the card beside the
+//! target, the answer and the drawing that explains. Nothing here acts.
+use crate::draw::{Area, Canvas, area, style};
+
+/// Room around each drawing for its shadow.
+pub const EDGE: f32 = 26.0;
+const ORANGE: u32 = 0xFFFF_8A1F;
+const DEEP: u32 = 0xFFF5_7A00;
+const INK: u32 = 0xFF1A_1205;
+const NIGHT: u32 = 0xFF1B_1F24;
+const WHITE: u32 = 0xFFFF_FFFF;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Idle,
+    Listening,
+    Working,
+    Waiting,
+    Showing,
+    Ended,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Talk,
+    Words,
+    Stop,
+    More,
+    DoIt,
+    No,
+    Once,
+    Always,
+}
+
+pub struct Look {
+    pub canvas: Canvas,
+    pub parts: Vec<(Part, Area)>,
+    pub width: f32,
+    pub height: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Theme {
+    pub ground: u32,
+    pub field: u32,
+    pub text: u32,
+    pub soft: u32,
+    pub line: u32,
+    bar: u32,
+    key: u32,
+}
+pub const LIGHT: Theme = Theme { ground: 0xFFF6_F8FA, field: WHITE, text: 0xFF17_1B21, soft: 0xFF56_606C, line: 0xFFDC_E2E8, bar: 0xF7FF_FFFF, key: 0xFFE9_EDF0 };
+pub const DARK: Theme = Theme { ground: 0xFF17_1B21, field: 0xFF24_2A32, text: 0xFFF4_F5F7, soft: 0xFFB4_BCC7, line: 0xFF36_3D46, bar: 0xF712_161B, key: 0xFF2B_323C };
+
+fn wave(c: &Canvas, x: f32, y: f32, mode: Mode, level: f32, phase: f32) {
+    for (i, tall) in [10.0, 17.0, 25.0, 17.0, 10.0].into_iter().enumerate() {
+        let moving = match mode {
+            Mode::Listening => 0.38 + level * 0.75 * (0.75 + 0.25 * (phase * 9.0 + i as f32 * 1.3).sin()),
+            Mode::Working => 0.62 + 0.28 * (phase * 5.0 - i as f32 * 0.9).sin(),
+            _ => 0.7,
+        };
+        let h = (tall * moving).clamp(5.0, 28.0);
+        c.round(area(x - 14.0 + i as f32 * 6.0, y - h / 2.0, 4.0, h), 2.0, INK);
+    }
+}
+
+pub fn bar(mode: Mode, words: &str, level: f32, phase: f32, theme: Theme, scale: f32) -> Option<Look> {
+    let kind = style(15.0, true);
+    let ruler = Canvas::new(1.0, 1.0, scale)?;
+    let text = ruler.measure(words, 900.0, kind).0.clamp(40.0, 380.0) + 4.0;
+    let act = "Faz para mim";
+    let end = match mode {
+        Mode::Listening | Mode::Working | Mode::Waiting => 44.0,
+        Mode::Showing => ruler.measure(act, 300.0, kind).0 + 36.0 + 40.0,
+        Mode::Idle | Mode::Ended => 40.0,
+    };
+    let inside = area(EDGE, EDGE, 6.0 + 44.0 + 12.0 + text + 10.0 + end + 6.0, 56.0);
+    let (width, height) = (inside.w + 2.0 * EDGE, inside.h + 2.0 * EDGE);
+    let c = Canvas::new(width, height, scale)?;
+    c.shadow(inside, 28.0, 16.0);
+    c.round(inside, 28.0, theme.bar);
+    let talk = area(inside.x + 6.0, inside.y + 6.0, 44.0, 44.0);
+    c.disc(talk.x + 22.0, talk.y + 22.0, 22.0, ORANGE);
+    wave(&c, talk.x + 22.0, talk.y + 22.0, mode, level, phase);
+    let label = area(talk.x + 56.0, inside.y, text, 56.0);
+    c.text(words, label, kind, theme.text);
+    let mut parts = vec![(Part::Talk, talk), (Part::Words, label)];
+    let mut x = label.x + text + 10.0;
+    match mode {
+        Mode::Listening | Mode::Working | Mode::Waiting => {
+            let (ground, mark) = if theme == DARK { (theme.key, WHITE) } else { (NIGHT, WHITE) };
+            c.disc(x + 22.0, inside.y + 28.0, 22.0, ground);
+            c.round(area(x + 15.0, inside.y + 21.0, 14.0, 14.0), 4.0, mark);
+            parts.push((Part::Stop, area(x, inside.y + 6.0, 44.0, 44.0)));
+        }
+        _ => {
+            if mode == Mode::Showing {
+                let button = area(x, inside.y + 6.0, end - 40.0, 44.0);
+                c.round(button, 22.0, theme.key);
+                c.text(act, button, kind.center(), theme.text);
+                parts.push((Part::DoIt, button));
+                x += button.w;
+            }
+            for i in 0..3 {
+                c.disc(x + 13.0 + i as f32 * 7.0, inside.y + 28.0, 2.0, theme.soft);
+            }
+            parts.push((Part::More, area(x, inside.y + 6.0, 40.0, 44.0)));
+        }
+    }
+    Some(Look { canvas: c, parts, width, height })
+}
+
+/// The pointer. Its middle is `POINTER` from the corner of the drawing.
+pub const POINTER: f32 = 22.0;
+pub fn pointer(scale: f32, big: f32) -> Option<Look> {
+    let c = Canvas::new(44.0, 44.0, scale)?;
+    let r = 14.0 + 3.0 * big;
+    c.disc(POINTER, POINTER, r, 0x38FF_8A1F);
+    c.ring(POINTER, POINTER, r, 7.0, WHITE);
+    c.ring(POINTER, POINTER, r, 3.5, DEEP);
+    c.disc(POINTER, POINTER, 5.0, WHITE);
+    c.disc(POINTER, POINTER, 3.6, DEEP);
+    Some(Look { canvas: c, parts: Vec::new(), width: 44.0, height: 44.0 })
+}
+
+pub fn answer(words: &str, scale: f32) -> Option<Look> {
+    let kind = style(15.0, false).wrap();
+    let (w, h) = Canvas::new(1.0, 1.0, scale)?.measure(words, 400.0, kind);
+    let inside = area(EDGE, EDGE, w + 40.0, h.min(260.0) + 26.0);
+    let (width, height) = (inside.w + 2.0 * EDGE, inside.h + 2.0 * EDGE);
+    let c = Canvas::new(width, height, scale)?;
+    c.shadow(inside, 20.0, 14.0);
+    c.round(inside, 20.0, NIGHT);
+    c.text(words, area(inside.x + 20.0, inside.y + 13.0, w + 2.0, h.min(260.0) + 2.0), kind, WHITE);
+    Some(Look { canvas: c, parts: Vec::new(), width, height })
+}
+
+pub struct CardText<'a> {
+    pub what: &'a str,
+    pub why: &'a str,
+    pub always: Option<&'a str>,
+    pub seconds: u64,
+    pub focus: Option<Part>,
+}
+
+pub fn card(text: &CardText, scale: f32) -> Option<Look> {
+    let wide = 440.0;
+    let (title, small) = (style(17.0, true).wrap(), style(13.0, false).wrap());
+    let ruler = Canvas::new(1.0, 1.0, scale)?;
+    let what = format!("Posso fazer isto? {}", text.what);
+    let why = format!("Motivo do aviso: {}. Sem resposta em {} s, não faço.", text.why, text.seconds);
+    let reach = match text.always {
+        Some(label) => format!("“Permitir sempre” vale só para: {label}."),
+        None => "Este tipo de ação pede permissão todas as vezes.".into(),
+    };
+    let heights = [ruler.measure(&what, wide - 40.0, title).1.min(150.0), ruler.measure(&why, wide - 40.0, small).1, ruler.measure(&reach, wide - 40.0, small).1.min(90.0)];
+    let inside = area(EDGE, EDGE, wide, 20.0 + heights[0] + 8.0 + heights[1] + 14.0 + 46.0 + 12.0 + heights[2] + 16.0);
+    let (width, height) = (inside.w + 2.0 * EDGE, inside.h + 2.0 * EDGE);
+    let c = Canvas::new(width, height, scale)?;
+    c.shadow(inside, 22.0, 18.0);
+    c.round(inside, 22.0, NIGHT);
+    let x = inside.x + 20.0;
+    let mut y = inside.y + 20.0;
+    c.text(&what, area(x, y, wide - 38.0, heights[0] + 2.0), title, WHITE);
+    y += heights[0] + 8.0;
+    c.text(&why, area(x, y, wide - 38.0, heights[1] + 2.0), small, 0xFFB4_BCC7);
+    y += heights[1] + 14.0;
+    let mut parts = Vec::new();
+    let mut button = |part: Part, name: &str, place: Area, ground: u32, ink: u32| {
+        if text.focus == Some(part) {
+            c.round(place.grow(3.0), 26.0, WHITE);
+        }
+        c.round(place, 23.0, ground);
+        c.text(name, place, style(15.0, true).center(), ink);
+        parts.push((part, place));
+    };
+    if text.always.is_some() {
+        button(Part::No, "Não", area(x, y, 76.0, 46.0), 0xFF36_3D46, WHITE);
+        button(Part::Once, "Permitir uma vez", area(x + 86.0, y, 154.0, 46.0), ORANGE, INK);
+        button(Part::Always, "Permitir sempre", area(x + 250.0, y, 150.0, 46.0), 0xFF36_3D46, WHITE);
+    } else {
+        button(Part::No, "Não", area(x, y, 120.0, 46.0), 0xFF36_3D46, WHITE);
+        button(Part::Once, "Permitir uma vez", area(x + 130.0, y, 270.0, 46.0), ORANGE, INK);
+    }
+    y += 46.0 + 12.0;
+    c.text(&reach, area(x, y, wide - 38.0, heights[2] + 2.0), small, 0xFFB4_BCC7);
+    Some(Look { canvas: c, parts, width, height })
+}
+
+/// The circle, the arrow and the explanation. `target` and `screen` are in the
+/// same units; the result says where its corner goes.
+pub fn lesson(target: Area, screen: Area, words: &str, scale: f32) -> Option<(Look, f32, f32)> {
+    let kind = style(17.0, true).wrap();
+    let (w, h) = Canvas::new(1.0, 1.0, scale)?.measure(words, 290.0, kind);
+    let ring = area(target.x - 14.0, target.y - 10.0, target.w + 28.0, target.h + 20.0);
+    let (bw, bh) = (w + 42.0, h + 30.0);
+    let right = ring.x + ring.w / 2.0 + 60.0 + bw < screen.x + screen.w - 10.0;
+    let below = ring.y + ring.h + 66.0 + bh < screen.y + screen.h - 10.0;
+    let bx = if right { ring.x + ring.w + 34.0 } else { ring.x - 34.0 - bw }.clamp(screen.x + 10.0, (screen.x + screen.w - 10.0 - bw).max(screen.x + 10.0));
+    let by = if below { ring.y + ring.h + 46.0 } else { ring.y - 46.0 - bh }.max(screen.y + 10.0);
+    let left = ring.x.min(bx) - EDGE;
+    let top = ring.y.min(by) - EDGE;
+    let (width, height) = ((ring.x + ring.w).max(bx + bw) + EDGE - left, (ring.y + ring.h).max(by + bh) + EDGE - top);
+    let c = Canvas::new(width, height, scale)?;
+    let r = area(ring.x - left, ring.y - top, ring.w, ring.h);
+    let (mx, my, kx, ky) = (r.x + r.w / 2.0, r.y + r.h / 2.0, r.w * 0.28, r.h * 0.28);
+    let (x1, y1) = (r.x + r.w, r.y + r.h);
+    // Four curves that do not close exactly, as a hand does.
+    c.curve(
+        &[
+            [mx + 5.0, r.y - 2.0, mx - kx, r.y - 4.0, r.x - 1.0, my - ky, r.x, my + 2.0],
+            [r.x, my + 2.0, r.x + 1.0, my + ky + 2.0, mx - kx, y1 + 2.0, mx, y1],
+            [mx, y1, mx + kx, y1 - 1.0, x1 + 1.0, my + ky, x1, my],
+            [x1, my, x1 - 1.0, my - ky, mx + kx, r.y - 1.0, mx - 9.0, r.y + 2.0],
+        ],
+        4.5,
+        ORANGE,
+    );
+    let bubble = area(bx - left, by - top, bw, bh);
+    let side = if right { 1.0 } else { -1.0 };
+    let down = if below { 1.0 } else { -1.0 };
+    let from = (if right { bubble.x - 4.0 } else { bubble.x + bw + 4.0 }, if below { bubble.y + 18.0 } else { bubble.y + bh - 18.0 });
+    let to = (mx + side * r.w * 0.40, if below { y1 + 9.0 } else { r.y - 9.0 });
+    c.curve(&[[from.0, from.1, from.0 - side * 12.0, from.1 - down * 2.0, to.0 + side * 4.0, to.1 + down * 22.0, to.0, to.1]], 4.5, ORANGE);
+    c.lines(&[(to.0 - side * 5.0, to.1 + down * 15.0), to, (to.0 + side * 14.0, to.1 + down * 9.0)], 4.5, ORANGE);
+    c.shadow(bubble, 20.0, 12.0);
+    c.round(bubble, 20.0, ORANGE);
+    c.text(words, area(bubble.x + 21.0, bubble.y + 15.0, w + 2.0, h + 2.0), kind, INK);
+    Some((Look { canvas: c, parts: Vec::new(), width, height }, left, top))
+}
+
+pub struct ButtonText<'a> {
+    pub name: &'a str,
+    pub note: &'a str,
+    pub focus: bool,
+    pub on: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Face {
+    Plain,
+    Strong,
+    Choice,
+    Switch,
+    Tab,
+}
+
+/// A button of the panel.
+pub fn button(c: &Canvas, a: Area, face: Face, text: &ButtonText, theme: Theme) {
+    let on = text.on == Some(true);
+    c.round(a, 0.1, theme.ground);
+    let radius = if matches!(face, Face::Choice | Face::Switch) { 14.0 } else { a.h / 2.0 };
+    if text.focus {
+        c.round(a, radius, theme.text);
+        c.round(a.grow(-2.0), radius, theme.ground);
+    }
+    let inner = a.grow(-3.0);
+    match face {
+        Face::Strong => c.round(inner, radius, ORANGE),
+        Face::Plain => c.round(inner, radius, theme.key),
+        Face::Tab if on => c.round(inner, radius, theme.text),
+        Face::Choice => {
+            c.round(inner, radius, if on { DEEP } else { theme.line });
+            c.round(inner.grow(if on { -2.0 } else { -1.0 }), radius - 2.0, theme.field);
+        }
+        Face::Tab | Face::Switch => {}
+    }
+    match face {
+        Face::Choice | Face::Switch => {
+            let left = if face == Face::Choice { 16.0 } else { 0.0 };
+            let room = a.w - left - if face == Face::Switch { 64.0 } else { 16.0 };
+            c.text(text.name, area(a.x + left, a.y + 6.0, room, 22.0), style(15.0, true), theme.text);
+            c.text(text.note, area(a.x + left, a.y + 27.0, room, 20.0), style(13.0, false), theme.soft);
+            if face == Face::Switch {
+                let rail = area(a.x + a.w - 52.0, a.y + a.h / 2.0 - 14.0, 48.0, 28.0);
+                c.round(rail, 14.0, if on { 0xFFC2_5E00 } else { 0xFF7A_8592 });
+                c.disc(rail.x + if on { 34.0 } else { 14.0 }, rail.y + 14.0, 10.0, WHITE);
+            }
+        }
+        _ => {
+            let ink = match face {
+                Face::Strong => INK,
+                Face::Tab if on => theme.ground,
+                _ => theme.text,
+            };
+            c.text(text.name, a, style(15.0, true).center(), ink);
+        }
+    }
+}

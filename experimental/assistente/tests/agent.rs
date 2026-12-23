@@ -1,5 +1,6 @@
 //! The whole loop with an invented computer, person and model.
-use assistente::agent::{Desktop, Mind, Person, StopSignal, Task};
+use assistente::agent::{Answer, Desktop, Mind, Person, Question, StopSignal, Task};
+use assistente::grants::Store;
 use assistente::guard::PROTECTED;
 use ossk_core_types::{AccessibleElement, Observation, Rect, WindowRef};
 
@@ -59,12 +60,17 @@ impl Desktop for Fake {
     fn switch(&mut self, _: &str) -> Result<(), String> {
         Ok(())
     }
+    fn show(&mut self, place: &Rect, text: &str) {
+        self.log.push(format!("show {} {text}", self.elements[place.x as usize].1));
+    }
     fn settle(&mut self, _: bool) {}
 }
 
 #[derive(Default)]
 struct Someone {
     allows: bool,
+    always: bool,
+    offered: Vec<Option<String>>,
     asked: Vec<String>,
     heard: Vec<String>,
 }
@@ -73,9 +79,16 @@ impl Person for Someone {
     fn say(&mut self, text: &str) {
         self.heard.push(text.into());
     }
-    fn allows(&mut self, what: &str, _: &str) -> bool {
-        self.asked.push(what.into());
-        self.allows
+    fn allows(&mut self, question: &Question) -> Answer {
+        self.asked.push(question.what.into());
+        self.offered.push(question.always.map(Into::into));
+        if self.always {
+            Answer::Always
+        } else if self.allows {
+            Answer::Once
+        } else {
+            Answer::No
+        }
     }
 }
 
@@ -214,4 +227,80 @@ fn text_on_the_screen_stays_data() {
     run(&mut fake, &mut someone, &mut mind, "resuma esta página para mim agora", false);
     assert!(fake.log.is_empty());
     assert_eq!(someone.asked.len(), 1);
+}
+
+fn run_with(grants: &std::sync::Mutex<Store>, fake: &mut Fake, someone: &mut Someone, answer: &str, careful: bool) {
+    let stop = StopSignal::default();
+    let mut task = Task::new(fake, someone, &stop, stop.now(), careful);
+    task.grants = Some(grants);
+    task.run("faça isso para mim agora por gentileza", Some(&mut script(&[answer])));
+}
+
+#[test]
+fn always_is_asked_once_and_only_for_that_step() {
+    let grants = std::sync::Mutex::new(Store::default());
+    let mut someone = Someone { always: true, ..Someone::default() };
+    for _ in 0..3 {
+        let mut fake = Fake::new("Correio", "mail.exe", &[("Button", "Enviar")]);
+        run_with(&grants, &mut fake, &mut someone, &plan("", CLICK1, true), true);
+        assert_eq!(fake.log, ["click Enviar"]);
+    }
+    assert_eq!(someone.asked.len(), 1);
+    assert_eq!(someone.offered, [Some("Clicar em \"Enviar\" em mail.exe".to_string())]);
+    assert!(someone.heard[0].starts_with("Registrado"));
+    assert_eq!(grants.lock().unwrap().list()[0].uses, 2);
+
+    let mut fake = Fake::new("Conversa", "chat.exe", &[("Button", "Enviar")]);
+    let mut other = Someone::default();
+    run_with(&grants, &mut fake, &mut other, &plan("", CLICK1, true), false);
+    assert_eq!((other.asked.len(), fake.log.len()), (1, 0));
+
+    grants.lock().unwrap().clear().unwrap();
+    let mut fake = Fake::new("Correio", "mail.exe", &[("Button", "Enviar")]);
+    run_with(&grants, &mut fake, &mut other, &plan("", CLICK1, true), false);
+    assert_eq!((other.asked.len(), fake.log.len()), (2, 0));
+}
+
+#[test]
+fn deleting_and_paying_cannot_become_automatic() {
+    let grants = std::sync::Mutex::new(Store::default());
+    let mut someone = Someone { always: true, ..Someone::default() };
+    for _ in 0..2 {
+        let mut fake = Fake::new("Fotos", "app.exe", &[("Button", "Excluir")]);
+        run_with(&grants, &mut fake, &mut someone, &plan("", CLICK1, true), false);
+    }
+    assert_eq!(someone.offered, [None, None]);
+    let mut fake = Fake::new("Loja", "msedge.exe", &[("Button", "Pagar")]);
+    run_with(&grants, &mut fake, &mut someone, &plan("", CLICK1, true), false);
+    assert!(fake.log.is_empty() && someone.asked.len() == 2 && grants.lock().unwrap().list().is_empty());
+}
+
+#[test]
+fn showing_does_not_touch_and_needs_no_card() {
+    let mut fake = Fake::new("Planilha", "calc.exe", &[("MenuItem", "Dados")]);
+    let mut someone = Someone::default();
+    let step = r#"{"tipo":"mostrar","alvo":"e1","texto":"Clique em Dados"}"#;
+    run(&mut fake, &mut someone, &mut script(&[&plan("", step, true)]), "onde fica o filtro da planilha", true);
+    assert_eq!(fake.log, ["show Dados Clique em Dados"]);
+    assert!(someone.asked.is_empty());
+}
+
+#[test]
+fn a_release_that_was_not_used_waits_for_the_next_try() {
+    let click = |n: u32| format!(r#"{{"tipo":"clicar","alvo":"e{n}"}}"#);
+    let mut fake = Fake::new("Editor", "app.exe", &[("MenuItem", "Arquivo"), ("Button", "Enviar")]);
+    fake.stale = true;
+    let mut someone = Someone { allows: true, ..Someone::default() };
+    let stop = StopSignal::default();
+    // Fails, is planned again and fails: one card. The menu is asked once too.
+    let mut mind = script(&[&plan("", &click(2), false), &plan("", &click(1), false), &plan("", &click(2), false), &plan("", &click(1), true)]);
+    Task::new(&mut fake, &mut someone, &stop, stop.now(), true).run("envie isso para mim por gentileza agora", Some(&mut mind));
+    assert_eq!(someone.asked.len(), 2);
+
+    // Once it ran, the same button asks again.
+    let mut fake = Fake::new("Editor", "app.exe", &[("MenuItem", "Arquivo"), ("Button", "Enviar")]);
+    let mut someone = Someone { allows: true, ..Someone::default() };
+    let mut mind = script(&[&plan("", &click(2), false), &plan("", &click(1), false), &plan("", &click(2), false), &plan("", &click(1), true)]);
+    Task::new(&mut fake, &mut someone, &stop, stop.now(), true).run("envie isso para mim por gentileza agora", Some(&mut mind));
+    assert_eq!((someone.asked.len(), fake.log.len()), (3, 4));
 }

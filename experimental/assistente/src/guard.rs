@@ -20,6 +20,10 @@ use Verdict::{Ask, Go, Never};
 
 const PAYMENT: &str = "pagamento e compra ficam sempre com você";
 const LOGIN: &str = "senha e login ficam sempre com você";
+const CONSEQUENCE: &str = "pode enviar, apagar, instalar ou confirmar algo";
+const LINES: &str = "o texto tem quebra de linha, que pode enviar";
+const ENTER: &str = "Enter pode enviar ou confirmar";
+const KEYS: &str = "pode gravar, reenviar ou apagar";
 
 /// Words of forms the person fills by hand.
 const PERSONAL: [&str; 16] =
@@ -113,6 +117,13 @@ pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Optio
     let risky = risky_program(&window.process);
     match action {
         Action::SwitchWindow(_) | Action::Scroll { .. } => Go,
+        Action::Show { .. } => {
+            if element.is_some() {
+                Go
+            } else {
+                Never("esse controle não está na tela")
+            }
+        }
         Action::Click { .. } => {
             let Some(element) = element else { return Never("esse controle não está na tela") };
             if element.name == PROTECTED {
@@ -132,7 +143,7 @@ pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Optio
             } else if dictionary::has_unknown_script(&element.name) {
                 Ask("o nome está em um alfabeto que não sei avaliar")
             } else if money || login || (consequence && !content) {
-                Ask("pode enviar, apagar, instalar ou confirmar algo")
+                Ask(CONSEQUENCE)
             } else {
                 Go
             }
@@ -157,7 +168,7 @@ pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Optio
             } else if risky || secrets::looks_like_shell(text) {
                 Ask("pode ser um comando do sistema")
             } else if text.contains(['\n', '\r']) {
-                Ask("o texto tem quebra de linha, que pode enviar")
+                Ask(LINES)
             } else {
                 Go
             }
@@ -167,8 +178,8 @@ pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Optio
             "tab" | "esc" | "cima" | "baixo" | "esquerda" | "direita" | "pageup" | "pagedown" | "home" | "end" | "backspace" | "ctrl+a" | "ctrl+c" | "ctrl+f" | "ctrl+l" | "ctrl+n" | "ctrl+t"
             | "ctrl+z" | "alt+esquerda" => Go,
             "enter" if typed_in.is_some_and(is_search) => Go,
-            "enter" => Ask("Enter pode enviar ou confirmar"),
-            "ctrl+s" | "f5" | "delete" => Ask("pode gravar, reenviar ou apagar"),
+            "enter" => Ask(ENTER),
+            "ctrl+s" | "f5" | "delete" => Ask(KEYS),
             _ => Never("essa tecla não é permitida"),
         },
         Action::Wait | Action::OpenApp(_) | Action::OpenSite(_) => Go,
@@ -195,13 +206,19 @@ fn site(address: &str) -> Verdict {
     if money || login { Ask("o endereço parece de compra ou login") } else { Go }
 }
 
+/// Whether a card with this reason may offer "Permitir sempre".
+pub fn may_be_kept(why: &str) -> bool {
+    matches!(why, CONSEQUENCE | LINES | ENTER | KEYS)
+}
+
+pub fn clean(text: &str) -> String {
+    let text: String =
+        text.chars().map(|c| if c.is_control() { '⏎' } else { c }).filter(|c| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')).collect();
+    if text.chars().count() > 220 { text.chars().take(220).collect::<String>() + "… (texto cortado)" } else { text }
+}
+
 /// What the card says. It uses what is on the screen, not the words of the model.
 pub fn describe(action: &Action, element: Option<&AccessibleElement>, window: Option<&WindowRef>) -> String {
-    let clean = |text: &str| -> String {
-        let text: String =
-            text.chars().map(|c| if c.is_control() { '⏎' } else { c }).filter(|c| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')).collect();
-        if text.chars().count() > 220 { text.chars().take(220).collect::<String>() + "… (texto cortado)" } else { text }
-    };
     let what = element.map_or("controle desconhecido".into(), |e| if e.name.is_empty() { format!("{} sem nome", e.role) } else { format!("\"{}\"", clean(&e.name)) });
     let place = window.map_or(String::new(), |w| format!(" em {} ({})", clean(&w.title), w.process));
     match action {
@@ -212,6 +229,7 @@ pub fn describe(action: &Action, element: Option<&AccessibleElement>, window: Op
         Action::OpenApp(name) => format!("Abrir o programa \"{}\"", clean(name)),
         Action::OpenSite(address) => format!("Abrir o site {}", clean(address)),
         Action::SwitchWindow(name) => format!("Trazer para a frente a janela \"{}\"", clean(name)),
+        Action::Show { text, .. } => format!("Mostrar {what}: {}", clean(text)),
         Action::Wait => "Esperar".into(),
     }
 }

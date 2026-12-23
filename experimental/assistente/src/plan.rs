@@ -10,13 +10,27 @@ const MAX_TEXT: usize = 2_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    Click { target: String, double: bool },
-    Type { target: String, text: String },
+    Click {
+        target: String,
+        double: bool,
+    },
+    Type {
+        target: String,
+        text: String,
+    },
     Key(String),
-    Scroll { down: bool, amount: u32 },
+    Scroll {
+        down: bool,
+        amount: u32,
+    },
     OpenApp(String),
     OpenSite(String),
     SwitchWindow(String),
+    /// Points at a control and explains, without touching it.
+    Show {
+        target: String,
+        text: String,
+    },
     Wait,
 }
 
@@ -39,9 +53,11 @@ Ações possíveis:
 {"tipo":"abrir","nome":"Bloco de Notas"}
 {"tipo":"abrir_site","endereco":"https://..."}
 {"tipo":"janela","nome":"parte do título"}  (traz para a frente uma janela já aberta)
+{"tipo":"mostrar","alvo":"e7","texto":"Clique em Dados e depois em Filtro"}  (circula o controle na tela e explica, sem clicar)
 {"tipo":"esperar"}
 
 Regras:
+- Se a pessoa perguntar onde fica algo, como se faz ou pedir para você mostrar ou ensinar, use "mostrar" com um só alvo e "fim":true, em vez de fazer. Se ela pedir para fazer, faça.
 - Use só alvos "eN" da lista mais recente. Nunca invente alvo.
 - No máximo 6 ações por resposta. Se uma ação muda a tela, pare ali; você receberá a nova lista.
 - "fim":true quando o pedido estiver pronto, ou quando não der para continuar. Nesse caso explique em "fala" e deixe "acoes" vazio.
@@ -65,7 +81,7 @@ pub fn schema() -> String {
                 "additionalProperties": false,
                 "required": ["tipo", "alvo", "texto", "teclas", "direcao", "quantidade", "nome", "endereco"],
                 "properties": {
-                    "tipo": {"type": "string", "enum": ["clicar", "clicar_duas_vezes", "digitar", "tecla", "rolar", "abrir", "abrir_site", "janela", "esperar"]},
+                    "tipo": {"type": "string", "enum": ["clicar", "clicar_duas_vezes", "digitar", "tecla", "rolar", "abrir", "abrir_site", "janela", "mostrar", "esperar"]},
                     "alvo": text, "texto": text, "teclas": text, "direcao": text, "nome": text, "endereco": text,
                     "quantidade": {"type": ["integer", "null"]}
                 }
@@ -101,6 +117,7 @@ pub fn parse(answer: &str) -> Result<Plan, String> {
             "abrir" => Action::OpenApp(field(action, "nome", 80)?),
             "abrir_site" => Action::OpenSite(field(action, "endereco", 600)?),
             "janela" => Action::SwitchWindow(field(action, "nome", 120)?),
+            "mostrar" => Action::Show { target: field(action, "alvo", 8)?, text: field(action, "texto", 160)? },
             "esperar" => Action::Wait,
             other => return Err(format!("ação desconhecida: {}", other.chars().take(30).collect::<String>())),
         });

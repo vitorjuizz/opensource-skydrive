@@ -8,15 +8,24 @@ ANTES DE USAR
 2. Abra o Assistente OSSK e clique em Falar. Na primeira vez ele baixa o modelo de voz (190 MB).
 
 COMO USAR
-- Fale ou escreva: "abrir o Bloco de Notas", "clique em Arquivo", "rolar para baixo",
-  "escreva uma lista de compras", "pesquise passagens para Salvador".
+- A barra fica no alto da tela. Clique no microfone e fale, ou clique no texto e escreva.
 - Ctrl+Alt+V fala sem sair do programa aberto.
-- O Modo cuidadoso pede permissão antes de cada passo. Deixe ligado no começo.
+- Exemplos: "abrir o Bloco de Notas", "clique em Arquivo", "escreva uma lista de compras",
+  "onde fica o filtro da planilha?". Nas perguntas ele mostra na tela, sem clicar.
+- Arraste a barra para mudar de lugar. Os três pontos abrem conversa, ajustes e permissões.
+
+PERMISSÕES
+- Não: ele não faz.
+- Permitir uma vez: faz só agora.
+- Permitir sempre: fica registrado e ele não pergunta mais para aquele botão, naquele programa.
+  O cartão diz exatamente até onde vale. Para desfazer: três pontos > Permissões > Remover.
+- Excluir e instalar perguntam sempre. Pagamento e senha ele nunca faz.
+- O Modo cuidadoso pergunta antes de cada passo. Desligue nos Ajustes quando confiar.
 
 PARA PARAR
 - Esc duas vezes, em qualquer lugar.
 - Mexer no mouse ou apertar uma tecla enquanto ele age.
-- O botão Parar.
+- O botão Parar da barra.
 
 O QUE ELE NÃO FAZ
 - Não paga, não compra e não digita senha, código, cartão ou documento.

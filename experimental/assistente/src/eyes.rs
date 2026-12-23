@@ -30,6 +30,8 @@ pub type Apps = Arc<Mutex<Vec<(String, String)>>>;
 /// What the window of this app does while a step runs.
 pub trait Stage {
     fn mark(&self, place: &Rect);
+    /// Circles the target and explains.
+    fn show(&self, place: &Rect, text: &str);
     /// Our window covers the target: it moves to another corner.
     fn step_aside(&self, place: &Rect);
 }
@@ -226,6 +228,10 @@ impl Desktop for Computer {
         let hwnd = self.at_front(&window)?;
         FRONT.store(hwnd.0 as isize, Ordering::Relaxed);
         Ok(())
+    }
+
+    fn show(&mut self, place: &Rect, text: &str) {
+        self.stage.show(place, text);
     }
 
     fn settle(&mut self, opened: bool) {

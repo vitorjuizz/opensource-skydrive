@@ -35,9 +35,9 @@ fn answer(prompt: &Value) -> Value {
     let mut parts = step.splitn(3, '=');
     let (kind, first, second) = (parts.next().unwrap(), parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
     let action = match kind {
-        "clicar" | "digitar" => {
+        "clicar" | "digitar" | "mostrar" => {
             let found =
-                prompt["controles"].as_array().unwrap().iter().filter_map(Value::as_str).find(|line| line.splitn(3, ' ').nth(2) == Some(first) && (kind == "clicar" || line.contains(" Edit ")));
+                prompt["controles"].as_array().unwrap().iter().filter_map(Value::as_str).find(|line| line.splitn(3, ' ').nth(2) == Some(first) && (kind != "digitar" || line.contains(" Edit ")));
             let Some(found) = found else { return end(format!("FALHA sem o controle {first}")) };
             json!({"tipo": kind, "alvo": found.split(' ').next(), "texto": second})
         }

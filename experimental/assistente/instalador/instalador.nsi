@@ -26,8 +26,11 @@ BrandingText "Experimental, sem assinatura digital"
 !macro CloseRunning
   FindWindow $0 "OsskJanela" "Assistente OSSK (experimental)"
   ${If} $0 <> 0
+    ; 111 ends this version. The first one ended with WM_CLOSE.
+    SendMessage $0 ${WM_COMMAND} 111 0 /TIMEOUT=3000
+    Sleep 700
     SendMessage $0 ${WM_CLOSE} 0 0 /TIMEOUT=3000
-    Sleep 1500
+    Sleep 1200
   ${EndIf}
 !macroend
 
@@ -41,7 +44,7 @@ Section
   CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\assistente.exe"
   CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\assistente.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "${NAME} (experimental)"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.1.0"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.2.0"
   WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\assistente.exe"
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\desinstalar.exe"'

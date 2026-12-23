@@ -1,8 +1,10 @@
 //! The loop: look, plan, judge, ask, act, look again.
+use crate::grants::{Scope, Store, scope};
 use crate::guard::{self, Verdict};
 use crate::local::{self, Command};
 use crate::plan::{self, Action};
 use ossk_core_types::{Observation, Rect, WindowRef};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const MAX_TURNS: usize = 25;
@@ -36,6 +38,8 @@ pub trait Desktop {
     fn open_app(&mut self, name: &str) -> Result<String, String>;
     fn open_site(&mut self, address: &str) -> Result<(), String>;
     fn switch(&mut self, name: &str) -> Result<(), String>;
+    /// Draws on the screen around a place, without touching it.
+    fn show(&mut self, place: &Rect, text: &str);
     /// Waits for the screen to settle.
     fn settle(&mut self, opened: bool);
 }
@@ -43,8 +47,25 @@ pub trait Desktop {
 pub trait Person {
     fn status(&mut self, text: &str);
     fn say(&mut self, text: &str);
-    /// True only after a physical click on the card.
-    fn allows(&mut self, what: &str, why: &str) -> bool;
+    /// Anything but `No` only after a physical click on the card.
+    fn allows(&mut self, question: &Question) -> Answer;
+}
+
+/// What the card shows.
+pub struct Question<'a> {
+    pub what: &'a str,
+    pub why: &'a str,
+    /// How far "Permitir sempre" would go, when it is offered.
+    pub always: Option<&'a str>,
+    /// Control that would be touched.
+    pub place: Option<Rect>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    No,
+    Once,
+    Always,
 }
 
 pub trait Mind {
@@ -63,7 +84,12 @@ pub struct Task<'a> {
     pub started: u64,
     /// A card before every step.
     pub careful: bool,
+    /// Releases of the person. `None` asks everything.
+    pub grants: Option<&'a Mutex<Store>>,
     typed_in: Option<String>,
+    /// Steps released in this task that may run without another card: the ones that
+    /// failed before acting, and plain menus, which close when a card is clicked.
+    spare: Vec<String>,
 }
 
 enum Outcome {
@@ -76,7 +102,7 @@ enum Outcome {
 
 impl<'a> Task<'a> {
     pub fn new(desktop: &'a mut dyn Desktop, person: &'a mut dyn Person, stop: &'a StopSignal, started: u64, careful: bool) -> Self {
-        Self { desktop, person, stop, started, careful, typed_in: None }
+        Self { desktop, person, stop, started, careful, grants: None, typed_in: None, spare: Vec::new() }
     }
 
     fn stopped(&self) -> bool {
@@ -191,7 +217,7 @@ impl<'a> Task<'a> {
 
     fn element(&self, action: &Action, observation: Option<&Observation>) -> Option<usize> {
         match action {
-            Action::Click { target, .. } | Action::Type { target, .. } => plan::index_of(target, observation?.elements.len()),
+            Action::Click { target, .. } | Action::Type { target, .. } | Action::Show { target, .. } => plan::index_of(target, observation?.elements.len()),
             _ => None,
         }
     }
@@ -202,16 +228,29 @@ impl<'a> Task<'a> {
         let window = observation.map(|o| &o.window);
         let what = guard::describe(action, element, window);
         let verdict = guard::judge(action, element, window, self.typed_in.as_deref());
-        let why = match verdict {
+        let why = match &verdict {
             Verdict::Never(why) => return Outcome::Refused(format!("Não faço isso: {why}.")),
-            Verdict::Ask(why) => Some(why),
-            Verdict::Go if self.careful && !matches!(action, Action::Wait) => Some("modo cuidadoso ligado"),
+            Verdict::Ask(why) => Some(*why),
+            Verdict::Go if self.careful && !matches!(action, Action::Wait | Action::Show { .. }) => Some("modo cuidadoso ligado"),
             Verdict::Go => None,
         };
+        let mut asked = false;
         if let Some(why) = why {
-            self.person.status("Esperando sua permissão…");
-            if !self.person.allows(&what, why) {
-                return Outcome::Refused(if self.stopped() { "Parado.".into() } else { "Tudo bem, não fiz.".into() });
+            let scope = self.grants.and_then(|_| scope(action, element, window, self.typed_in.as_deref()));
+            let menu = element.is_some_and(|e| e.role == "MenuItem") && verdict == Verdict::Go;
+            let spare = self.spare.iter().position(|step| *step == what);
+            if let Some(spare) = spare.filter(|_| !menu) {
+                self.spare.remove(spare);
+            }
+            asked = true;
+            if spare.is_none() && !self.released(scope.as_ref()) {
+                self.person.status("Esperando sua permissão…");
+                let question = Question { what: &what, why, always: scope.as_ref().map(|scope| scope.label.as_str()), place: element.map(|e| e.bounds.clone()) };
+                match (self.person.allows(&question), &scope) {
+                    (Answer::No, _) => return Outcome::Refused(if self.stopped() { "Parado.".into() } else { "Tudo bem, não fiz.".into() }),
+                    (Answer::Always, Some(scope)) => self.keep(scope),
+                    (Answer::Always, None) | (Answer::Once, _) => {}
+                }
             }
         }
         if self.stopped() {
@@ -219,6 +258,10 @@ impl<'a> Task<'a> {
         }
         self.person.status(&what);
         let result = self.act(action, observation, index);
+        let menu = element.is_some_and(|e| e.role == "MenuItem") && verdict == Verdict::Go;
+        if asked && (result.is_err() || menu) && !self.spare.contains(&what) {
+            self.spare.push(what);
+        }
         if self.stopped() {
             return Outcome::Failed("parado".into());
         }
@@ -231,11 +274,34 @@ impl<'a> Task<'a> {
         }
     }
 
+    fn released(&mut self, scope: Option<&Scope>) -> bool {
+        let (Some(scope), Some(grants)) = (scope, self.grants) else { return false };
+        let Ok(mut grants) = grants.lock() else { return false };
+        let released = grants.allows(scope);
+        if released {
+            grants.used(scope);
+        }
+        released
+    }
+
+    /// The step was allowed either way. The person hears if it was not registered.
+    fn keep(&mut self, scope: &Scope) {
+        let kept = self.grants.map_or(Err("registro indisponível".to_string()), |grants| grants.lock().map_err(|_| "registro indisponível".to_string())?.keep(scope));
+        self.person.say(&match kept {
+            Ok(()) => format!("Registrado, não pergunto mais: {}.", scope.label),
+            Err(error) => format!("Vou fazer só desta vez: {error}."),
+        });
+    }
+
     /// `Ok(true)` when the list of controls is certainly old.
     fn act(&mut self, action: &Action, observation: Option<&Observation>, index: Option<usize>) -> Result<bool, String> {
         let seen = || observation.ok_or("nenhuma janela na frente");
         match action {
             Action::Wait => {}
+            Action::Show { text, .. } => {
+                let place = self.desktop.locate(seen()?, index.ok_or("alvo desconhecido")?)?;
+                self.desktop.show(&place, text);
+            }
             Action::OpenApp(name) => {
                 self.desktop.open_app(name)?;
                 return Ok(true);

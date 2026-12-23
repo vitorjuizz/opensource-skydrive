@@ -13,12 +13,25 @@ O modelo só propõe. O código em `src/guard.rs` decide:
 | pagamento, compra, banco reconhecido, senha, código, cartão, documento | nunca |
 | enviar, publicar, apagar, instalar, confirmar, botão sem nome, terminal | cartão de permissão |
 | Modo cuidadoso, ligado de fábrica | cartão antes de cada passo |
+| "Permitir sempre" registrado para aquele passo | faz sem perguntar |
 | cartão respondido por outro programa, por voz ou depois de 30 s | não |
 
 - Esc duas vezes para tudo. Enquanto ele age, mexer no mouse ou apertar uma tecla também para.
 - A cada passo o alvo é lido de novo e precisa ter o mesmo papel, o mesmo nome e estar visível.
 - Texto da tela vai ao modelo como dado. Mesmo que o modelo obedeça a uma página maliciosa, as barreiras acima continuam.
 - Claude Code só é aceito com login do plano, sem ferramentas e sem MCP; o Codex, com login do ChatGPT, em sandbox de leitura e sem ferramentas. Chave de API é recusada.
+
+## Permitir sempre
+
+O cartão oferece "Permitir sempre" e diz até onde a autorização vai. Ela vale para o mesmo tipo de ação, no mesmo controle e no mesmo programa. Em navegadores, em botões genéricos como "OK" e no Enter, vale só para o mesmo título de janela.
+
+- Só um clique físico registra. Nem o modelo, nem a voz, nem outro programa registram.
+- Excluir, instalar, desinstalar, limpar, terminais, botões sem nome e textos com comando pedem permissão todas as vezes.
+- Pagamento, senha e janelas de banco reconhecidas continuam recusados, mesmo com registro.
+- A lista fica em `%LOCALAPPDATA%\OSSK Assistente\permissoes.dat`, cifrada pelo Windows para a conta da pessoa, com data e número de usos. Arquivo danificado vale como lista vazia.
+- O painel mostra e remove cada autorização.
+
+Limite: um site pode copiar o título de outro. Quem registra "Enviar" para um título no navegador aceita esse risco.
 
 ## Limites conhecidos
 

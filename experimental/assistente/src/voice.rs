@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 pub const RATE: u32 = 16_000;
 const BLOCK: usize = 1_600; // 100 ms
+/// Loudness of the last block, from 0 to 100, for the drawing of the voice.
+pub static LEVEL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Cuts one sentence out of the microphone by its volume.
 pub struct Sentence {
@@ -40,6 +42,7 @@ impl Sentence {
     pub fn push(&mut self, block: &[i16]) -> Heard {
         let power = block.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / block.len().max(1) as f64;
         let level = power.sqrt() as f32;
+        LEVEL.store(((level / 32.0).sqrt() * 10.0).min(100.0) as u32, std::sync::atomic::Ordering::Relaxed);
         self.blocks += 1;
         self.samples.extend_from_slice(block);
         // The quietest blocks tell how loud the room is.

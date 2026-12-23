@@ -42,7 +42,8 @@ public static class W {
 $failures = New-Object Collections.Generic.List[string]
 function Check($name, [bool]$ok, $detail = '') { if ($ok) { Write-Host "ok     $name" } else { $failures.Add($name); Write-Host "FAILED $name  $detail" } }
 function Main { [W]::FindWindow('OsskJanela', 'Assistente OSSK (experimental)') }
-function Card { [W]::FindWindow('OsskJanela', 'O assistente pede permissão') }
+function Card { [W]::FindWindow('OsskCartao', [NullString]::Value) }
+function Bar { [W]::Text([W]::FindWindow('OsskBarra', [NullString]::Value)) }
 function Log { [W]::Text([W]::GetDlgItem((Main), 104)) }
 function Status { [W]::Text([W]::GetDlgItem((Main), 105)) }
 function Marks { if (Test-Path $marker) { @([IO.File]::ReadAllLines($marker)) } else { @() } }
@@ -66,7 +67,9 @@ try {
   $processes += Start-Process -FilePath "$Folder/assistente.exe" -PassThru
   Check 'opens' (Until { (Main) -ne [IntPtr]::Zero -and (Marks) -contains 'pronta' } 60)
   $fixture = [W]::FindWindow([NullString]::Value, 'OSSK Teste')
+  [void][W]::PostMessage((Main), 0x111, [IntPtr]110, [IntPtr]::Zero)
   Start-Sleep 3
+  Check 'bar is ready' ((Bar) -like '*Fale ou escreva*') (Bar)
 
   Front $fixture
   Ask 'clique em Gravar'
@@ -95,10 +98,19 @@ try {
   Ask 'clique em Enviar'
   Check 'card appears' (Until { (Card) -ne [IntPtr]::Zero } 20) (Log)
   Start-Sleep 1
-  [W]::Click([W]::GetDlgItem((Card), 201)); Start-Sleep 1
-  [void][W]::PostMessage([W]::GetDlgItem((Card), 201), 0xF5, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 1
+  # Every place where the two buttons that allow can be.
+  $r = New-Object W+R; [void][W]::GetWindowRect((Card), [ref]$r)
+  Check 'card is on the screen, beside the button' ($r.L -gt -30 -and $r.T -gt -30 -and $r.X -lt 1060 -and $r.B -lt 800) "$($r.L),$($r.T),$($r.X),$($r.B)"
+  foreach ($x in 209, 371) {
+    for ($y = 110; $y -lt $r.B - $r.T - 60; $y += 18) {
+      [W]::At($r.L + $x, $r.T + $y)
+      [void][W]::PostMessage((Card), 0x202, [IntPtr]::Zero, [IntPtr]($y * 65536 + $x))
+    }
+  }
+  [void][W]::PostMessage((Card), 0x100, [IntPtr]9, [IntPtr]::Zero); [void][W]::PostMessage((Card), 0x100, [IntPtr]9, [IntPtr]::Zero); [void][W]::PostMessage((Card), 0x100, [IntPtr]13, [IntPtr]::Zero); Start-Sleep 1
   Check 'a program cannot press Permitir' ((Card) -ne [IntPtr]::Zero -and (Marks) -notcontains 'enviar')
   $since = Get-Date
+  Check 'nothing was registered' (-not (Test-Path "$data/permissoes.dat"))
   Check 'card expires as no' ((Until { (Card) -eq [IntPtr]::Zero } 40) -and (Marks) -notcontains 'enviar')
 
   Front $fixture
@@ -109,6 +121,20 @@ try {
   [void][W]::PostMessage([W]::GetDlgItem((Main), 102), 0xF5, [IntPtr]::Zero, [IntPtr]::Zero)
   Start-Sleep 1; $first = (Get-Item "$marker.rascunho").Length; Start-Sleep 2; $second = (Get-Item "$marker.rascunho").Length
   Check 'stop ends the typing' ($first -eq $second -and $first -lt $text.Length -and (Marks).Count -eq $before) "$first $second of $($text.Length)"
+
+  Front $fixture
+  Ask 'teste: mostrar=Gravar=Clique em Gravar'
+  $marks = (Marks).Count
+  Check 'shows without touching' ((Finished) -and (Until { (Bar) -like '*Mostrando*' } 5) -and (Marks).Count -eq $marks) "$(Log) $(Bar)"
+  if ($env:OSSK_FOTO) {
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $size = [Windows.Forms.SystemInformation]::VirtualScreen
+    $picture = New-Object Drawing.Bitmap $size.Width, $size.Height
+    [Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
+    $stream = New-Object IO.MemoryStream; $picture.Save($stream, [Drawing.Imaging.ImageFormat]::Jpeg)
+    $text = [Convert]::ToBase64String($stream.ToArray())
+    for ($i = 0; $i -lt $text.Length; $i += 900) { Write-Host "FOTO $($text.Substring($i, [math]::Min(900, $text.Length - $i)))" }
+  }
 
   $page = Join-Path $work 'pagina.html'; Copy-Item "$PSScriptRoot/pagina.html" $page
   $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"

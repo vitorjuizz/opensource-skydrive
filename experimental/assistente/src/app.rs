@@ -1,0 +1,1541 @@
+use assistente::agent::{Answer, Mind, Person, Question, Task};
+use assistente::brain::{self, Brain, Kind};
+use assistente::draw::{self, Canvas, area};
+use assistente::eyes::{self, Apps, Computer, FRONT, Stage};
+use assistente::grants::Store;
+use assistente::hands::{self, STOP};
+use assistente::look::{self, ButtonText, CardText, EDGE, Face, Look, Mode, POINTER, Part, Theme};
+use assistente::voice::{self, Ears};
+use ossk_core_types::Rect;
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Controls::{
+    DRAWITEMSTRUCT, EM_REPLACESEL, EM_SETCUEBANNER, EM_SETSEL, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, MEASUREITEMSTRUCT, ODS_FOCUS, ODS_SELECTED, SetWindowTheme,
+};
+use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, SetFocus, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, HSTRING, PCWSTR, w};
+
+const NAME: &str = "Assistente OSSK (experimental)";
+/// Enter in the panel arrives with this number.
+const SEND: i32 = 1;
+const CANCEL: i32 = 2;
+const TALK: i32 = 101;
+const STOP_BUTTON: i32 = 102;
+const INPUT: i32 = 103;
+const LOG: i32 = 104;
+const STATUS: i32 = 105;
+const CAREFUL: i32 = 107;
+const SPEAK: i32 = 108;
+/// Shows the panel. A second start of the program sends it.
+const OPEN: i32 = 110;
+/// Ends the program. The installer sends it.
+const QUIT: i32 = 111;
+const TABS: [i32; 3] = [120, 121, 122];
+const PLANS: [i32; 3] = [130, 131, 132];
+const PLAN_TITLE: i32 = 133;
+const PRIVACY: i32 = 134;
+const GRANTS: i32 = 140;
+const GRANTS_NOTE: i32 = 141;
+const REMOVE: i32 = 142;
+const CLEAR: i32 = 143;
+const ENTRY: i32 = 150;
+const CARD_TIME: Duration = Duration::from_secs(30);
+const HINT: &str = "Fale ou escreva";
+const IDLE: &str = "Pronto. Esc duas vezes para tudo.";
+
+struct Request {
+    what: String,
+    why: String,
+    always: Option<String>,
+    place: Option<Rect>,
+    answer: Sender<Answer>,
+}
+
+enum ToWindow {
+    Status(String),
+    Say(String),
+    Heard(String),
+    Listening,
+    Busy(bool),
+    Card(Request),
+    Mark(Rect),
+    Show(Rect, String),
+    Aside(Rect),
+}
+
+enum Order {
+    Text(String),
+    Listen,
+}
+
+struct Errand {
+    order: Order,
+    started: u64,
+    kind: Kind,
+    careful: bool,
+}
+
+struct Card {
+    window: HWND,
+    parts: Vec<(Part, draw::Area)>,
+    shown: Instant,
+    seconds: u64,
+    focus: Option<Part>,
+    corner: (i32, i32),
+    request: Request,
+}
+
+struct State {
+    panel: HWND,
+    bar: HWND,
+    pointer: HWND,
+    answer: HWND,
+    lesson: HWND,
+    entry: HWND,
+    theme: Theme,
+    ground: HBRUSH,
+    field: HBRUSH,
+    scale: f32,
+    calm: bool,
+    events: Receiver<ToWindow>,
+    errands: Sender<Errand>,
+    voice: Sender<String>,
+    grants: Arc<Mutex<Store>>,
+    folder: PathBuf,
+    card: Option<Card>,
+    busy: bool,
+    tab: usize,
+    plan: usize,
+    careful: bool,
+    speak: bool,
+    mode: Mode,
+    words: String,
+    back_to_idle: Option<Instant>,
+    /// Middle of the bar and its top, in pixels.
+    home: (i32, i32),
+    away: bool,
+    parts: Vec<(Part, draw::Area)>,
+    drawn: Option<(Mode, String, u32)>,
+    born: Instant,
+    level: f32,
+    /// Where the pointer is, where it goes and until when it stays.
+    at: Option<(f32, f32)>,
+    goal: (f32, f32),
+    leaves: Option<Instant>,
+    answer_until: Option<Instant>,
+    lesson_until: Option<Instant>,
+    last: String,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    static DOWNLOAD: RefCell<Option<Receiver<ToWindow>>> = const { RefCell::new(None) };
+}
+
+/// The state is never held while Windows can call these windows again.
+fn with<T>(work: impl FnOnce(&mut State) -> T) -> Option<T> {
+    STATE.with(|state| state.try_borrow_mut().ok()?.as_mut().map(work))
+}
+
+struct Screen(Sender<ToWindow>);
+impl Stage for Screen {
+    fn mark(&self, place: &Rect) {
+        let _ = self.0.send(ToWindow::Mark(place.clone()));
+        // The pointer arrives before the click, so the person sees where it goes.
+        std::thread::sleep(Duration::from_millis(170));
+    }
+    fn show(&self, place: &Rect, text: &str) {
+        let _ = self.0.send(ToWindow::Show(place.clone(), text.into()));
+    }
+    fn step_aside(&self, place: &Rect) {
+        let _ = self.0.send(ToWindow::Aside(place.clone()));
+        std::thread::sleep(Duration::from_millis(120));
+    }
+}
+
+struct Someone(Sender<ToWindow>, u64);
+impl Person for Someone {
+    fn status(&mut self, text: &str) {
+        let _ = self.0.send(ToWindow::Status(text.into()));
+    }
+    fn say(&mut self, text: &str) {
+        let _ = self.0.send(ToWindow::Say(text.into()));
+    }
+    fn allows(&mut self, question: &Question) -> Answer {
+        let (answer, wait) = channel();
+        let _ = self.0.send(ToWindow::Card(Request { what: question.what.into(), why: question.why.into(), always: question.always.map(Into::into), place: question.place.clone(), answer }));
+        // The window closes the card by itself; this limit is a second one.
+        let answer = wait.recv_timeout(CARD_TIME + Duration::from_secs(3)).unwrap_or(Answer::No);
+        if STOP.now() == self.1 { answer } else { Answer::No }
+    }
+}
+
+fn data_folder() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("OSSK Assistente")
+}
+
+fn ears(folder: &Path) -> Ears {
+    let beside = std::env::current_exe().ok().and_then(|path| path.parent().map(Path::to_path_buf)).unwrap_or_default();
+    Ears { program: beside.join("voz").join("whisper-cli.exe"), model: folder.join("modelo").join(voice::MODEL_NAME) }
+}
+
+fn setting(folder: &Path, name: &str) -> Option<String> {
+    std::fs::read_to_string(folder.join("preferencias.txt")).ok()?.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('=').map(Into::into))
+}
+
+fn worker(errands: Receiver<Errand>, window: Sender<ToWindow>, apps: Apps, folder: PathBuf, grants: Arc<Mutex<Store>>) {
+    let tell = |event| {
+        let _ = window.send(event);
+    };
+    let mut computer = match Computer::new(apps, Box::new(Screen(window.clone()))) {
+        Ok(computer) => computer,
+        Err(error) => return tell(ToWindow::Say(format!("Não consegui iniciar: {error}."))),
+    };
+    let ears = ears(&folder);
+    let mut mind: Option<Brain> = None;
+    for errand in errands {
+        let stopped = || STOP.now() != errand.started;
+        let mut person = Someone(window.clone(), errand.started);
+        let text = match errand.order {
+            Order::Text(text) => Some(text),
+            Order::Listen => {
+                tell(ToWindow::Listening);
+                person.status("Pode falar");
+                let sound = voice::listen(&stopped, || tell(ToWindow::Status("Ouvindo você".into())));
+                voice::LEVEL.store(0, Ordering::Relaxed);
+                let heard = match sound {
+                    Ok(Some(sound)) => {
+                        person.status("Entendendo a fala");
+                        match ears.transcribe(&sound) {
+                            Ok(text) if text.is_empty() => Err("Não entendi. Tente falar mais perto do microfone.".to_string()),
+                            Ok(text) => Ok(text),
+                            Err(error) => Err(format!("Não deu certo: {error}.")),
+                        }
+                    }
+                    Ok(None) => Err("Não ouvi nada.".into()),
+                    Err(error) => Err(format!("Não deu certo: {error}.")),
+                };
+                match heard {
+                    _ if stopped() => None,
+                    Ok(text) => {
+                        tell(ToWindow::Heard(text.clone()));
+                        Some(text)
+                    }
+                    Err(words) => {
+                        person.say(&words);
+                        None
+                    }
+                }
+            }
+        };
+        if let Some(text) = text {
+            if mind.as_ref().is_none_or(|mind| mind.kind() != errand.kind) {
+                mind = brain::find(errand.kind).map(|program| Brain::new(errand.kind, program, folder.clone()));
+            }
+            computer.begin(errand.started);
+            let mut task = Task::new(&mut computer, &mut person, &STOP, errand.started, errand.careful);
+            task.grants = Some(&*grants);
+            task.run(&text, mind.as_mut().map(|mind| mind as &mut dyn Mind));
+            if let Some(mind) = &mut mind {
+                // A new conversation for the next request, already open.
+                mind.reset();
+                mind.warm();
+            }
+        }
+        tell(ToWindow::Busy(false));
+    }
+}
+
+fn dark() -> bool {
+    let (mut value, mut size) = (1_u32, 4_u32);
+    // SAFETY: writes at most four bytes to a local value.
+    let _ = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut value).cast()),
+            Some(&raw mut size),
+        )
+    };
+    value == 0
+}
+
+/// Windows writes colors with blue first.
+fn color(argb: u32) -> COLORREF {
+    COLORREF((argb & 0xFF) << 16 | argb & 0xFF00 | argb >> 16 & 0xFF)
+}
+
+pub fn run() {
+    // SAFETY: the window thread. Every handle belongs to this process, and the
+    // functions given to Windows live as long as the program.
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _once = CreateMutexW(None, true, w!("Local\\OSSK-Assistente"));
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            if let Ok(panel) = FindWindowW(w!("OsskJanela"), &HSTRING::from(NAME)) {
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                let _ = PostMessageW(Some(panel), WM_COMMAND, WPARAM(OPEN as usize), LPARAM(0));
+            }
+            return;
+        }
+        let folder = data_folder();
+        let _ = std::fs::create_dir_all(&folder);
+        if setting(&folder, "aceito").as_deref() != Some("1") && !welcome() {
+            return;
+        }
+        if !draw::start() {
+            message(None, "O Windows não iniciou o desenho das janelas.", MB_ICONERROR);
+            return;
+        }
+        let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_STANDARD_CLASSES });
+        let Ok(module) = GetModuleHandleW(None) else { return };
+        type Handler = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+        for (name, handler) in
+            [(w!("OsskJanela"), panel_window as Handler), (w!("OsskBarra"), bar_window), (w!("OsskCartao"), card_window), (w!("OsskEntrada"), entry_window), (w!("OsskMarca"), plain)]
+        {
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(handler),
+                hInstance: module.into(),
+                lpszClassName: name,
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                hIcon: icon(),
+                ..Default::default()
+            });
+        }
+        let scale = GetDpiForSystem() as f32 / 96.0;
+        let px = |value: f32| (value * scale).round() as i32;
+        let work = work_area(None);
+        let make = |ex, class, title: &str, style, size: (i32, i32)| {
+            CreateWindowExW(WS_EX_TOPMOST | ex, class, &HSTRING::from(title), style, work.right - size.0 - 16, work.bottom - size.1 - 16, size.0, size.1, None, None, Some(module.into()), None)
+        };
+        let frame = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+        let mut outer = RECT { left: 0, top: 0, right: px(460.0), bottom: px(596.0) };
+        let _ = AdjustWindowRectEx(&raw mut outer, frame, false, WINDOW_EX_STYLE(0));
+        let through = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        let (Ok(panel), Ok(bar), Ok(lesson), Ok(answer), Ok(pointer), Ok(entry)) = (
+            make(WINDOW_EX_STYLE(0), w!("OsskJanela"), NAME, frame, (outer.right - outer.left, outer.bottom - outer.top)),
+            // Clicks on the bar leave the program of the person in front.
+            make(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("OsskBarra"), "Assistente OSSK", WS_POPUP, (1, 1)),
+            make(through, w!("OsskMarca"), "", WS_POPUP, (1, 1)),
+            make(through, w!("OsskMarca"), "", WS_POPUP, (1, 1)),
+            make(through, w!("OsskMarca"), "", WS_POPUP, (1, 1)),
+            make(WS_EX_TOOLWINDOW, w!("OsskEntrada"), "Escrever um pedido", WS_POPUP | WS_CLIPCHILDREN, (px(380.0), px(52.0))),
+        ) else {
+            return;
+        };
+        let (send_event, events) = channel();
+        let (errands, receive) = channel();
+        let grants = Arc::new(Mutex::new(Store::open(&folder.join("permissoes.dat"))));
+        let theme = if dark() { look::DARK } else { look::LIGHT };
+        let mut animations = BOOL(1);
+        let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut animations).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        let on = |name: &str| setting(&folder, name).as_deref() != Some("0");
+        let first = if brain::find(Kind::ClaudeFast).is_none() && brain::find(Kind::ChatGpt).is_some() { 2 } else { 0 };
+        let home = setting(&folder, "barra").and_then(|text| text.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))).filter(|(x, y)| {
+            let near = work_area(Some((*x, *y)));
+            *x > near.left && *x < near.right && *y >= near.top && *y < near.bottom - 60
+        });
+        let state = State {
+            panel,
+            bar,
+            pointer,
+            answer,
+            lesson,
+            entry,
+            theme,
+            ground: CreateSolidBrush(color(theme.ground)),
+            field: CreateSolidBrush(color(theme.field)),
+            scale,
+            calm: !animations.as_bool(),
+            events,
+            errands,
+            voice: voice::speaker(),
+            grants: grants.clone(),
+            card: None,
+            busy: false,
+            tab: 0,
+            plan: setting(&folder, "cerebro").and_then(|value| value.parse().ok()).unwrap_or(first).min(2),
+            careful: on("cuidadoso"),
+            speak: on("fala"),
+            mode: Mode::Idle,
+            words: HINT.into(),
+            back_to_idle: None,
+            home: home.unwrap_or(((work.left + work.right) / 2, work.top + px(14.0))),
+            away: false,
+            parts: Vec::new(),
+            drawn: None,
+            born: Instant::now(),
+            level: 0.0,
+            at: None,
+            goal: (0.0, 0.0),
+            leaves: None,
+            answer_until: None,
+            lesson_until: None,
+            last: String::new(),
+            folder: folder.clone(),
+        };
+        STATE.with(|cell| *cell.borrow_mut() = Some(state));
+        build(panel, entry, scale);
+        name_switches();
+        paint_theme();
+        show_tab(0);
+
+        if !hands::install_hooks() {
+            message(None, "Não consegui ligar a parada imediata (Esc duas vezes). Por segurança, o assistente não vai abrir.", MB_ICONERROR);
+            return;
+        }
+        let hotkey = RegisterHotKey(Some(panel), 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, u32::from(b'V')).is_ok();
+        SetTimer(Some(panel), 1, 30, None);
+        let apps = Apps::default();
+        let loader = apps.clone();
+        std::thread::spawn(move || eyes::load_apps(&loader));
+        std::thread::spawn(move || worker(receive, send_event, apps, folder, grants));
+        log("Olá! Diga ou escreva o que você quer fazer.");
+        log("Exemplos: \"abrir o Bloco de Notas\", \"pesquise receitas de bolo\", \"onde fica o filtro da planilha?\".");
+        if !hotkey {
+            log("O atalho Ctrl+Alt+V já está em uso por outro programa. Use o microfone da barra.");
+        }
+        set_status(IDLE);
+        draw_bar();
+        let _ = ShowWindow(bar, SW_SHOWNOACTIVATE);
+
+        let mut event = MSG::default();
+        while GetMessageW(&raw mut event, None, 0, 0).as_bool() {
+            if event.message == WM_KEYDOWN && GetParent(event.hwnd) == Ok(entry) {
+                let key = event.wParam.0 as u16;
+                if key == VK_RETURN.0 {
+                    send_from(ENTRY);
+                    continue;
+                }
+                if key == VK_ESCAPE.0 {
+                    let _ = ShowWindow(entry, SW_HIDE);
+                    continue;
+                }
+            }
+            if !IsDialogMessageW(panel, &raw const event).as_bool() {
+                let _ = TranslateMessage(&raw const event);
+                DispatchMessageW(&raw const event);
+            }
+        }
+        STOP.raise();
+    }
+}
+
+fn welcome() -> bool {
+    let text = "Este assistente é EXPERIMENTAL e mexe de verdade no mouse e no teclado.\n\n\
+        • Ele pode errar o lugar do clique. Comece com programas sem nada importante aberto.\n\
+        • Esc duas vezes, em qualquer lugar, para tudo. Mexer no mouse enquanto ele age também para.\n\
+        • Os textos da janela da frente são enviados ao Claude ou ao ChatGPT, com o login do seu plano. Feche o que for particular.\n\
+        • Sua voz é transformada em texto neste computador.\n\
+        • Ele não paga, não compra e não digita senhas. Reconheço vários bancos pelo título da janela, mas não todos: não use com banco aberto.\n\n\
+        Quer continuar?";
+    message(None, text, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES
+}
+
+fn message(owner: Option<HWND>, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+    // SAFETY: both texts live during the call.
+    unsafe { MessageBoxW(owner, &HSTRING::from(text), &HSTRING::from(NAME), style | MB_TOPMOST | MB_SETFOREGROUND) }
+}
+
+fn icon() -> HICON {
+    // SAFETY: the icon with number 1 is inside this program.
+    unsafe { LoadIconW(GetModuleHandleW(None).ok().map(Into::into), PCWSTR(std::ptr::without_provenance(1))).or_else(|_| LoadIconW(None, IDI_APPLICATION)).unwrap_or_default() }
+}
+
+/// Free part of the monitor of a point, or of the main one.
+fn work_area(at: Option<(i32, i32)>) -> RECT {
+    let (x, y) = at.unwrap_or_default();
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: writes one structure of the right size.
+    unsafe {
+        let _ = GetMonitorInfoW(MonitorFromPoint(POINT { x, y }, if at.is_some() { MONITOR_DEFAULTTONEAREST } else { MONITOR_DEFAULTTOPRIMARY }), &raw mut info);
+    }
+    info.rcWork
+}
+
+// ---- Panel -------------------------------------------------------------------
+
+/// Child control at a place given in units of 96 dpi.
+unsafe fn control(parent: HWND, class: PCWSTR, text: &str, style: u32, id: i32, place: [f32; 4], font: HFONT) -> HWND {
+    let scale = with(|state| state.scale).unwrap_or(1.0);
+    let [x, y, w, h] = place.map(|value| (value * scale).round() as i32);
+    // SAFETY: the parent is ours, and the texts live during the call.
+    unsafe {
+        let handle = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class,
+            &HSTRING::from(text),
+            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style),
+            x,
+            y,
+            w,
+            h,
+            Some(parent),
+            Some(HMENU(id as usize as *mut c_void)),
+            None,
+            None,
+        )
+        .unwrap_or_default();
+        SendMessageW(handle, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+        handle
+    }
+}
+
+const FIELD: [f32; 4] = [20.0, 442.0, 314.0, 46.0];
+
+unsafe fn build(panel: HWND, entry: HWND, scale: f32) {
+    let tab = WS_TABSTOP.0;
+    let press = tab | BS_OWNERDRAW as u32;
+    // SAFETY: see `control`.
+    unsafe {
+        let font =
+            |size: f32, weight| CreateFontW(-(size * scale).round() as i32, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"));
+        let (normal, bold, small) = (font(15.0, 400), font(15.0, 600), font(13.0, 400));
+        let button = |name: &str, id, place| control(panel, w!("BUTTON"), name, press, id, place, normal);
+        for (i, name) in ["Conversa", "Ajustes", "Permissões"].into_iter().enumerate() {
+            button(name, TABS[i], [20.0 + 142.0 * i as f32, 14.0, 136.0, 44.0]);
+        }
+        control(panel, w!("EDIT"), "", tab | WS_VSCROLL.0 | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32, LOG, [20.0, 74.0, 420.0, 352.0], normal);
+        let input = control(panel, w!("EDIT"), "", tab | ES_AUTOHSCROLL as u32, INPUT, [FIELD[0] + 18.0, FIELD[1] + 12.0, FIELD[2] - 36.0, 22.0], normal);
+        SendMessageW(input, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(w!("Escreva o que você quer fazer").as_ptr() as isize)));
+        button("Enviar", SEND, [342.0, 440.0, 98.0, 50.0]);
+        button("Falar (Ctrl+Alt+V)", TALK, [20.0, 500.0, 206.0, 50.0]);
+        button("Parar (Esc Esc)", STOP_BUTTON, [234.0, 500.0, 206.0, 50.0]);
+
+        control(panel, w!("STATIC"), "Plano usado", 0, PLAN_TITLE, [20.0, 74.0, 420.0, 24.0], bold);
+        for (i, name) in ["Claude rápido", "Claude caprichado", "ChatGPT"].into_iter().enumerate() {
+            button(name, PLANS[i], [20.0, 102.0 + 64.0 * i as f32, 420.0, 58.0]);
+        }
+        button("Modo cuidadoso", CAREFUL, [20.0, 306.0, 420.0, 56.0]);
+        button("Responder com voz", SPEAK, [20.0, 368.0, 420.0, 56.0]);
+        control(panel, w!("STATIC"), "Os textos da janela da frente vão para o plano escolhido. A voz fica neste computador. Não use com banco aberto.", 0, PRIVACY, [20.0, 440.0, 420.0, 44.0], small);
+        button("Fechar o assistente", QUIT, [20.0, 500.0, 420.0, 50.0]);
+
+        control(panel, w!("STATIC"), "", 0, GRANTS_NOTE, [20.0, 74.0, 420.0, 42.0], small);
+        let list = tab | WS_VSCROLL.0 | (LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32;
+        control(panel, w!("LISTBOX"), "", list, GRANTS, [20.0, 126.0, 420.0, 362.0], normal);
+        button("Remover", REMOVE, [20.0, 500.0, 206.0, 50.0]);
+        button("Remover todas", CLEAR, [234.0, 500.0, 206.0, 50.0]);
+        control(panel, w!("STATIC"), "", SS_ENDELLIPSIS, STATUS, [20.0, 562.0, 420.0, 22.0], small);
+
+        let text = control(entry, w!("EDIT"), "", ES_AUTOHSCROLL as u32, ENTRY, [20.0, 15.0, 340.0, 24.0], normal);
+        SendMessageW(text, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(w!("Escreva e aperte Enter").as_ptr() as isize)));
+    }
+}
+const SS_ENDELLIPSIS: u32 = 0x4000;
+
+fn item(id: i32) -> Option<HWND> {
+    let (panel, entry) = with(|state| (state.panel, state.entry))?;
+    // SAFETY: finds a child of our window.
+    unsafe { GetDlgItem(Some(if id == ENTRY { entry } else { panel }), id).ok() }
+}
+
+fn repaint(id: i32) {
+    if let Some(control) = item(id) {
+        // SAFETY: our own control.
+        let _ = unsafe { InvalidateRect(Some(control), None, true) };
+    }
+}
+
+fn paint_theme() {
+    let Some((panel, entry, theme)) = with(|state| (state.panel, state.entry, state.theme)) else { return };
+    let is_dark = BOOL::from(theme == look::DARK);
+    // SAFETY: attributes of our own windows; an older Windows ignores them.
+    unsafe {
+        for window in [panel, entry] {
+            let _ = DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const is_dark).cast(), 4);
+        }
+        let corners = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(entry, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const corners).cast(), 4);
+        for id in [LOG, GRANTS] {
+            if let Some(control) = item(id) {
+                let _ = SetWindowTheme(control, if is_dark.as_bool() { w!("DarkMode_Explorer") } else { w!("Explorer") }, None);
+            }
+        }
+        let _ = RedrawWindow(Some(panel), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+        let _ = InvalidateRect(Some(entry), None, true);
+    }
+}
+
+fn show_tab(tab: usize) {
+    with(|state| state.tab = tab);
+    let groups: [&[i32]; 3] = [&[LOG, INPUT, SEND, TALK, STOP_BUTTON], &[PLAN_TITLE, PLANS[0], PLANS[1], PLANS[2], CAREFUL, SPEAK, PRIVACY, QUIT], &[GRANTS_NOTE, GRANTS, REMOVE, CLEAR]];
+    for (i, group) in groups.into_iter().enumerate() {
+        for id in group {
+            if let Some(control) = item(*id) {
+                // SAFETY: our own control.
+                let _ = unsafe { ShowWindow(control, if i == tab { SW_SHOWNA } else { SW_HIDE }) };
+            }
+        }
+    }
+    if tab == 2 {
+        fill_grants();
+    }
+    TABS.into_iter().for_each(repaint);
+    if let Some(panel) = with(|state| state.panel) {
+        // SAFETY: as above.
+        let _ = unsafe { InvalidateRect(Some(panel), None, true) };
+    }
+}
+
+fn fill_grants() {
+    let Some(rows) = with(|state| {
+        state.grants.lock().map(|grants| grants.list().iter().map(|grant| format!("{}\n{}", grant.scope.label, history(grant.since, grant.uses))).collect::<Vec<_>>()).unwrap_or_default()
+    }) else {
+        return;
+    };
+    let note = if rows.is_empty() {
+        "Nada registrado. Quando você clicar em \"Permitir sempre\" em um cartão, a autorização aparece aqui."
+    } else {
+        "O assistente faz isto sem perguntar. Escolha uma linha e clique em Remover para voltar a perguntar."
+    };
+    if let (Some(list), Some(label)) = (item(GRANTS), item(GRANTS_NOTE)) {
+        // SAFETY: our own controls; the texts live during the calls.
+        unsafe {
+            let _ = SetWindowTextW(label, &HSTRING::from(note));
+            SendMessageW(list, LB_RESETCONTENT, None, None);
+            for row in &rows {
+                SendMessageW(list, LB_ADDSTRING, None, Some(LPARAM(HSTRING::from(row).as_ptr() as isize)));
+            }
+        }
+    }
+}
+
+fn history(since: u64, uses: u64) -> String {
+    // Days to a date, by the civil calendar, in the time of this computer.
+    let mut zone = windows::Win32::System::Time::TIME_ZONE_INFORMATION::default();
+    // SAFETY: writes to a local value.
+    unsafe { windows::Win32::System::Time::GetTimeZoneInformation(&raw mut zone) };
+    let days = (since as i64 - i64::from(zone.Bias) * 60).div_euclid(86_400) + 719_468;
+    let era = days.div_euclid(146_097);
+    let doe = days.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let used = match uses {
+        0 => "ainda não usada".to_string(),
+        1 => "usada 1 vez".into(),
+        n => format!("usada {n} vezes"),
+    };
+    format!("Desde {day:02}/{month:02}/{year}, {used}")
+}
+
+fn remove_grants(all: bool) {
+    let Some((panel, grants)) = with(|state| (state.panel, state.grants.clone())) else { return };
+    let index = item(GRANTS).map_or(-1, |list| {
+        // SAFETY: asks our own control.
+        unsafe { SendMessageW(list, LB_GETCURSEL, None, None) }.0
+    });
+    if !all && index < 0 {
+        return set_status("Escolha uma linha primeiro.");
+    }
+    let result = grants.lock().map_or(Err("registro indisponível".to_string()), |mut grants| if all { grants.clear() } else { grants.remove(index as usize) });
+    if let Err(error) = result {
+        message(Some(panel), &format!("Removi enquanto o assistente está aberto, mas {error}."), MB_ICONWARNING);
+    }
+    fill_grants();
+    set_status(if all { "Todas as autorizações foram removidas." } else { "Autorização removida. Volto a perguntar." });
+}
+
+fn draw_button(info: &DRAWITEMSTRUCT) {
+    let id = info.CtlID as i32;
+    let Some((theme, scale, tab, plan, careful, speak)) = with(|s| (s.theme, s.scale, s.tab, s.plan, s.careful, s.speak)) else { return };
+    let Some(c) = Canvas::on(info.hDC, scale) else { return };
+    let mut buffer = [0_u16; 100];
+    // SAFETY: reads the text of our own control.
+    let length = unsafe { GetWindowTextW(info.hwndItem, &mut buffer) } as usize;
+    let name = String::from_utf16_lossy(&buffer[..length]);
+    let place = area(0.0, 0.0, info.rcItem.right as f32 / scale, info.rcItem.bottom as f32 / scale);
+    let index = |list: &[i32]| list.iter().position(|other| *other == id);
+    let (face, note, on) = if let Some(i) = index(&TABS) {
+        (Face::Tab, "", Some(i == tab))
+    } else if let Some(i) = index(&PLANS) {
+        (Face::Choice, ["Para pedidos do dia a dia", "Para pedidos com muitos passos", "Pelo Codex"][i], Some(i == plan))
+    } else {
+        match id {
+            CAREFUL => (Face::Switch, "Pede permissão antes de cada passo", Some(careful)),
+            SPEAK => (Face::Switch, "Lê a resposta em voz alta", Some(speak)),
+            SEND | TALK => (Face::Strong, "", None),
+            _ => (Face::Plain, "", None),
+        }
+    };
+    look::button(&c, place, face, &ButtonText { name: &name, note, focus: info.itemState.0 & ODS_FOCUS.0 != 0, on }, theme);
+}
+
+fn draw_grant(info: &DRAWITEMSTRUCT) {
+    let Some((theme, scale)) = with(|s| (s.theme, s.scale)) else { return };
+    let Some(c) = Canvas::on(info.hDC, scale) else { return };
+    let r = info.rcItem;
+    let place = area(r.left as f32 / scale, r.top as f32 / scale, (r.right - r.left) as f32 / scale, (r.bottom - r.top) as f32 / scale);
+    c.round(place.grow(1.0), 0.1, theme.field);
+    if info.itemID == u32::MAX {
+        return;
+    }
+    let mut buffer = [0_u16; 1_200];
+    // SAFETY: the size is asked before, and the buffer is larger.
+    let length = unsafe {
+        let size = SendMessageW(info.hwndItem, LB_GETTEXTLEN, Some(WPARAM(info.itemID as usize)), None).0;
+        if !(0..1_190).contains(&size) {
+            return;
+        }
+        SendMessageW(info.hwndItem, LB_GETTEXT, Some(WPARAM(info.itemID as usize)), Some(LPARAM(buffer.as_mut_ptr() as isize))).0.max(0) as usize
+    };
+    let text = String::from_utf16_lossy(&buffer[..length]);
+    let (label, history) = text.split_once('\n').unwrap_or((&text, ""));
+    if info.itemState.0 & ODS_SELECTED.0 != 0 {
+        c.round(place.grow(-3.0), 12.0, 0xFFC2_5E00);
+        c.round(place.grow(-5.0), 10.0, theme.field);
+    }
+    c.text(label, area(place.x + 16.0, place.y + 10.0, place.w - 32.0, 42.0), draw::style(15.0, false).wrap(), theme.text);
+    c.text(history, area(place.x + 16.0, place.y + 53.0, place.w - 32.0, 20.0), draw::style(13.0, false), theme.soft);
+}
+
+fn save() {
+    let Some((folder, text)) = with(|s| (s.folder.clone(), format!("aceito=1\ncerebro={}\ncuidadoso={}\nfala={}\nbarra={},{}\n", s.plan, u8::from(s.careful), u8::from(s.speak), s.home.0, s.home.1)))
+    else {
+        return;
+    };
+    let _ = std::fs::write(folder.join("preferencias.txt"), text);
+}
+
+fn set_status(text: &str) {
+    if let Some(status) = item(STATUS) {
+        // SAFETY: changes the text of our own control.
+        let _ = unsafe { SetWindowTextW(status, &HSTRING::from(text)) };
+    }
+}
+
+fn log(text: &str) {
+    if let Some(edit) = item(LOG) {
+        // SAFETY: writes at the end of our own control.
+        unsafe {
+            if GetWindowTextLengthW(edit) > 24_000 {
+                let _ = SetWindowTextW(edit, w!(""));
+            }
+            let end = GetWindowTextLengthW(edit);
+            SendMessageW(edit, EM_SETSEL, Some(WPARAM(end as usize)), Some(LPARAM(end as isize)));
+            let text = HSTRING::from(format!("{}{}", if end > 0 { "\r\n\r\n" } else { "" }, text.replace('\n', " ")));
+            SendMessageW(edit, EM_REPLACESEL, None, Some(LPARAM(text.as_ptr() as isize)));
+        }
+    }
+}
+
+fn open_panel(tab: usize) {
+    show_tab(tab);
+    let Some(panel) = with(|state| state.panel) else { return };
+    // SAFETY: our own window.
+    unsafe {
+        let _ = ShowWindow(panel, SW_SHOWNORMAL);
+        let _ = SetForegroundWindow(panel);
+        if let Some(input) = item(INPUT).filter(|_| tab == 0) {
+            let _ = SetFocus(Some(input));
+        }
+    }
+}
+
+// ---- Requests ----------------------------------------------------------------
+
+fn set_mode(mode: Mode, words: &str) {
+    with(|state| {
+        state.mode = mode;
+        state.words = words.replace('\n', " ");
+        state.back_to_idle = (mode == Mode::Ended).then(|| Instant::now() + Duration::from_millis(2_600));
+    });
+}
+
+fn stop() {
+    STOP.raise();
+    close_card(Answer::No);
+    hide_lesson();
+    let _ = with(|state| state.voice.send(String::new()));
+    set_status("Parado.");
+    set_mode(Mode::Ended, "Parei");
+}
+
+fn is_busy() -> bool {
+    let busy = with(|state| state.busy) == Some(true);
+    if busy {
+        set_status("Ainda estou no pedido anterior. Use Parar para trocar.");
+    }
+    busy
+}
+
+fn submit(order: Order) {
+    if is_busy() {
+        return;
+    }
+    hide_lesson();
+    let listening = matches!(order, Order::Listen);
+    with(|state| {
+        if let Order::Text(text) = &order {
+            state.last = text.clone();
+        }
+        let kind = [Kind::ClaudeFast, Kind::ClaudeBest, Kind::ChatGpt][state.plan];
+        state.busy = state.errands.send(Errand { order, started: STOP.now(), kind, careful: state.careful }).is_ok();
+        // Our own voice should not enter the microphone.
+        let _ = state.voice.send(String::new());
+        state.answer_until = Some(Instant::now());
+    });
+    set_mode(if listening { Mode::Listening } else { Mode::Working }, if listening { "Pode falar" } else { "Trabalhando" });
+}
+
+fn send_from(id: i32) {
+    let Some(input) = item(id) else { return };
+    let mut buffer = [0_u16; 2_000];
+    // SAFETY: reads our own control.
+    let length = unsafe { GetWindowTextW(input, &mut buffer) } as usize;
+    let text = String::from_utf16_lossy(&buffer[..length]).trim().to_string();
+    if text.is_empty() || is_busy() {
+        return;
+    }
+    // SAFETY: as above.
+    unsafe {
+        let _ = SetWindowTextW(input, w!(""));
+        if let Some(entry) = with(|state| state.entry).filter(|_| id == ENTRY) {
+            let _ = ShowWindow(entry, SW_HIDE);
+        }
+    }
+    log(&format!("Você: {text}"));
+    submit(Order::Text(text));
+}
+
+fn talk() {
+    // While a card waits, the shortcut takes the keyboard to it.
+    if let Some(card) = with(|state| state.card.as_ref().map(|card| card.window)).flatten() {
+        // SAFETY: our own window.
+        unsafe {
+            let _ = SetForegroundWindow(card);
+            let _ = SetFocus(Some(card));
+        }
+        return card_key(VK_TAB.0);
+    }
+    if is_busy() {
+        return;
+    }
+    let Some((panel, folder)) = with(|state| (state.panel, state.folder.clone())) else { return };
+    let ears = ears(&folder);
+    if !ears.program.is_file() {
+        return say("O reconhecimento de voz não foi instalado. Instale o programa de novo.");
+    }
+    if ears.ready() {
+        return submit(Order::Listen);
+    }
+    let text = "Para entender sua voz neste computador, preciso baixar uma vez o modelo de voz (190 MB), do site huggingface.co.\n\nBaixar agora?";
+    // SAFETY: asks our own window.
+    let owner = Some(panel).filter(|panel| unsafe { IsWindowVisible(*panel) }.as_bool());
+    if message(owner, text, MB_YESNO | MB_ICONQUESTION) != IDYES {
+        return;
+    }
+    let (sender, receiver) = channel();
+    let started = STOP.now();
+    with(|state| state.busy = true);
+    set_mode(Mode::Working, "Baixando o modelo de voz");
+    std::thread::spawn(move || {
+        let progress = |percent| {
+            let _ = sender.send(ToWindow::Status(format!("Baixando o modelo de voz, {percent}%")));
+        };
+        let result = voice::download(&ears.model, progress, &|| STOP.now() != started);
+        let _ = sender.send(ToWindow::Say(match result {
+            Ok(()) => "Modelo de voz pronto. Clique no microfone e fale.".into(),
+            Err(error) => format!("Não deu certo: {error}."),
+        }));
+        let _ = sender.send(ToWindow::Busy(false));
+    });
+    DOWNLOAD.with(|cell| *cell.borrow_mut() = Some(receiver));
+}
+
+fn say(text: &str) {
+    log(&format!("Assistente: {text}"));
+    let Some((window, scale, bar, speak)) = with(|s| (s.answer, s.scale, bar_place(s), s.speak)) else { return };
+    if speak {
+        let _ = with(|state| state.voice.send(text.into()));
+    }
+    let short: String = text.chars().take(420).collect();
+    if let Some(drawing) = look::answer(&short, scale) {
+        let (w, h) = ((drawing.width * scale) as i32, (drawing.height * scale) as i32);
+        let edge = (EDGE * scale) as i32;
+        let work = work_area(Some((bar.0, bar.1)));
+        let under = bar.1 + (64.0 * scale) as i32 - edge;
+        let y = if under + h - edge > work.bottom { bar.1 - (8.0 * scale) as i32 - h + edge } else { under };
+        drawing.canvas.present(window, bar.0 - w / 2, y);
+        // SAFETY: our own window.
+        let _ = unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+        with(|state| state.answer_until = Some(Instant::now() + Duration::from_millis(3_500 + 60 * short.chars().count() as u64)));
+    }
+}
+
+// ---- Bar ---------------------------------------------------------------------
+
+/// Middle and top of the bar. It leaves its place while it covers a target.
+fn bar_place(state: &State) -> (i32, i32) {
+    if !state.away {
+        return state.home;
+    }
+    let work = work_area(Some(state.home));
+    let high = state.home.1 < (work.top + work.bottom) / 2;
+    (state.home.0, if high { work.bottom - (74.0 * state.scale) as i32 } else { work.top + (14.0 * state.scale) as i32 })
+}
+
+fn draw_bar() {
+    let Some((bar, mode, words, level, phase, theme, scale, place, changed)) = with(|s| {
+        let moves = matches!(s.mode, Mode::Listening | Mode::Working) && !s.calm;
+        let phase = if moves { s.born.elapsed().as_secs_f32() } else { 0.0 };
+        let now = (s.mode, s.words.clone(), if moves { (phase * 30.0) as u32 } else { u32::from(s.away) });
+        let changed = s.drawn.as_ref() != Some(&now);
+        let named = s.drawn.as_ref().is_none_or(|before| before.1 != s.words);
+        s.drawn = Some(now);
+        (s.bar, s.mode, s.words.clone(), s.level, phase, s.theme, s.scale, bar_place(s), (changed, named))
+    }) else {
+        return;
+    };
+    if !changed.0 {
+        return;
+    }
+    let Some(drawing) = look::bar(mode, &words, level, phase, theme, scale) else { return };
+    let edge = (EDGE * scale) as i32;
+    drawing.canvas.present(bar, place.0 - (drawing.width * scale) as i32 / 2, place.1 - edge);
+    with(|state| state.parts = drawing.parts);
+    if changed.1 {
+        // What a screen reader says about the bar.
+        // SAFETY: our own window.
+        let _ = unsafe { SetWindowTextW(bar, &HSTRING::from(format!("Assistente OSSK: {words}"))) };
+    }
+}
+
+fn redraw_bar() {
+    with(|state| state.drawn = None);
+    draw_bar();
+}
+
+fn part_at(parts: &[(Part, draw::Area)], l: LPARAM, scale: f32) -> Option<Part> {
+    let (x, y) = ((l.0 & 0xFFFF) as i16 as f32 / scale, (l.0 >> 16 & 0xFFFF) as i16 as f32 / scale);
+    parts.iter().find(|(_, place)| place.has(x, y)).map(|(part, _)| *part)
+}
+
+fn press_bar(window: HWND, l: LPARAM) {
+    let Some(part) = with(|state| part_at(&state.parts, l, state.scale)) else { return };
+    // SAFETY: moves our own window with the mouse of the person.
+    unsafe {
+        let mut at = POINT::default();
+        let _ = GetCursorPos(&raw mut at);
+        if windows::Win32::UI::Input::KeyboardAndMouse::DragDetect(window, at).as_bool() {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+            SendMessageW(window, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(LPARAM(0)));
+            let mut r = RECT::default();
+            let _ = GetWindowRect(window, &raw mut r);
+            with(|state| {
+                state.home = ((r.left + r.right) / 2, r.top + (EDGE * state.scale) as i32);
+                state.away = false;
+            });
+            return save();
+        }
+    }
+    match part {
+        Some(Part::Talk) if with(|state| state.busy) == Some(true) => {}
+        Some(Part::Talk) => talk(),
+        Some(Part::Stop) => stop(),
+        Some(Part::More) => open_panel(if with(|state| state.tab) == Some(2) { 2 } else { 0 }),
+        Some(Part::DoIt) => {
+            let last = with(|state| state.last.clone()).unwrap_or_default();
+            log("Você: faz para mim");
+            submit(Order::Text(format!("Agora faça você, sem só mostrar: {last}")));
+        }
+        Some(Part::Words) if with(|state| matches!(state.mode, Mode::Idle | Mode::Ended | Mode::Showing)) == Some(true) => open_entry(),
+        _ => {}
+    }
+}
+
+fn open_entry() {
+    let Some((entry, place, scale)) = with(|state| (state.entry, bar_place(state), state.scale)) else { return };
+    let (w, h) = ((380.0 * scale) as i32, (52.0 * scale) as i32);
+    let work = work_area(Some(place));
+    let y = place.1 + (64.0 * scale) as i32;
+    // SAFETY: our own window, after a click of the person on the bar.
+    unsafe {
+        let _ = SetWindowPos(entry, Some(HWND_TOPMOST), place.0 - w / 2, if y + h > work.bottom { place.1 - h - (8.0 * scale) as i32 } else { y }, w, h, SWP_SHOWWINDOW);
+        let _ = SetForegroundWindow(entry);
+        if let Some(text) = item(ENTRY) {
+            let _ = SetFocus(Some(text));
+        }
+    }
+    with(|state| state.answer_until = Some(Instant::now()));
+}
+
+// ---- Pointer, card and lesson ------------------------------------------------
+
+/// Beside the target, so its name stays readable.
+fn point_at(place: &Rect, stays: Duration) {
+    with(|state| {
+        let (w, h) = (place.width as f32, place.height as f32);
+        let limit = |half: f32, most: f32| half.min(most * state.scale);
+        state.goal = (place.x as f32 + w / 2.0 + limit(w / 2.0, 90.0), place.y as f32 + h / 2.0 + limit(h / 2.0, 26.0));
+        if state.at.is_none() {
+            let bar = bar_place(state);
+            state.at = Some((bar.0 as f32, bar.1 as f32 + 60.0 * state.scale));
+        }
+        state.leaves = Some(Instant::now() + stays);
+    });
+}
+
+fn move_pointer() {
+    let Some((window, at, big, scale, first)) = with(|state| {
+        let (mut x, mut y) = state.at?;
+        let step = if state.calm { 1.0 } else { 0.34 };
+        x += (state.goal.0 - x) * step;
+        y += (state.goal.1 - y) * step;
+        let first = state.at == Some((x, y));
+        state.at = Some((x, y));
+        let big = if state.mode == Mode::Working && !state.calm { (state.born.elapsed().as_secs_f32() * 6.0).sin().abs() } else { 0.4 };
+        Some((state.pointer, (x, y), big, state.scale, first))
+    })
+    .flatten() else {
+        return;
+    };
+    let over = with(|state| state.leaves.is_some_and(|time| Instant::now() > time) && state.card.is_none()) == Some(true);
+    // SAFETY: our own window.
+    unsafe {
+        if over {
+            let _ = ShowWindow(window, SW_HIDE);
+            with(|state| state.at = None);
+            return;
+        }
+        if let Some(drawing) = look::pointer(scale, big).filter(|_| !first || big != 0.4) {
+            drawing.canvas.present(window, (at.0 - POINTER * scale) as i32, (at.1 - POINTER * scale) as i32);
+        }
+        if !IsWindowVisible(window).as_bool() {
+            let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+        }
+    }
+}
+
+fn open_card(request: Request) {
+    let Some(scale) = with(|state| state.scale) else { return };
+    if let Some(place) = &request.place {
+        step_aside(place);
+        point_at(place, CARD_TIME);
+    }
+    let text = CardText { what: &request.what, why: &request.why, always: request.always.as_deref(), seconds: CARD_TIME.as_secs(), focus: None };
+    let Some(drawing) = look::card(&text, scale) else {
+        let _ = request.answer.send(Answer::No);
+        return;
+    };
+    let corner = card_corner(&drawing, request.place.as_ref(), scale);
+    // SAFETY: a window of this process, created on this thread.
+    let window = unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW,
+            w!("OsskCartao"),
+            &HSTRING::from(format!("O assistente pede permissão: {}", request.what)),
+            WS_POPUP,
+            corner.0,
+            corner.1,
+            1,
+            1,
+            None,
+            None,
+            None,
+            None,
+        )
+    };
+    let Ok(window) = window else {
+        let _ = request.answer.send(Answer::No);
+        return;
+    };
+    drawing.canvas.present(window, corner.0, corner.1);
+    // SAFETY: as above. The focus stays where the person is working.
+    let _ = unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+    with(|state| state.card = Some(Card { window, parts: drawing.parts, shown: Instant::now(), seconds: CARD_TIME.as_secs(), focus: None, corner, request }));
+    set_mode(Mode::Waiting, "Esperando você");
+}
+
+/// Beside the pointer, inside the monitor and never over the target.
+fn card_corner(drawing: &Look, place: Option<&Rect>, scale: f32) -> (i32, i32) {
+    let (w, h, edge) = ((drawing.width * scale) as i32, (drawing.height * scale) as i32, (EDGE * scale) as i32);
+    let Some(place) = place else {
+        let bar = with(|state| bar_place(state)).unwrap_or_default();
+        return (bar.0 - w / 2, bar.1 + (64.0 * scale) as i32 - edge);
+    };
+    let goal = with(|state| state.goal).unwrap_or_default();
+    let (gx, gy) = (goal.0 as i32, goal.1 as i32);
+    let work = work_area(Some((gx, gy)));
+    let gap = (28.0 * scale) as i32;
+    let fit = |x: i32, y: i32| (x.clamp(work.left - edge + 8, (work.right + edge - 8 - w).max(work.left)), y.clamp(work.top - edge + 8, (work.bottom + edge - 8 - h).max(work.top)));
+    let (left, top, right, bottom) = (place.x, place.y, place.x + place.width as i32, place.y + place.height as i32);
+    let covers = |(x, y): (i32, i32)| x + edge < right + 4 && x + w - edge > left - 4 && y + edge < bottom + 4 && y + h - edge > top - 4;
+    [
+        fit(gx + gap - edge, gy + gap - h + edge),
+        fit(gx + gap - edge, gy - gap - edge),
+        fit(left - gap - w + edge, gy + gap - h + edge),
+        fit(left - edge, bottom + gap - edge),
+        fit(left - edge, top - gap - h + edge),
+    ]
+    .into_iter()
+    .find(|corner| !covers(*corner))
+    .unwrap_or((work.right - w, work.bottom - h))
+}
+
+fn redraw_card() {
+    let Some((window, drawing, corner)) = with(|state| {
+        let card = state.card.as_ref()?;
+        let text = CardText { what: &card.request.what, why: &card.request.why, always: card.request.always.as_deref(), seconds: card.seconds, focus: card.focus };
+        Some((card.window, look::card(&text, state.scale)?, card.corner))
+    })
+    .flatten() else {
+        return;
+    };
+    drawing.canvas.present(window, corner.0, corner.1);
+}
+
+fn close_card(answer: Answer) {
+    if let Some(card) = with(|state| state.card.take()).flatten() {
+        let _ = card.request.answer.send(answer);
+        // SAFETY: our own window.
+        let _ = unsafe { DestroyWindow(card.window) };
+        with(|state| state.leaves = Some(Instant::now() + Duration::from_millis(1_400)));
+        set_mode(Mode::Working, "Trabalhando");
+    }
+}
+
+/// Only a hand on the mouse or on the keyboard releases. A click made by a
+/// program, this one included, does not.
+fn physical(part: Part, by_key: bool) -> bool {
+    let Some((window, place, shown, scale)) = with(|state| {
+        let card = state.card.as_ref()?;
+        let place = card.parts.iter().find(|(other, _)| *other == part)?.1;
+        Some((card.window, place, card.shown, state.scale))
+    })
+    .flatten() else {
+        return false;
+    };
+    if shown.elapsed() < Duration::from_millis(700) {
+        return false;
+    }
+    let recent = |age: Duration| age < Duration::from_millis(800) && age < shown.elapsed();
+    if by_key {
+        return hands::press_age().is_some_and(recent);
+    }
+    let mut corner = RECT::default();
+    // SAFETY: reads the place of our own window.
+    let _ = unsafe { GetWindowRect(window, &raw mut corner) };
+    hands::last_click().is_some_and(|(age, x, y)| recent(age) && place.has((x - corner.left) as f32 / scale, (y - corner.top) as f32 / scale))
+}
+
+fn decide(part: Part, by_key: bool) {
+    match part {
+        Part::No => close_card(Answer::No),
+        Part::Once if physical(part, by_key) => close_card(Answer::Once),
+        Part::Always if physical(part, by_key) => close_card(Answer::Always),
+        _ => {}
+    }
+}
+
+fn card_key(key: u16) {
+    if key == VK_ESCAPE.0 {
+        return decide(Part::No, true);
+    }
+    if key == VK_RETURN.0 || key == VK_SPACE.0 {
+        if let Some(part) = with(|state| state.card.as_ref()?.focus).flatten() {
+            decide(part, true);
+        }
+        return;
+    }
+    let forward = key == VK_TAB.0 || key == VK_RIGHT.0;
+    if forward || key == VK_LEFT.0 {
+        with(|state| {
+            let card = state.card.as_mut()?;
+            let count = card.parts.len();
+            let now = card.focus.and_then(|focus| card.parts.iter().position(|(part, _)| *part == focus));
+            let next = match now {
+                None => 0,
+                Some(i) if forward => (i + 1) % count,
+                Some(i) => (i + count - 1) % count,
+            };
+            card.focus = card.parts.get(next).map(|(part, _)| *part);
+            Some(())
+        });
+        redraw_card();
+    }
+}
+
+fn show_lesson(place: &Rect, words: &str) {
+    let Some((window, scale)) = with(|state| (state.lesson, state.scale)) else { return };
+    step_aside(place);
+    let unit = |value: i32| value as f32 / scale;
+    let (x, y) = hands::center(place);
+    let work = work_area(Some((x, y)));
+    let target = area(unit(place.x), unit(place.y), place.width as f32 / scale, place.height as f32 / scale);
+    let screen = area(unit(work.left), unit(work.top), unit(work.right - work.left), unit(work.bottom - work.top));
+    let Some((drawing, left, top)) = look::lesson(target, screen, words, scale) else { return };
+    drawing.canvas.present(window, (left * scale) as i32, (top * scale) as i32);
+    // SAFETY: our own window.
+    let _ = unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+    log(&format!("Assistente: {words}"));
+    with(|state| {
+        state.lesson_until = Some(Instant::now() + Duration::from_secs(25));
+        state.answer_until = Some(Instant::now());
+        if state.speak {
+            let _ = state.voice.send(words.into());
+        }
+    });
+    set_mode(Mode::Showing, "Mostrando o caminho");
+}
+
+fn hide_lesson() {
+    if let Some(window) = with(|state| state.lesson_until.take().map(|_| state.lesson)).flatten() {
+        // SAFETY: our own window.
+        let _ = unsafe { ShowWindow(window, SW_HIDE) };
+    }
+}
+
+/// What covers the target goes to another place.
+fn step_aside(place: &Rect) {
+    let Some((panel, bar)) = with(|state| (state.panel, state.bar)) else { return };
+    let (x, y) = hands::center(place);
+    let covers = |window: HWND, less: i32| {
+        let mut r = RECT::default();
+        // SAFETY: reads the place of our own window.
+        unsafe { IsWindowVisible(window).as_bool() && GetWindowRect(window, &raw mut r).is_ok() && x > r.left + less - 8 && x < r.right - less + 8 && y > r.top + less - 8 && y < r.bottom - less + 8 }
+            .then_some(r)
+    };
+    let edge = with(|state| (EDGE * state.scale) as i32).unwrap_or(0);
+    if covers(bar, edge).is_some() {
+        with(|state| state.away = !state.away);
+        redraw_bar();
+    }
+    if let Some(r) = covers(panel, 0) {
+        let work = work_area(Some((x, y)));
+        let (width, height) = (r.right - r.left, r.bottom - r.top);
+        let left = if x > (work.left + work.right) / 2 { work.left + 16 } else { work.right - width - 16 };
+        let top = if y > (work.top + work.bottom) / 2 { work.top + 16 } else { work.bottom - height - 16 };
+        // SAFETY: moves our own window.
+        let _ = unsafe { SetWindowPos(panel, None, left, top, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER) };
+    }
+}
+
+// ---- Events ------------------------------------------------------------------
+
+fn tick() {
+    // SAFETY: only reads which window is in front and who owns it.
+    unsafe {
+        let front = GetForegroundWindow();
+        let mut pid = 0;
+        GetWindowThreadProcessId(front, Some(&raw mut pid));
+        if pid != 0 && pid != std::process::id() && front != GetShellWindow() && GetWindowTextLengthW(front) > 0 {
+            FRONT.store(front.0 as isize, Ordering::Relaxed);
+        }
+    }
+    let left = with(|state| {
+        let card = state.card.as_mut()?;
+        let left = CARD_TIME.saturating_sub(card.shown.elapsed()).as_secs_f32().ceil() as u64;
+        let changed = left != card.seconds;
+        card.seconds = left;
+        Some((left, changed))
+    })
+    .flatten();
+    match left {
+        Some((0, _)) => {
+            log("O pedido de permissão venceu sem resposta. Não fiz.");
+            close_card(Answer::No);
+        }
+        Some((_, true)) => redraw_card(),
+        _ => {}
+    }
+    static SEEN: AtomicU64 = AtomicU64::new(0);
+    let now = STOP.now();
+    if SEEN.swap(now, Ordering::Relaxed) != now {
+        // A stop that came from Esc or from the mouse.
+        close_card(Answer::No);
+        hide_lesson();
+        let _ = with(|state| state.voice.send(String::new()));
+        set_status("Parado.");
+        set_mode(Mode::Ended, "Parei");
+    }
+    let mut events: Vec<ToWindow> = with(|state| state.events.try_iter().collect()).unwrap_or_default();
+    events.extend(DOWNLOAD.with(|cell| cell.borrow().as_ref().map(|receiver| receiver.try_iter().collect::<Vec<_>>()).unwrap_or_default()));
+    events.into_iter().for_each(handle);
+
+    let gone = with(|state| {
+        let past = |time: &Option<Instant>| time.is_some_and(|time| Instant::now() >= time);
+        if past(&state.back_to_idle) && !state.busy {
+            (state.mode, state.words, state.back_to_idle, state.away) = (Mode::Idle, HINT.into(), None, false);
+        }
+        let lesson = past(&state.lesson_until);
+        if lesson && state.mode == Mode::Showing {
+            (state.mode, state.words, state.away) = (Mode::Idle, HINT.into(), false);
+        }
+        let target = voice::LEVEL.load(Ordering::Relaxed) as f32 / 100.0;
+        state.level += (target - state.level) * 0.4;
+        let answer = past(&state.answer_until).then_some(state.answer);
+        if answer.is_some() {
+            state.answer_until = None;
+        }
+        (answer, lesson)
+    });
+    if let Some((answer, lesson)) = gone {
+        if let Some(window) = answer {
+            // SAFETY: our own window.
+            let _ = unsafe { ShowWindow(window, SW_HIDE) };
+        }
+        if lesson {
+            hide_lesson();
+        }
+    }
+    move_pointer();
+    draw_bar();
+}
+
+fn handle(event: ToWindow) {
+    match event {
+        ToWindow::Listening => set_mode(Mode::Listening, "Pode falar"),
+        ToWindow::Status(text) => {
+            set_status(&text);
+            let mode = with(|state| state.mode).unwrap_or(Mode::Working);
+            // The drawing on the screen and the card say more than the status.
+            if !matches!(mode, Mode::Showing | Mode::Waiting | Mode::Ended) {
+                let mode = if mode == Mode::Listening && !text.starts_with("Entendendo") { Mode::Listening } else { Mode::Working };
+                set_mode(mode, text.trim_end_matches('…'));
+            }
+        }
+        ToWindow::Heard(text) => {
+            log(&format!("Você (voz): {text}"));
+            with(|state| state.last = text.clone());
+            set_mode(Mode::Working, &text);
+        }
+        ToWindow::Say(text) => say(&text),
+        ToWindow::Busy(busy) => {
+            with(|state| state.busy = busy);
+            if !busy {
+                set_status(IDLE);
+                fill_grants();
+                match with(|state| state.mode) {
+                    Some(Mode::Showing | Mode::Ended) => {}
+                    _ => set_mode(Mode::Ended, "Pronto"),
+                }
+            }
+        }
+        ToWindow::Card(request) => {
+            close_card(Answer::No);
+            open_card(request);
+        }
+        ToWindow::Mark(place) => point_at(&place, Duration::from_millis(1_600)),
+        ToWindow::Show(place, text) => show_lesson(&place, &text),
+        ToWindow::Aside(place) => step_aside(&place),
+    }
+}
+
+fn command(id: i32, note: u32) {
+    match id {
+        OPEN => open_panel(0),
+        QUIT => quit(),
+        CANCEL => {
+            if let Some(panel) = with(|state| state.panel) {
+                // SAFETY: our own window.
+                let _ = unsafe { ShowWindow(panel, SW_HIDE) };
+            }
+        }
+        _ if note != BN_CLICKED => {}
+        SEND => send_from(INPUT),
+        TALK => talk(),
+        STOP_BUTTON => stop(),
+        CAREFUL | SPEAK => {
+            with(|state| {
+                let option = if id == CAREFUL { &mut state.careful } else { &mut state.speak };
+                *option = !*option;
+            });
+            name_switches();
+            repaint(id);
+            save();
+        }
+        REMOVE => remove_grants(false),
+        CLEAR => remove_grants(true),
+        _ => {
+            if let Some(tab) = TABS.iter().position(|other| *other == id) {
+                show_tab(tab);
+            } else if let Some(plan) = PLANS.iter().position(|other| *other == id) {
+                with(|state| state.plan = plan);
+                PLANS.into_iter().for_each(repaint);
+                save();
+            }
+        }
+    }
+}
+
+/// The names carry the state, for who listens to the screen.
+fn name_switches() {
+    let Some((careful, speak)) = with(|state| (state.careful, state.speak)) else { return };
+    for (id, name, on) in [(CAREFUL, "Modo cuidadoso", careful), (SPEAK, "Responder com voz", speak)] {
+        if let Some(control) = item(id) {
+            // SAFETY: our own control.
+            let _ = unsafe { SetWindowTextW(control, &HSTRING::from(format!("{name}: {}", if on { "ligado" } else { "desligado" }))) };
+        }
+    }
+}
+
+fn quit() {
+    stop();
+    save();
+    if let Some(panel) = with(|state| state.panel) {
+        // SAFETY: our own window.
+        let _ = unsafe { DestroyWindow(panel) };
+    }
+}
+
+fn change_theme() {
+    let theme = if dark() { look::DARK } else { look::LIGHT };
+    let changed = with(|state| {
+        let changed = state.theme != theme;
+        if changed {
+            state.theme = theme;
+            // SAFETY: the old brushes are ours, and no paint is running.
+            unsafe {
+                let _ = DeleteObject(state.ground.into());
+                let _ = DeleteObject(state.field.into());
+                state.ground = CreateSolidBrush(color(theme.ground));
+                state.field = CreateSolidBrush(color(theme.field));
+            }
+        }
+        changed
+    });
+    if changed == Some(true) {
+        paint_theme();
+        redraw_bar();
+    }
+}
+
+fn dye(dc: WPARAM, control: LPARAM) -> LRESULT {
+    let Some((theme, ground, field)) = with(|state| (state.theme, state.ground, state.field)) else { return LRESULT(0) };
+    // SAFETY: the context and the control come from Windows for this message.
+    unsafe {
+        let dc = HDC(dc.0 as *mut c_void);
+        let id = GetDlgCtrlID(HWND(control.0 as *mut c_void));
+        let inside = matches!(id, INPUT | GRANTS | ENTRY);
+        SetTextColor(dc, color(if matches!(id, STATUS | PRIVACY | GRANTS_NOTE) { theme.soft } else { theme.text }));
+        SetBkColor(dc, color(if inside { theme.field } else { theme.ground }));
+        LRESULT(if inside { field.0 } else { ground.0 } as isize)
+    }
+}
+
+unsafe extern "system" fn plain(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // SAFETY: the default answer of Windows.
+    unsafe { DefWindowProcW(window, message, w, l) }
+}
+
+unsafe extern "system" fn bar_window(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match message {
+        WM_LBUTTONDOWN => press_bar(window, l),
+        WM_RBUTTONUP => open_panel(1),
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        // SAFETY: the default answer of Windows.
+        _ => return unsafe { DefWindowProcW(window, message, w, l) },
+    }
+    LRESULT(0)
+}
+
+unsafe extern "system" fn card_window(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match message {
+        WM_LBUTTONUP => {
+            if let Some(part) = with(|state| state.card.as_ref().and_then(|card| part_at(&card.parts, l, state.scale))).flatten() {
+                decide(part, false);
+            }
+        }
+        // The program of the person stays in front.
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_KEYDOWN => card_key(w.0 as u16),
+        WM_CLOSE => close_card(Answer::No),
+        // SAFETY: the default answer of Windows.
+        _ => return unsafe { DefWindowProcW(window, message, w, l) },
+    }
+    LRESULT(0)
+}
+
+unsafe extern "system" fn entry_window(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match message {
+        WM_CTLCOLOREDIT => return dye(w, l),
+        // SAFETY: paints and hides our own window.
+        WM_ERASEBKGND => unsafe {
+            let mut r = RECT::default();
+            let _ = GetClientRect(window, &raw mut r);
+            if let Some(field) = with(|state| state.field) {
+                FillRect(HDC(w.0 as *mut c_void), &raw const r, field);
+            }
+            return LRESULT(1);
+        },
+        WM_ACTIVATE if w.0 & 0xFFFF == 0 => {
+            let _ = unsafe { ShowWindow(window, SW_HIDE) };
+        }
+        // SAFETY: the default answer of Windows.
+        _ => return unsafe { DefWindowProcW(window, message, w, l) },
+    }
+    LRESULT(0)
+}
+
+unsafe extern "system" fn panel_window(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match message {
+        WM_TIMER => tick(),
+        WM_HOTKEY => talk(),
+        WM_COMMAND => command((w.0 & 0xFFFF) as i32, (w.0 >> 16) as u32),
+        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => return dye(w, l),
+        WM_MEASUREITEM => {
+            let scale = with(|state| state.scale).unwrap_or(1.0);
+            // SAFETY: Windows gives a valid structure for this message.
+            unsafe { (*(l.0 as *mut MEASUREITEMSTRUCT)).itemHeight = (82.0 * scale) as u32 };
+            return LRESULT(1);
+        }
+        WM_DRAWITEM => {
+            // SAFETY: as above.
+            let info = unsafe { &*(l.0 as *const DRAWITEMSTRUCT) };
+            if info.CtlID as i32 == GRANTS {
+                draw_grant(info)
+            } else {
+                draw_button(info)
+            }
+            return LRESULT(1);
+        }
+        WM_ERASEBKGND => {
+            let Some((ground, tab, theme, scale)) = with(|state| (state.ground, state.tab, state.theme, state.scale)) else { return LRESULT(1) };
+            let dc = HDC(w.0 as *mut c_void);
+            let mut r = RECT::default();
+            // SAFETY: paints our own window with the context of this message.
+            unsafe {
+                let _ = GetClientRect(window, &raw mut r);
+                FillRect(dc, &raw const r, ground);
+            }
+            if let Some(c) = Canvas::on(dc, scale).filter(|_| tab == 0) {
+                let [x, y, w, h] = FIELD;
+                c.round(area(x, y, w, h), 23.0, theme.line);
+                c.round(area(x, y, w, h).grow(-1.0), 22.0, theme.field);
+            }
+            return LRESULT(1);
+        }
+        WM_SETTINGCHANGE => change_theme(),
+        WM_CLOSE => {
+            // SAFETY: our own window. The bar stays.
+            let _ = unsafe { ShowWindow(window, SW_HIDE) };
+        }
+        WM_DESTROY => {
+            // SAFETY: ends the loop of this thread.
+            unsafe { PostQuitMessage(0) };
+        }
+        // SAFETY: the default answer of Windows.
+        _ => return unsafe { DefWindowProcW(window, message, w, l) },
+    }
+    LRESULT(0)
+}
