@@ -1,0 +1,32 @@
+[package]
+name = "windows-driver"
+description = "Read-only, guide-only Windows driver: window list and UI Automation tree"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ossk-core-types = { path = "../core-types" }
+ossk-driver-api = { path = "../driver-api" }
+
+# Read tests/read_only.rs before adding a feature. The modules for keyboard and
+# mouse input and for the clipboard must stay out of the build.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", default-features = false, features = [
+  "std",
+  "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_System_Com",
+  "Win32_System_Ole",
+  "Win32_System_Threading",
+  "Win32_UI_Accessibility",
+  "Win32_UI_HiDpi",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+# The workspace forbids unsafe code and a crate cannot relax a `forbid`. Here it
+# is denied, and allowed only in src/win32.rs, which calls Windows.
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"

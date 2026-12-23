@@ -63,6 +63,8 @@ Consulte [TRIAGEM-CODEX-CLAUDE-MUSE.md](TRIAGEM-CODEX-CLAUDE-MUSE.md) para as tr
 
 A implementação inicial está em [docs/FOUNDATION-TECHNICAL.md](docs/FOUNDATION-TECHNICAL.md). Ela inclui workspace Rust, simulator offline, policy determinística, schemas v1 e CLI segura; ainda não implementa injeção de input, rede ou modelo externo.
 
+O primeiro driver Windows real, somente leitura, está em [docs/WINDOWS-DRIVER.md](docs/WINDOWS-DRIVER.md).
+
 ## Governança, segurança e avaliação
 
 - [POLICY-MATRIX.md](POLICY-MATRIX.md): classes de ação, sinais de risco, autorização, falha e auditoria.
