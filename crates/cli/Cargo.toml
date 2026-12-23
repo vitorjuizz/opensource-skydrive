@@ -8,6 +8,7 @@ license.workspace = true
 ossk-core-types = { path = "../core-types" }
 ossk-driver-api = { path = "../driver-api" }
 ossk-policy = { path = "../policy" }
+ossk-session = { path = "../session" }
 ossk-simulator = { path = "../simulator" }
 
 [target.'cfg(windows)'.dependencies]

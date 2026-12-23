@@ -1,0 +1,20 @@
+[package]
+name = "ossk-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ossk-core-types = { path = "../core-types" }
+ossk-driver-api = { path = "../driver-api" }
+ossk-policy = { path = "../policy" }
+
+[dev-dependencies]
+ossk-simulator = { path = "../simulator" }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-driver = { path = "../windows-driver" }
+
+[lints]
+workspace = true

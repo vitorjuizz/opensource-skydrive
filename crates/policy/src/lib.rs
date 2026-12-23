@@ -3,6 +3,12 @@
 //! The class of an action comes from its `kind`. The `risk` field of a proposal
 //! is an untrusted hint from a model or client: it can raise the class, never
 //! lower it (POL-02 and POL-03 in POLICY-MATRIX.md).
+pub mod dictionary;
+pub mod limits;
+pub mod risk;
+pub mod scope;
+pub mod secrets;
+
 use ossk_core_types::{ActionKind, ActionProposal, ActionResult, ActionStatus, RiskClass};
 use std::collections::HashSet;
 
@@ -24,10 +30,14 @@ pub enum BlockReason {
     PaymentForbidden,
     HighRiskRequiresLocalApproval,
     InputInjectionNotEnabled,
+    OutOfScope,
+    AppExcluded,
+    ClassNotEnabled,
+    SessionPaused,
 }
 
 impl BlockReason {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 13] = [
         Self::MissingCorrelation,
         Self::MissingObservation,
         Self::MissingIdempotencyKey,
@@ -37,6 +47,10 @@ impl BlockReason {
         Self::PaymentForbidden,
         Self::HighRiskRequiresLocalApproval,
         Self::InputInjectionNotEnabled,
+        Self::OutOfScope,
+        Self::AppExcluded,
+        Self::ClassNotEnabled,
+        Self::SessionPaused,
     ];
 
     /// Stable code, listed in schemas/v1/error.schema.json.
@@ -51,6 +65,10 @@ impl BlockReason {
             Self::PaymentForbidden => "payment_forbidden",
             Self::HighRiskRequiresLocalApproval => "high_risk_requires_local_approval",
             Self::InputInjectionNotEnabled => "input_injection_not_enabled",
+            Self::OutOfScope => "out_of_scope",
+            Self::AppExcluded => "app_excluded",
+            Self::ClassNotEnabled => "class_not_enabled",
+            Self::SessionPaused => "session_paused",
         }
     }
 }
@@ -125,6 +143,34 @@ impl PolicyEngine {
             return Decision::Block(BlockReason::MissingTarget);
         }
         Decision::Allow
+    }
+
+    /// Same as `evaluate`, plus everything known about the target. It only makes
+    /// the answer stricter.
+    pub fn evaluate_in_context(
+        &mut self,
+        proposal: &ActionProposal,
+        config: &PolicyConfig,
+        context: &risk::Context,
+    ) -> Decision {
+        let decision = self.evaluate(proposal, config);
+        if decision != Decision::Allow {
+            return decision;
+        }
+        let mut context = context.clone();
+        context.intent = risk::Intent::from(&proposal.kind);
+        context.hint = Some(proposal.risk.clone());
+        if !context.in_scope {
+            return Decision::Block(BlockReason::OutOfScope);
+        }
+        if context.process.is_none_or(scope::is_excluded) {
+            return Decision::Block(BlockReason::AppExcluded);
+        }
+        if risk::classify(&context).enabled() {
+            Decision::Allow
+        } else {
+            Decision::Block(BlockReason::ClassNotEnabled)
+        }
     }
 
     pub fn result_for(proposal: &ActionProposal, decision: Decision) -> ActionResult {

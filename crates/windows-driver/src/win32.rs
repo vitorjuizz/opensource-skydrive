@@ -292,7 +292,7 @@ impl Reader {
         Ok(node)
     }
 
-    /// A branch ending normally is represented by a null UIA element or S_FALSE.
+    /// A branch ending normally is represented by a null UIA element.
     /// Every other provider failure is an incomplete, unsafe observation and must
     /// make the whole scan fail rather than look like a complete tree.
     fn first_child(&self, element: &IUIAutomationElement) -> Result<Option<IUIAutomationElement>, DriverError> {
@@ -330,12 +330,13 @@ impl Reader {
     }
 }
 
-/// A TreeWalker reports the normal end of a branch as S_FALSE. Do not turn any
-/// other HRESULT into a successful end-of-branch.
+/// The end of a branch is a success code without an element: the `windows` crate
+/// turns the null pointer into an error whose code is still `S_OK`. Any failure
+/// code means that the tree is incomplete.
 fn traversal_element(result: windows::core::Result<IUIAutomationElement>) -> Result<Option<IUIAutomationElement>, DriverError> {
     match result {
         Ok(element) => Ok(Some(element)),
-        Err(error) if error.code().0 == 1 => Ok(None), // S_FALSE
+        Err(error) if error.code().is_ok() => Ok(None),
         Err(_) => Err(DriverError::CapabilityUnavailable("accessibility_traversal_failed")),
     }
 }
@@ -363,12 +364,12 @@ mod traversal_tests {
     use windows::core::{Error, HRESULT};
 
     #[test]
-    fn only_s_false_is_a_normal_end_of_branch() {
-        let no_child: windows::core::Result<windows::Win32::UI::Accessibility::IUIAutomationElement> = Err(Error::from_hresult(HRESULT(1)));
-        assert!(matches!(traversal_element(no_child), Ok(None)));
-
-        let failed: windows::core::Result<windows::Win32::UI::Accessibility::IUIAutomationElement> = Err(Error::from_hresult(HRESULT(-1)));
-        assert!(matches!(traversal_element(failed), Err(DriverError::CapabilityUnavailable("accessibility_traversal_failed"))));
+    fn only_a_success_code_is_the_end_of_a_branch() {
+        assert!(matches!(traversal_element(Err(Error::empty())), Ok(None)));
+        // E_FAIL, E_ACCESSDENIED, UIA_E_ELEMENTNOTAVAILABLE and RPC_E_SERVERFAULT.
+        for code in [0x8000_4005_u32, 0x8007_0005, 0x8004_0201, 0x8001_0105] {
+            let failed = traversal_element(Err(Error::from_hresult(HRESULT(code as i32))));
+            assert!(matches!(failed, Err(DriverError::CapabilityUnavailable("accessibility_traversal_failed"))));
+        }
     }
 }
-

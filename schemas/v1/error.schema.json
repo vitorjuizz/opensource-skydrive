@@ -4,7 +4,7 @@
   "type": "object",
   "required": ["code", "message", "correlation_id"],
   "properties": {
-    "code": { "enum": ["missing_correlation", "stale_observation", "capability_unavailable", "policy_blocked", "step_limit_reached", "missing_observation", "missing_idempotency_key", "missing_target", "duplicate_action", "payment_forbidden", "high_risk_requires_local_approval", "input_injection_not_enabled"] },
+    "code": { "enum": ["missing_correlation", "stale_observation", "capability_unavailable", "policy_blocked", "step_limit_reached", "missing_observation", "missing_idempotency_key", "missing_target", "duplicate_action", "payment_forbidden", "high_risk_requires_local_approval", "input_injection_not_enabled", "out_of_scope", "app_excluded", "class_not_enabled", "session_paused"] },
     "message": { "type": "string", "minLength": 1 },
     "correlation_id": { "type": "string", "minLength": 1 }
   },

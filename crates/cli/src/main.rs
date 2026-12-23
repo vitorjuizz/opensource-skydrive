@@ -1,10 +1,12 @@
+mod real;
+
 use ossk_core_types::{ActionKind, ActionProposal, Capability, Correlation, RiskClass};
 use ossk_driver_api::{DesktopDriver, DriverError};
 use ossk_policy::{Decision, PolicyConfig, PolicyEngine};
 use ossk_simulator::FakeWindowsDriver;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: ossk-cli <doctor|windows|observe|guide|stop|self-check>";
+const USAGE: &str = "usage: ossk-cli <doctor | windows [list | observe WINDOW | guide WINDOW TARGET] | observe | guide | stop | self-check>";
 
 fn capability_name(capability: &Capability) -> &'static str {
     match capability {
@@ -94,8 +96,14 @@ fn run(command: &str) -> Result<String, String> {
 }
 
 fn main() -> ExitCode {
-    let command = std::env::args().nth(1).unwrap_or_default();
-    match run(&command) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result = match args.as_slice() {
+        ["windows", rest @ ..] if !rest.is_empty() => real::run(rest),
+        [command] => run(command),
+        _ => Err(USAGE.into()),
+    };
+    match result {
         Ok(text) => {
             println!("{text}");
             ExitCode::SUCCESS

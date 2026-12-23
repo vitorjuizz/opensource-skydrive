@@ -3,6 +3,7 @@ members = [
   "crates/core-types",
   "crates/policy",
   "crates/driver-api",
+  "crates/session",
   "crates/simulator",
   "crates/cli",
   "crates/windows-driver",
