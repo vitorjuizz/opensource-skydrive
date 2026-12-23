@@ -72,6 +72,9 @@ A implementação inicial está em [docs/FOUNDATION-TECHNICAL.md](docs/FOUNDATIO
 - [AUDITORIA-PRIORITARIOS.md](AUDITORIA-PRIORITARIOS.md): DeskDive, iCode Dive, OpenSkydive, NanoSkydive e Fast urPal.
 - [PROVEDORES-E-PLANOS.md](PROVEDORES-E-PLANOS.md): uso dos planos existentes de ChatGPT e Claude, sem pagamento novo.
 - [REGISTRO-DE-RISCOS.md](REGISTRO-DE-RISCOS.md): riscos com controle, teste e responsável; lacunas e gates.
+- [docs/AUDITORIA-CARTOES.md](docs/AUDITORIA-CARTOES.md): LowFly, Opensky, Anil Matcha, Valen, Dive Makeup, Skylite e Wingmate.
+- [docs/PROVEDORES-VERIFICACAO.md](docs/PROVEDORES-VERIFICACAO.md): o que é confirmado e incerto no uso de Codex e Claude Code.
+- [docs/JOURNAL-E-REPLAY-SECURE.md](docs/JOURNAL-E-REPLAY-SECURE.md): requisitos do journal e do replay somente visual.
 
 ## UX, produto e acessibilidade
 
