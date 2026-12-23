@@ -164,3 +164,20 @@ Detalhes e links em [docs/AUDITORIA-CARTOES.md](docs/AUDITORIA-CARTOES.md).
 | Novas | L-21 a L-25 |
 
 No G3, as exigências sobre L-08 e L-20 estão atendidas. As demais continuam, e L-22 passa a ser exigida também.
+
+
+## 5. Correção de estado e endurecimento do driver Windows — 22 dez 2026
+
+Este complemento preserva o histórico acima e corrige o estado factual que mudou depois dele.
+
+- O `windows-driver` do [PR #4](https://github.com/vitorjuizz/opensource-skydrive/pull/4) foi integrado à `main` no commit `cf70f1556c5adf6bba1485bd3c18829bd3ca5e84`. Portanto, a frase da seção 4 que o diz “ainda fora da main” está superada.
+- O driver continua somente leitura/guide: não declara nem contém input injection ou listener de rede. O CLI `windows` no Windows constrói apenas esse driver e mostra as capabilities que ele realmente declarou; os outros comandos seguem no simulador.
+- A leitura de árvore agora falha fechada em `accessibility_traversal_failed`: uma falha da UI Automation ao obter filho/irmão não pode mais aparecer como fim normal de ramo ou observação completa.
+
+| ID | Lacuna | Efeito | Responsável | Bloqueia |
+|---|---|---|---|---|
+| L-26 | Faltam testes de janela real em monitor único/múltiplo, DPI, app elevado, navegador, WPF, WinUI e Electron | a cobertura atual não demonstra comportamento em provedores e hardwares reais | Mantenedor + Codex | G0/G1 conforme suíte |
+| L-27 | O CLI ainda não expõe `list`, `observe` e `guide` reais com HUD/consentimento local | evitar que uma ferramenta de desenvolvimento de leitura seja apresentada como produto | Codex | G0 |
+| L-28 | Certificado de assinatura, identidade de release, bancada física, relato privado de vulnerabilidade, nome e revisão jurídica dependem de recurso ou decisão externa | não é possível afirmar distribuição pública, instalação para usuário final ou conformidade | Mantenedor | G3 |
+
+O plano de fechamento, com evidência exigida e ordem, está em [docs/BLOQUEIOS-EXTERNOS-E-ACEITE.md](docs/BLOQUEIOS-EXTERNOS-E-ACEITE.md). Nenhuma dessas lacunas é resolvida por documentação.
