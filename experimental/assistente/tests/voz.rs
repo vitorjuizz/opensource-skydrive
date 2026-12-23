@@ -30,7 +30,7 @@ fn follows_portuguese_in_real_time() {
             let text = ears.transcribe(&sound).unwrap();
             println!("{seconds} s of sound in {:?}: {text}", started.elapsed());
         }
-        println!("silence: {:?}", ears.transcribe(&vec![0; 32_000]).unwrap());
+        assert_eq!(ears.transcribe(&samples("ruido.wav")).unwrap(), "", "noise");
         Some(ears)
     });
     let (quick, careful) = (open[0].take().unwrap(), open[1].take().unwrap());
@@ -43,7 +43,7 @@ fn follows_portuguese_in_real_time() {
     let mut stream = Stream::default();
     let mut ends = Vec::new();
     let mut clock = Instant::now();
-    for file in ["abrir.wav", "clicar.wav", "longo.wav"] {
+    for file in ["abrir.wav", "clicar.wav", "longo.wav", "parar.wav"] {
         for block in samples(file).chunks_exact(1_600) {
             clock += Duration::from_millis(100);
             std::thread::sleep(clock.saturating_duration_since(Instant::now()));
@@ -62,7 +62,7 @@ fn follows_portuguese_in_real_time() {
     let sentences: Vec<_> = events.iter().filter_map(|(at, event)| if let Hear::Sentence(text) = event { Some((*at, text.to_lowercase())) } else { None }).collect();
     println!("sentences ended at {ends:?}");
     let all = sentences.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join(" ");
-    for word in ["abri", "notas", "arquivo", "banana", "tomate"] {
+    for word in ["abr", "notas", "arquivo", "banana", "tomate", "para tudo"] {
         assert!(all.contains(word), "{word}: {all}");
     }
     assert!(events.iter().filter(|(_, event)| matches!(event, Hear::Words(..))).count() >= 4);

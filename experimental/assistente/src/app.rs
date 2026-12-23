@@ -262,8 +262,10 @@ fn worker(errands: Receiver<Errand>, window: Sender<ToWindow>, apps: Apps, folde
                 mind.reset();
                 mind.warm();
             }
-            // A refused request may carry a password: it does not go out again.
-            if !person.said.starts_with("Não faço isso") {
+            // A request may carry a password: it does not go out again with the next ones.
+            let private = ["senha", "codigo", "token", "cartao", "cpf", " pin "];
+            let plain = format!(" {} ", normalize(&text));
+            if !person.said.starts_with("Não faço isso") && !private.iter().any(|word| plain.contains(word)) {
                 recent.push(format!("Pessoa: {text}"));
                 if !person.said.is_empty() {
                     recent.push(format!("Você: {}", person.said));

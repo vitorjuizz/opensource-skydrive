@@ -50,10 +50,15 @@ int main(int argc, char ** argv) {
         params.temperature_inc = 0.0f;
         params.greedy.best_of = 1;
         params.beam_search.beam_size = beams;
-        params.max_tokens = 120;
         params.print_progress = params.print_realtime = params.print_timestamps = params.print_special = false;
-        // The engine always looks at 30 s. Looking at less is faster.
-        params.audio_ctx = std::clamp(static_cast<int>(sound.size() / 320) + 128, 384, 1500);
+        // Measured with this version: less context, or no limit of words, makes it
+        // repeat the same words; the hint helps short commands and spoils long ones.
+        const float seconds = sound.size() / 16000.0f;
+        params.audio_ctx = std::clamp(static_cast<int>(seconds * 50) + 220, 512, 1500);
+        params.max_tokens = static_cast<int>(seconds * 7) + 10;
+        if (seconds < 4.0f) {
+            params.initial_prompt = "Abre o Bloco de Notas. Clique em Arquivo. Escreva a mensagem. Pesquise no Google. Salve na área de trabalho.";
+        }
         std::string text;
         if (whisper_full(context, params, sound.data(), static_cast<int>(sound.size())) == 0) {
             for (int i = 0; i < whisper_full_n_segments(context); i++) {

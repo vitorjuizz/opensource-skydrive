@@ -107,6 +107,32 @@ impl Stream {
     }
 }
 
+/// The engine sometimes gets stuck and writes the same words again and again: three
+/// times in a row become one.
+fn once(words: &[&str]) -> String {
+    let same = |a: &str, b: &str| a.trim_matches(|c: char| !c.is_alphanumeric()).eq_ignore_ascii_case(b.trim_matches(|c: char| !c.is_alphanumeric()));
+    let mut out: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let size = (1..=12).find(|size| {
+            let part = &words[i..(i + size).min(words.len())];
+            i + size * 3 <= words.len() && (1..3).all(|turn| part.iter().zip(&words[i + size * turn..]).all(|(a, b)| same(a, b)))
+        });
+        let Some(size) = size else {
+            out.push(words[i]);
+            i += 1;
+            continue;
+        };
+        out.extend(&words[i..i + size]);
+        // The last turn may be cut in the middle.
+        let start = i;
+        while i < words.len() && same(words[i], words[start + (i - start) % size]) {
+            i += 1;
+        }
+    }
+    out.join(" ")
+}
+
 /// Whisper writes notes and known phrases when it hears no words.
 pub fn clean(text: &str) -> String {
     let mut out = String::new();
@@ -121,7 +147,7 @@ pub fn clean(text: &str) -> String {
             _ => {}
         }
     }
-    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let out = once(&out.split_whitespace().collect::<Vec<_>>());
     let lower = out.to_lowercase();
     let invented = ["amara.org", "legendas pela comunidade", "obrigado por assistir", "inscreva-se no canal", "legendas em português"];
     if invented.iter().any(|phrase| lower.contains(phrase)) || !out.chars().any(char::is_alphanumeric) { String::new() } else { out }
@@ -531,6 +557,15 @@ mod tests {
         play(&mut s, 60, 40);
         let ends = play(&mut s, 4_000, 300).iter().filter(|step| **step == Step::Ended).count();
         assert!(ends >= 1 && s.samples.len() <= LONGEST);
+    }
+
+    #[test]
+    fn a_stuck_text_is_said_once() {
+        assert_eq!(clean("Abra o bloco de notas. Abra o bloco de notas. Abra o bloco de notas. Abra o bloco"), "Abra o bloco de notas.");
+        assert_eq!(clean("com o que o que o que o que o"), "com o que");
+        for text in ["muito, muito bom", "Clique em Arquivo.", "ana e bia e ana e bia"] {
+            assert_eq!(clean(text), text);
+        }
     }
 
     #[test]
