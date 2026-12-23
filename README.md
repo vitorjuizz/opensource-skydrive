@@ -56,3 +56,7 @@ Consulte [ARQUITETURA.md](ARQUITETURA.md) e comece pelo Marco 0: contrato de aç
 ## Divisão de trabalho
 
 Consulte [TRIAGEM-CODEX-CLAUDE-MUSE.md](TRIAGEM-CODEX-CLAUDE-MUSE.md) para as três frentes complementares: fundação técnica (Codex), governança/avaliação (Claude) e UX/produto (Muse).
+
+## UX, produto e acessibilidade
+
+Consulte [UX-PRODUTO-ACESSIBILIDADE.md](UX-PRODUTO-ACESSIBILIDADE.md) para fluxos completos, estados do HUD, card de aprovação local, regras de interação, acessibilidade, wireframes/Mermaid, decisões de UX, dúvidas abertas e critérios de teste de usabilidade.
