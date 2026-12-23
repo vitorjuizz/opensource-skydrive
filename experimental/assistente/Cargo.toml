@@ -1,0 +1,50 @@
+# Outside the main workspace on purpose: this app sends real input, and the crates
+# of the core keep their own lock file, audit and rules.
+[package]
+name = "ossk-assistente"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+publish = false
+
+[workspace]
+
+[lib]
+name = "assistente"
+
+[[bin]]
+name = "assistente"
+path = "src/main.rs"
+
+[dependencies]
+ossk-core-types = { path = "../../crates/core-types" }
+ossk-driver-api = { path = "../../crates/driver-api" }
+ossk-policy = { path = "../../crates/policy" }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-driver = { path = "../../crates/windows-driver" }
+windows = { version = "0.101", default-features = false, features = [
+    "std",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media",
+    "Win32_Media_Audio",
+    "Win32_Graphics_Dwm",
+    "Win32_Media_Speech",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+strip = true
+lto = "thin"

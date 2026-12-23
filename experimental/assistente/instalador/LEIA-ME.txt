@@ -1,0 +1,34 @@
+ASSISTENTE OSSK (EXPERIMENTAL)
+
+ANTES DE USAR
+1. Entre no Claude Code ou no Codex com o login do seu plano:
+   - Claude: abra o PowerShell, cole  irm https://claude.ai/install.ps1 | iex
+     Depois digite  claude  e entre com a sua conta.
+   - ChatGPT: instale o Codex e digite  codex login
+2. Abra o Assistente OSSK e clique em Falar. Na primeira vez ele baixa o modelo de voz (190 MB).
+
+COMO USAR
+- Fale ou escreva: "abrir o Bloco de Notas", "clique em Arquivo", "rolar para baixo",
+  "escreva uma lista de compras", "pesquise passagens para Salvador".
+- Ctrl+Alt+V fala sem sair do programa aberto.
+- O Modo cuidadoso pede permissão antes de cada passo. Deixe ligado no começo.
+
+PARA PARAR
+- Esc duas vezes, em qualquer lugar.
+- Mexer no mouse ou apertar uma tecla enquanto ele age.
+- O botão Parar.
+
+O QUE ELE NÃO FAZ
+- Não paga, não compra e não digita senha, código, cartão ou documento.
+- Não funciona em programas abertos como administrador.
+- Só entende o que o programa informa ao Windows como botão, campo ou texto. Jogos,
+  desenhos e alguns programas não informam nada.
+
+PRIVACIDADE
+- A voz vira texto neste computador.
+- Os textos da janela da frente vão para o Claude ou para o ChatGPT quando você faz um pedido.
+  Feche o que for particular. Não use com banco aberto.
+- O assistente não tem servidor próprio e não guarda a conversa.
+
+PARA REMOVER
+Configurações > Aplicativos > Assistente OSSK > Desinstalar. O modelo de voz sai junto.

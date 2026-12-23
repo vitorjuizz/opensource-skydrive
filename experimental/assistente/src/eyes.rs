@@ -1,0 +1,340 @@
+//! The real computer behind `agent::Desktop`. Reading is done by the read-only
+//! driver; menus, which Windows opens as windows without a title, are read here.
+use crate::agent::Desktop;
+use crate::hands;
+use crate::local;
+use ossk_core_types::{Observation, Rect, WindowRef};
+use ossk_driver_api::{DesktopDriver, DriverError};
+use ossk_policy::dictionary::normalize;
+use std::ffi::c_void;
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::BOOL;
+use windows_driver::WindowsDriver;
+use windows_driver::tree::{self, RawNode};
+
+/// Last window in front that is not ours. The window thread keeps it.
+pub static FRONT: AtomicIsize = AtomicIsize::new(0);
+
+pub type Apps = Arc<Mutex<Vec<(String, String)>>>;
+
+/// What the window of this app does while a step runs.
+pub trait Stage {
+    fn mark(&self, place: &Rect);
+    /// Our window covers the target: it moves to another corner.
+    fn step_aside(&self, place: &Rect);
+}
+
+pub struct Computer {
+    driver: WindowsDriver,
+    client: Option<IUIAutomation2>,
+    apps: Apps,
+    started: u64,
+    stage: Box<dyn Stage>,
+}
+
+fn handle(id: &str) -> Option<HWND> {
+    let hex = id.strip_prefix("hwnd-").or(id.strip_prefix("pop-"))?.split('-').next()?;
+    usize::from_str_radix(hex, 16).ok().map(|value| HWND(value as *mut c_void))
+}
+
+fn explain(error: DriverError) -> String {
+    match error {
+        DriverError::WindowNotFound => "a janela fechou ou mudou",
+        DriverError::ElementNotFound => "a tela mudou",
+        DriverError::CapabilityUnavailable("window_changed_during_scan") => "a janela mudou durante a leitura",
+        DriverError::CapabilityUnavailable("window_not_responding") => "o programa não está respondendo",
+        DriverError::CapabilityUnavailable("accessibility_timeout" | "accessibility_busy") => "o programa demorou demais para responder",
+        _ => "o programa não deixou ler os controles",
+    }
+    .into()
+}
+
+impl Computer {
+    /// On the thread that will use it.
+    pub fn new(apps: Apps, stage: Box<dyn Stage>) -> Result<Self, String> {
+        // SAFETY: prepares COM for this thread, which ends with the program.
+        let client = unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            CoCreateInstance::<_, IUIAutomation2>(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()
+        };
+        if let Some(client) = &client {
+            // SAFETY: limits of our own client.
+            unsafe {
+                let _ = client.SetConnectionTimeout(1_000);
+                let _ = client.SetTransactionTimeout(1_000);
+            }
+        }
+        Ok(Self { driver: WindowsDriver::new().map_err(explain)?, client, apps, started: 0, stage })
+    }
+
+    pub fn begin(&mut self, started: u64) {
+        self.started = started;
+    }
+
+    /// Menus and lists that the window opened on top of itself.
+    fn popups(&self, window: &WindowRef) -> Vec<Observation> {
+        let (Some(main), Some(client)) = (handle(&window.id), &self.client) else { return Vec::new() };
+        popup_windows(main).into_iter().filter_map(|popup| read_popup(client, popup)).map(|(id, elements)| Observation { id, window: window.clone(), elements, capabilities: Vec::new() }).collect()
+    }
+
+    fn at_front(&self, window: &WindowRef) -> Result<HWND, String> {
+        let hwnd = handle(&window.id).ok_or("janela desconhecida")?;
+        // SAFETY: asks Windows to bring a window forward and reads which one is.
+        unsafe {
+            if GetForegroundWindow() != hwnd {
+                let _ = SetForegroundWindow(hwnd);
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            if GetForegroundWindow() == hwnd { Ok(hwnd) } else { Err("não consegui trazer a janela para a frente".into()) }
+        }
+    }
+}
+
+impl Desktop for Computer {
+    fn front(&mut self) -> Option<WindowRef> {
+        let prefix = format!("hwnd-{:x}-", FRONT.load(Ordering::Relaxed) as usize);
+        self.driver.list_windows().ok()?.into_iter().find(|window| window.id.starts_with(&prefix))
+    }
+
+    fn observe(&mut self, window: &WindowRef) -> Result<Observation, String> {
+        let mut result = self.driver.observe(&window.id);
+        // Browsers and new apps start to answer after the first question.
+        for _ in 0..3 {
+            if result.as_ref().is_ok_and(|o| o.elements.len() > 12) || hands::STOP.now() != self.started {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(350));
+            let again = self.driver.observe(&window.id);
+            if again.is_ok() || result.is_err() {
+                result = again;
+            }
+        }
+        let mut observation = result.map_err(explain)?;
+        if observation.window.process != window.process {
+            return Err("a janela agora é de outro programa".into());
+        }
+        // What is on top comes first.
+        let mut elements: Vec<_> = self.popups(window).into_iter().flat_map(|popup| popup.elements).collect();
+        elements.append(&mut observation.elements);
+        observation.elements = elements;
+        Ok(observation)
+    }
+
+    fn locate(&mut self, observation: &Observation, index: usize) -> Result<Rect, String> {
+        let wanted = observation.elements.get(index).ok_or("alvo desconhecido")?;
+        let (root, found) = if wanted.id.starts_with("pop-") {
+            let popup = handle(&wanted.id).ok_or("alvo desconhecido")?;
+            let elements = self.client.as_ref().and_then(|client| read_popup(client, popup)).map(|(_, elements)| elements).ok_or("o menu fechou")?;
+            (popup, elements)
+        } else {
+            let now = self.driver.observe(&observation.window.id).map_err(explain)?;
+            if now.window.process != observation.window.process {
+                return Err("a janela agora é de outro programa".into());
+            }
+            (handle(&observation.window.id).ok_or("janela desconhecida")?, now.elements)
+        };
+        // It may have moved, but has to be the same control with the same words.
+        let element = found.into_iter().find(|e| e.id == wanted.id && e.role == wanted.role && e.name == wanted.name).ok_or("a tela mudou")?;
+        let (x, y) = hands::center(&element.bounds);
+        if hands::window_at(x, y) != root {
+            self.stage.step_aside(&element.bounds);
+            // SAFETY: as in `at_front`.
+            unsafe {
+                let _ = SetForegroundWindow(root);
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            if hands::window_at(x, y) != root {
+                return Err("o alvo está coberto ou fora da tela".into());
+            }
+        }
+        self.stage.mark(&element.bounds);
+        Ok(element.bounds)
+    }
+
+    fn click(&mut self, _: &WindowRef, place: &Rect, double: bool) -> Result<(), String> {
+        let (x, y) = hands::center(place);
+        let root = hands::window_at(x, y);
+        hands::click(self.started, place, double, || hands::window_at(x, y) == root)
+    }
+
+    fn type_text(&mut self, window: &WindowRef, text: &str) -> Result<(), String> {
+        let hwnd = self.at_front(window)?;
+        // SAFETY: only reads which window is in front.
+        hands::type_text(self.started, text, || unsafe { GetForegroundWindow() } == hwnd)
+    }
+
+    fn key(&mut self, window: &WindowRef, keys: &str) -> Result<(), String> {
+        self.at_front(window)?;
+        hands::key(self.started, keys)
+    }
+
+    fn scroll(&mut self, window: &WindowRef, down: bool, amount: u32) -> Result<(), String> {
+        let hwnd = self.at_front(window)?;
+        let mut area = RECT::default();
+        // SAFETY: writes to a local value.
+        unsafe { GetWindowRect(hwnd, &raw mut area) }.map_err(|_| "a janela fechou")?;
+        let place = Rect { x: area.left, y: area.top, width: (area.right - area.left).max(0) as u32, height: (area.bottom - area.top).max(0) as u32 };
+        self.stage.step_aside(&place);
+        hands::scroll(self.started, hands::center(&place), down, amount)
+    }
+
+    fn open_app(&mut self, name: &str) -> Result<String, String> {
+        let app = {
+            let apps = self.apps.lock().map_err(|_| "lista de programas indisponível")?;
+            if apps.is_empty() {
+                return Err("ainda estou carregando a lista de programas".into());
+            }
+            local::choose_app(&apps, name).cloned().ok_or(format!("não achei o programa {name}"))?
+        };
+        start("explorer.exe", &[&format!(r"shell:AppsFolder\{}", app.1)])?;
+        Ok(app.0)
+    }
+
+    fn open_site(&mut self, address: &str) -> Result<(), String> {
+        start(r"System32\rundll32.exe", &["url.dll,FileProtocolHandler", address])
+    }
+
+    fn switch(&mut self, name: &str) -> Result<(), String> {
+        let wanted = normalize(name);
+        let window = self
+            .driver
+            .list_windows()
+            .map_err(explain)?
+            .into_iter()
+            .find(|w| !wanted.is_empty() && !crate::guard::private_window(w) && normalize(&w.title).contains(&wanted))
+            .ok_or("não achei essa janela aberta")?;
+        let hwnd = self.at_front(&window)?;
+        FRONT.store(hwnd.0 as isize, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn settle(&mut self, opened: bool) {
+        let before = FRONT.load(Ordering::Relaxed);
+        let deadline = Instant::now() + Duration::from_secs(if opened { 7 } else { 0 });
+        while Instant::now() < deadline && FRONT.load(Ordering::Relaxed) == before && hands::STOP.now() == self.started {
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        std::thread::sleep(Duration::from_millis(if opened { 900 } else { 380 }));
+    }
+}
+
+fn system(program: &str) -> PathBuf {
+    std::env::var_os("SYSTEMROOT").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into()).join(program)
+}
+
+fn start(program: &str, args: &[&str]) -> Result<(), String> {
+    Command::new(system(program)).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ()).map_err(|_| "não consegui abrir".into())
+}
+
+/// Programs of the Start menu, including the ones from the Store.
+pub fn load_apps(apps: &Apps) {
+    let script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | ForEach-Object { $_.Name + \"`t\" + $_.AppID }";
+    let output =
+        Command::new(system(r"System32\WindowsPowerShell\v1.0\powershell.exe")).args(["-NoProfile", "-NonInteractive", "-Command", script]).creation_flags(0x0800_0000).stdin(Stdio::null()).output();
+    if let (Ok(output), Ok(mut apps)) = (output, apps.lock()) {
+        *apps = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.trim_start_matches('\u{feff}').split_once('\t'))
+            .map(|(name, id)| (name.trim().to_string(), id.trim().to_string()))
+            .collect();
+    }
+}
+
+fn popup_windows(main: HWND) -> Vec<HWND> {
+    unsafe extern "system" fn collect(hwnd: HWND, list: LPARAM) -> BOOL {
+        // SAFETY: the vector below is alive during EnumWindows, on this thread.
+        unsafe { &mut *(list.0 as *mut Vec<HWND>) }.push(hwnd);
+        true.into()
+    }
+    let mut all: Vec<HWND> = Vec::new();
+    let mut owner = 0;
+    // SAFETY: see `collect`. The other calls only read the state of windows.
+    unsafe {
+        let _ = EnumWindows(Some(collect), LPARAM(&raw mut all as isize));
+        GetWindowThreadProcessId(main, Some(&raw mut owner));
+    }
+    all.into_iter()
+        .filter(|hwnd| {
+            let (mut pid, mut cloaked, mut area) = (0, 0_u32, RECT::default());
+            // SAFETY: writes to local values of the right size.
+            unsafe {
+                GetWindowThreadProcessId(*hwnd, Some(&raw mut pid));
+                pid == owner
+                    && *hwnd != main
+                    && IsWindowVisible(*hwnd).as_bool()
+                    && GetWindowTextLengthW(*hwnd) == 0
+                    && DwmGetWindowAttribute(*hwnd, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4).is_ok()
+                    && cloaked == 0
+                    && GetWindowRect(*hwnd, &raw mut area).is_ok()
+                    && area.right - area.left > 30
+                    && area.bottom - area.top > 16
+                    && WINDOW_EX_STYLE(GetWindowLongPtrW(*hwnd, GWL_EXSTYLE) as u32) & WS_EX_TRANSPARENT == WINDOW_EX_STYLE(0)
+            }
+        })
+        .take(4)
+        .collect()
+}
+
+fn read_popup(client: &IUIAutomation2, popup: HWND) -> Option<(String, Vec<ossk_core_types::AccessibleElement>)> {
+    // SAFETY: asks UI Automation for a copy of the small tree of this window.
+    let root = unsafe {
+        let cache = client.CreateCacheRequest().ok()?;
+        for property in [UIA_ControlTypePropertyId, UIA_NamePropertyId, UIA_BoundingRectanglePropertyId, UIA_IsPasswordPropertyId, UIA_IsOffscreenPropertyId] {
+            cache.AddProperty(property).ok()?;
+        }
+        cache.SetTreeScope(TreeScope_Subtree).ok()?;
+        client.ElementFromHandleBuildCache(popup, &cache).ok()?
+    };
+    let mut left = 400;
+    let (mut elements, _) = tree::convert(&copy(&root, 0, &mut left));
+    let prefix = format!("pop-{:x}", popup.0 as usize);
+    for element in &mut elements {
+        element.id = format!("{prefix}-{}", element.id);
+    }
+    // A shadow or an empty frame is not a menu.
+    elements.iter().any(|e| !e.name.is_empty()).then_some((prefix, elements))
+}
+
+fn copy(element: &IUIAutomationElement, depth: u32, left: &mut u32) -> RawNode {
+    // SAFETY: reads what is already copied to this process.
+    unsafe {
+        let password = element.CachedIsPassword().ok().map(|value| value.as_bool());
+        let mut node = RawNode {
+            runtime_id: Vec::new(),
+            control_type: element.CachedControlType().map_or(0, |kind| kind.0),
+            name: None,
+            bounds: element.CachedBoundingRectangle().ok().map(|r| [r.left, r.top, r.right, r.bottom]),
+            is_password: password,
+            is_offscreen: element.CachedIsOffscreen().ok().map(|value| value.as_bool()),
+            children: Vec::new(),
+        };
+        if password != Some(false) {
+            return node;
+        }
+        node.name = element.CachedName().ok().map(|name| String::from_utf16_lossy(&name));
+        if depth < 12 {
+            if let Ok(children) = element.GetCachedChildren() {
+                for index in 0..children.Length().unwrap_or(0) {
+                    if *left == 0 {
+                        break;
+                    }
+                    *left -= 1;
+                    if let Ok(child) = children.GetElement(index) {
+                        node.children.push(copy(&child, depth + 1, left));
+                    }
+                }
+            }
+        }
+        node
+    }
+}

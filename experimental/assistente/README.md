@@ -1,0 +1,34 @@
+# Assistente OSSK (experimental)
+
+Programa para Windows que ouve em português, lê os controles da janela da frente e clica, digita, rola e abre programas. Quem decide os passos é o Claude Code ou o Codex já instalado no computador, com o login do plano da pessoa.
+
+**Exceção autorizada pelo mantenedor em 22 dez 2026, para uso no próprio computador.** Ele age antes de os gates G1 a G3 terminarem. Fica fora do workspace principal: o núcleo, a policy e o driver continuam só com leitura e guia. Não é versão pública nem prova de segurança.
+
+## Barreiras
+
+O modelo só propõe. O código em `src/guard.rs` decide:
+
+| Situação | Resultado |
+|---|---|
+| pagamento, compra, banco reconhecido, senha, código, cartão, documento | nunca |
+| enviar, publicar, apagar, instalar, confirmar, botão sem nome, terminal | cartão de permissão |
+| Modo cuidadoso, ligado de fábrica | cartão antes de cada passo |
+| cartão respondido por outro programa, por voz ou depois de 30 s | não |
+
+- Esc duas vezes para tudo. Enquanto ele age, mexer no mouse ou apertar uma tecla também para.
+- A cada passo o alvo é lido de novo e precisa ter o mesmo papel, o mesmo nome e estar visível.
+- Texto da tela vai ao modelo como dado. Mesmo que o modelo obedeça a uma página maliciosa, as barreiras acima continuam.
+- Claude Code só é aceito com login do plano, sem ferramentas e sem MCP; o Codex, com login do ChatGPT, em sandbox de leitura e sem ferramentas. Chave de API é recusada.
+
+## Limites conhecidos
+
+- As listas de palavras não cobrem tudo. Banco em navegador só é reconhecido pelo título da janela.
+- Programas como administrador, jogos e telas sem acessibilidade não funcionam.
+- O instalador não tem assinatura digital.
+- Distribuir a rota com Claude a outras pessoas depende da L-15 e da L-25.
+
+## Montar e testar
+
+`instalador/montar.sh <pasta>` monta o instalador no Linux. O workflow `assistente experimental` instala em um Windows real, usa um substituto do modelo, confere clique, digitação, menu, navegador, recusas, cartão e parada, transcreve áudio em português e desinstala.
+
+Ainda sem teste: microfone físico, conta real do Claude e do ChatGPT, vários monitores e escalas de tela.

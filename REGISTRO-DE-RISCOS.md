@@ -200,3 +200,14 @@ A seção 5 atribui ao fim de ramo da UI Automation o comportamento de falha fec
 |---|---|---|---|---|
 | L-29 | Quem escreveu o código do G0 escreveu os testes | falta revisão independente | Codex ou outra pessoa | G0 |
 | L-30 | Exclusão de aplicativo olha só o nome do executável | banco e senha em página de navegador não são barrados | Codex | G2 |
+
+## 7. Assistente experimental com controle real — 23 dez 2026
+
+As seções anteriores foram mantidas. O mantenedor pediu, em 22 dez 2026, uma versão instalável com voz e controle para usar no próprio computador, antes do fim dos gates. Ela está em [experimental/assistente](experimental/assistente/README.md), fora do workspace principal. **Nenhum gate foi fechado nem dispensado para o produto.**
+
+| ID | Risco | Controle | Teste | Responsável | Bloqueia |
+|---|---|---|---|---|---|
+| L-31 | Clique ou texto no lugar errado, com efeito real | nova leitura do alvo, conferência da janela, Modo cuidadoso, parada por Esc, mouse ou tecla | `testes/windows.ps1` e `tests/agent.rs` | Mantenedor | distribuição |
+| L-32 | Página ou programa tenta comandar o modelo | regras em código depois do modelo; envio, exclusão e instalação pedem gesto físico | `tests/agent.rs` | Mantenedor | distribuição |
+| L-33 | Textos da janela da frente seguem para o provedor do plano | aviso na primeira abertura, ocultação de segredos reconhecidos, recusa em bancos reconhecidos | testes de `plan.rs` e `guard.rs`; cobertura parcial | Mantenedor | distribuição |
+| L-34 | Instalador sem assinatura e modelo de voz baixado da internet | instalação por usuário, sem administrador; SHA-256 fixo no modelo | `tests/voz.rs` | Mantenedor | distribuição |
