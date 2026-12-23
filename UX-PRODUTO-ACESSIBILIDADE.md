@@ -404,7 +404,7 @@ acompanham sempre a cor.
 │ Consequência: Ana poderá ler a mensagem. Não dá para         │
 │ desfazer depois do envio.                                    │
 │ Contexto: você pediu “prepare e me mostre antes de enviar”.  │
-│ Tempo para decidir: 45 segundos                              │
+│ Tempo para decidir: 30 segundos                              │
 │                                                              │
 │ [ Negar ]                         [ Permitir uma vez ]       │
 │ Se o tempo acabar, nada será enviado.                        │
@@ -413,13 +413,15 @@ acompanham sempre a cor.
 
 Campos obrigatórios:
 
-- **Tipo em destaque:** enviar, apagar, comprar, instalar, publicar,
+- **Tipo em destaque:** enviar, apagar, instalar, publicar,
   alterar permissão, mover arquivo ou outra ação sensível.
 - **Ação proposta:** verbo + objeto, sem eufemismo.
 - **Alvo:** pessoa, arquivo, item, valor, app e janela, conforme o caso.
 - **Consequência:** o que muda, quem é afetado e se dá para desfazer.
 - **Contexto:** pedido original resumido e por que a aprovação é necessária.
-- **Tempo restante:** contagem legível, sem urgência manipulativa.
+- **Tempo restante:** contagem legível, sem urgência manipulativa. São 30 s,
+  ou até 120 s com o ajuste de acessibilidade, conforme
+  [APROVACAO-LOCAL.md](APROVACAO-LOCAL.md).
 - **Permitir uma vez** e **Negar**, com peso visual equilibrado.
 - Frase de segurança: “Se você negar ou o tempo acabar, nada será feito.”
 
@@ -429,7 +431,7 @@ Campos obrigatórios:
 |---|---|---|
 | Envio | **Enviar mensagem/e-mail** | Destinatário, app, prévia resumida e se pode desfazer |
 | Exclusão | **Apagar item** | Nome, local, quantidade, lixeira/recuperação e irreversibilidade |
-| Compra | **Confirmar compra** | Produto, loja, valor total, forma de pagamento mascarada e recorrência |
+| Compra ou pagamento | **Pagamentos não são feitos por aqui** | Não é card de aprovação: só informa o bloqueio. “Não faço compras nem pagamentos. Parei aqui e nada foi pago.” Botões: **Entendi** e **Encerrar tarefa** |
 | Instalação | **Instalar programa** | Nome, origem, permissões relevantes e reinício, se houver |
 | Publicação | **Publicar conteúdo** | Onde será visível, para quem e prévia |
 | Alteração sensível | **Alterar configuração/permissão** | Valor atual, novo valor e quem ganha/perde acesso |
@@ -440,7 +442,7 @@ Campos obrigatórios:
 
 - Nunca usar “OK”, “Continuar” ou “Sim” como botão principal de ação
   consequencial. O botão diz o que autoriza: **Permitir enviar uma vez**,
-  **Permitir apagar uma vez**, **Permitir comprar uma vez**.
+  **Permitir apagar uma vez**, **Permitir instalar uma vez**.
 - **Negar** não é escondido, menor, cinza ilegível ou formulado como perda:
   nada de “Não, prefiro perder esta oportunidade”.
 - Não pré-selecionar **Permitir**. Enter acidental não aprova.
@@ -680,7 +682,8 @@ sequenceDiagram
 3. **Aprovação é específica e de uso único.** Botão nomeia a ação; negar e
    expirar têm o mesmo resultado seguro: nada acontece.
 4. **Voz não aprova consequência.** Falar pode pedir, corrigir e parar; o
-   card local decide envio, exclusão, compra, instalação e alteração sensível.
+   card local decide envio, exclusão, instalação e alteração sensível.
+   Pagamento é sempre bloqueado.
 5. **Escopo sempre nomeado.** App/janela ou tela inteira aparecem no HUD;
    microfone e serviço externo também.
 6. **Uma sessão para texto e voz.** Trocar de canal não duplica tarefa nem
@@ -689,7 +692,7 @@ sequenceDiagram
    sucesso nem tentativa automática repetida.
 8. **Retomada observa de novo.** Continuar não repete a última ação.
 9. **Relatório final separa feito e não feito.** Especialmente salvar,
-   enviar, apagar, comprar e instalar.
+   enviar, apagar e instalar.
 10. **Acessibilidade define o desenho.** Cor nunca é o único sinal; teclado,
     leitor de tela, escala alta e redução de movimento são requisitos de
     aceite.
@@ -706,14 +709,15 @@ sequenceDiagram
 3. Qual atalho global padrão evita conflito nos apps mais comuns sem esconder
    `Esc Esc`?
 4. Quanto tempo padrão o card de aprovação deve ficar aberto para leitura
-   confortável, incluindo leitor de tela?
+   confortável, incluindo leitor de tela? Ponto de partida: 30 s, ou até
+   120 s com ajuste de acessibilidade.
 5. Em quais ações reversíveis o modo **Agir no que dá para desfazer** pode
    operar sem card, por categoria de app e escopo?
 6. Como mostrar prévia de mensagem/arquivo sem expor conteúdo sensível no
    HUD, no relatório ou para serviço externo?
 7. Quais vozes em português brasileiro estarão disponíveis localmente e com
    quais licenças?
-8. Como indicar custo ou consumo de serviço externo sem transformar o HUD em
+8. Como indicar o uso da cota do plano, sem cobrança nova, sem transformar o HUD em
    painel financeiro?
 9. Qual é o comportamento ideal quando há vários monitores e a janela muda
    de tela durante a tarefa?
