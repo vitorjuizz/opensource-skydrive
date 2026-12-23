@@ -10,6 +10,7 @@ dependencies = [
  "ossk-driver-api",
  "ossk-policy",
  "ossk-simulator",
+ "windows-driver",
 ]
 
 [[package]]
