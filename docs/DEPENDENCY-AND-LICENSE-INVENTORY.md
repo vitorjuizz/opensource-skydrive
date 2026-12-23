@@ -32,3 +32,19 @@ Antes de adicionar uma dependência:
 6. Rejeitar dependências que habilitem input, rede ou coleta de dados fora da capability declarada.
 
 A auditoria automatizada é complementar: licença, procedência e superfície de privilégio exigem revisão humana.
+
+## Complemento: crate `windows-driver`
+
+Com o `windows-driver`, o `Cargo.lock` passa a ter 11 pacotes do crates.io. Isso atualiza a frase "No estado atual" acima.
+
+| Campo | Registro |
+|---|---|
+| Dependência direta | `windows` 0.101.0, só no build para Windows |
+| Transitivas | `windows-collections`, `windows-core`, `windows-future`, `windows-link`, `windows-numerics`, `windows-reference`, `windows-result`, `windows-strings`, `windows-threading`, `windows-time` |
+| Origem e mantenedor | [microsoft/windows-rs](https://github.com/microsoft/windows-rs), Microsoft |
+| Licença | `MIT OR Apache-2.0`, lida no manifesto de cada pacote |
+| Finalidade | listar janelas e ler a UI Automation |
+| Superfície | os módulos de mouse, teclado e clipboard não são compilados; `tests/read_only.rs` confere |
+| Verificação | nome, versão e checksum fixados em `scripts/audit_dependencies.py`; RustSec roda na CI |
+
+`scripts/audit_dependencies.py` antes recusava qualquer pacote externo. Agora aceita só os desta lista e continua recusando os demais. A SBOM do release ainda não existe.

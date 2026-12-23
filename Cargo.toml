@@ -5,6 +5,7 @@ members = [
   "crates/driver-api",
   "crates/simulator",
   "crates/cli",
+  "crates/windows-driver",
 ]
 resolver = "2"
 
