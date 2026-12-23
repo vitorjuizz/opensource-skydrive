@@ -56,9 +56,22 @@ function Ask($text) {
   [void][W]::SendMessage([W]::GetDlgItem((Main), 103), 12, [IntPtr]::Zero, $text)
   [W]::Click([W]::GetDlgItem((Main), 1))
 }
+function Photo {
+  if ($env:OSSK_FOTO) {
+    $script:photos++
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $size = [Windows.Forms.SystemInformation]::VirtualScreen
+    $picture = New-Object Drawing.Bitmap $size.Width, $size.Height
+    [Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
+    $stream = New-Object IO.MemoryStream; $picture.Save($stream, [Drawing.Imaging.ImageFormat]::Jpeg)
+    $text = [Convert]::ToBase64String($stream.ToArray())
+    for ($i = 0; $i -lt $text.Length; $i += 900) { Write-Host "FOTO$script:photos $($text.Substring($i, [math]::Min(900, $text.Length - $i)))" }
+  }
+}
 function Finished { Until { (Log) -match 'Assistente: ' } 60 }
 
 $processes = @()
+$script:photos = 0
 try {
   # A window of PowerShell itself counts as a terminal, where every step needs a card.
   $system = "$env:SYSTEMROOT\System32\WindowsPowerShell\v1.0"
@@ -70,6 +83,9 @@ try {
   [void][W]::PostMessage((Main), 0x111, [IntPtr]110, [IntPtr]::Zero)
   Start-Sleep 3
   Check 'bar is ready' ((Bar) -like '*Fale ou escreva*') (Bar)
+
+  [W]::Click([W]::GetDlgItem((Main), 121)); Start-Sleep 1; Photo
+  [W]::Click([W]::GetDlgItem((Main), 120)); Start-Sleep 1
 
   Front $fixture
   Ask 'clique em Gravar'
@@ -100,6 +116,7 @@ try {
   Start-Sleep 1
   # Every place where the two buttons that allow can be.
   $r = New-Object W+R; [void][W]::GetWindowRect((Card), [ref]$r)
+  Photo
   Check 'card is on the screen, beside the button' ($r.L -gt -30 -and $r.T -gt -30 -and $r.X -lt 1060 -and $r.B -lt 800) "$($r.L),$($r.T),$($r.X),$($r.B)"
   foreach ($x in 209, 371) {
     for ($y = 110; $y -lt $r.B - $r.T - 60; $y += 18) {
@@ -126,15 +143,7 @@ try {
   Ask 'teste: mostrar=Gravar=Clique em Gravar'
   $marks = (Marks).Count
   Check 'shows without touching' ((Finished) -and (Until { (Bar) -like '*Mostrando*' } 5) -and (Marks).Count -eq $marks) "$(Log) $(Bar)"
-  if ($env:OSSK_FOTO) {
-    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-    $size = [Windows.Forms.SystemInformation]::VirtualScreen
-    $picture = New-Object Drawing.Bitmap $size.Width, $size.Height
-    [Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
-    $stream = New-Object IO.MemoryStream; $picture.Save($stream, [Drawing.Imaging.ImageFormat]::Jpeg)
-    $text = [Convert]::ToBase64String($stream.ToArray())
-    for ($i = 0; $i -lt $text.Length; $i += 900) { Write-Host "FOTO $($text.Substring($i, [math]::Min(900, $text.Length - $i)))" }
-  }
+  Photo
 
   $page = Join-Path $work 'pagina.html'; Copy-Item "$PSScriptRoot/pagina.html" $page
   $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"

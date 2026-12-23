@@ -419,6 +419,8 @@ pub fn run() {
         set_status(IDLE);
         draw_bar();
         let _ = ShowWindow(shade, SW_SHOWNOACTIVATE);
+        // Owned by its shadow, the bar is always above it.
+        SetWindowLongPtrW(bar, GWLP_HWNDPARENT, shade.0 as isize);
         raise(bar);
 
         let mut event = MSG::default();
