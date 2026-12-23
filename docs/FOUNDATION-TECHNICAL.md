@@ -41,4 +41,4 @@ O driver entregue é um simulador offline. Ele declara enumeração de janela, o
 
 O próximo driver Windows deve implementar apenas enumeração/observação/UIA e guide-only, preservando a mesma API e os mesmos bloqueios da policy.
 
-Atualização: o crate `windows-driver` implementa essa leitura em janelas reais, sem desenhar na tela. Consulte [WINDOWS-DRIVER.md](WINDOWS-DRIVER.md). O CLI continua no simulador.
+Atualização: o crate `windows-driver` implementa essa leitura em janelas reais, sem desenhar na tela. Consulte [WINDOWS-DRIVER.md](WINDOWS-DRIVER.md). No Windows, `ossk-cli windows` cria somente o driver e mostra suas capabilities reais; os comandos de operação continuam no simulador.
