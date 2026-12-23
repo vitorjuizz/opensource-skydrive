@@ -9,7 +9,9 @@ dependencies = [
  "ossk-core-types",
  "ossk-driver-api",
  "ossk-policy",
+ "ossk-session",
  "ossk-simulator",
+ "windows-driver",
 ]
 
 [[package]]
@@ -28,6 +30,17 @@ name = "ossk-policy"
 version = "0.1.0"
 dependencies = [
  "ossk-core-types",
+]
+
+[[package]]
+name = "ossk-session"
+version = "0.1.0"
+dependencies = [
+ "ossk-core-types",
+ "ossk-driver-api",
+ "ossk-policy",
+ "ossk-simulator",
+ "windows-driver",
 ]
 
 [[package]]

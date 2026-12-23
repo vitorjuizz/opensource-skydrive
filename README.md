@@ -76,6 +76,7 @@ O primeiro driver Windows real, somente leitura, está em [docs/WINDOWS-DRIVER.m
 - [REGISTRO-DE-RISCOS.md](REGISTRO-DE-RISCOS.md): riscos com controle, teste e responsável; lacunas e gates.
 - [docs/AUDITORIA-CARTOES.md](docs/AUDITORIA-CARTOES.md): LowFly, Opensky, Anil Matcha, Valen, Dive Makeup, Skylite e Wingmate.
 - [docs/PROVEDORES-VERIFICACAO.md](docs/PROVEDORES-VERIFICACAO.md): o que é confirmado e incerto no uso de Codex e Claude Code.
+- [docs/G0-RELATORIO.md](docs/G0-RELATORIO.md): suítes executadas, resultados e o que falta para o primeiro gate.
 - [docs/JOURNAL-E-REPLAY-SECURE.md](docs/JOURNAL-E-REPLAY-SECURE.md): requisitos do journal e do replay somente visual.
 
 ## UX, produto e acessibilidade
@@ -92,3 +93,4 @@ Consulte [docs/UX-HUD-E-APROVACOES.md](docs/UX-HUD-E-APROVACOES.md) e o protóti
 - [INSTALACAO-WINDOWS.md](docs/INSTALACAO-WINDOWS.md): execução local de desenvolvimento no Windows; ainda não há instalador para usuário final.
 - [DEPENDENCY-AND-LICENSE-INVENTORY.md](docs/DEPENDENCY-AND-LICENSE-INVENTORY.md): dependências atuais, licença dupla e regra contra incorporação GPL no core.
 - [ROADMAP-PARA-PRIMEIRO-INSTALADOR.md](docs/ROADMAP-PARA-PRIMEIRO-INSTALADOR.md): gates objetivos para o primeiro `.exe`/MSI assinado.
+- [BLOQUEIOS-EXTERNOS-E-ACEITE.md](docs/BLOQUEIOS-EXTERNOS-E-ACEITE.md): recursos, decisões e evidências externos que ainda impedem uma distribuição pública.

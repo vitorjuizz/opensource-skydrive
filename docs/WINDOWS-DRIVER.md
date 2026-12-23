@@ -34,15 +34,26 @@ A versão mínima vem do modo de DPI usado. O teste real rodou só no Windows do
 
 ## Executar
 
-No Windows, com o Rust 1.85.1 do projeto, na raiz do projeto:
+No Windows, com o Rust 1.85.1 do projeto, na raiz do projeto, confirme primeiro o driver compilado:
 
 ```powershell
+cargo run --locked -p ossk-cli -- windows
 cargo run -p windows-driver --example inspect -- doctor
 cargo run -p windows-driver --example inspect -- list
 cargo run -p windows-driver --example inspect -- details JANELA
 cargo run -p windows-driver --example inspect -- observe JANELA
 cargo run -p windows-driver --example inspect -- guide JANELA ALVO
 ```
+
+Pela sessão com policy, que é o caminho recomendado:
+
+```powershell
+cargo run --locked -p ossk-cli -- windows list
+cargo run --locked -p ossk-cli -- windows observe JANELA
+cargo run --locked -p ossk-cli -- windows guide JANELA ALVO
+```
+
+Antes de ler, o CLI mostra a janela e espera a palavra `sim`. Ele recusa rodar sem terminal interativo, para dificultar que outro programa capture os textos. Isso reduz o risco, mas não detém um programa que simule um terminal. Gerenciadores de senha e autenticadores conhecidos não são listados nem lidos; **site de banco no navegador não é detectado**.
 
 `JANELA` é o identificador mostrado por `list`, e `ALVO` é o mostrado por `observe`. O exemplo imprime textos da janela no terminal porque você pediu. Não cole essa saída em issues.
 
@@ -80,7 +91,7 @@ let answer = driver.guide(&observation, &observation.elements[0].id)?;
 | `ElementNotFound` | Alvo inexistente ou alterado desde a observação |
 | `CapabilityUnavailable` | Com o motivo abaixo |
 
-Motivos: `accessibility_tree`, `accessibility_window`, `accessibility_busy`, `accessibility_timeout`, `window_not_responding`, `window_changed_during_scan`, `window_enumeration` e `read_thread`.
+Motivos: `accessibility_tree`, `accessibility_window`, `accessibility_busy`, `accessibility_timeout`, `accessibility_traversal_failed`, `window_not_responding`, `window_changed_during_scan`, `window_enumeration` e `read_thread`. `accessibility_traversal_failed` significa que a UI Automation falhou no meio da árvore; o resultado inteiro é recusado, para que uma árvore parcial nunca pareça completa.
 
 ## Limitações reais
 
@@ -121,12 +132,12 @@ cargo test -p windows-driver --test live_windows -- --ignored
 
 ## O que ainda não funciona
 
-- O `ossk-cli` continua usando o simulador.
-- Não há HUD, contorno na tela, consentimento, exclusão de aplicativos nem escolha visual de janela.
+- `doctor`, `observe`, `guide`, `stop` e `self-check` do `ossk-cli` continuam no simulador. Os comandos `windows ...` usam a janela real.
+- Não há HUD, contorno na tela nem escolha visual de janela. O consentimento é uma pergunta no terminal, não o gesto físico no HUD que a policy pede.
 - Não há captura de imagem, OCR, voz, MCP, daemon ou sinal de takeover físico.
-- A policy não é chamada pelo driver. Quem o usar precisa avaliá-la antes.
-- Faltam testes com vários monitores, escalas de DPI, navegadores, WPF, WinUI, Electron e Windows 10.
-- As suítes AV do [PLANO-DE-AVALIACAO.md](../PLANO-DE-AVALIACAO.md) não foram executadas, e o gate G0 continua aberto.
+- O driver não chama a policy. Quem chama é o crate `ossk-session`, usado pelo CLI. O exemplo `inspect` fala direto com o driver e serve só para desenvolvimento.
+- WinForms, WPF e Edge foram testados. Faltam vários monitores, escalas de DPI, outros navegadores, WinUI, Electron, Windows 10 e Windows 11.
+- Parte das suítes do G0 foi executada; veja [G0-RELATORIO.md](G0-RELATORIO.md). O gate continua aberto.
 
 ## Origem
 

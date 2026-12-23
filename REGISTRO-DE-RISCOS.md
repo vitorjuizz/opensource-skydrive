@@ -164,3 +164,39 @@ Detalhes e links em [docs/AUDITORIA-CARTOES.md](docs/AUDITORIA-CARTOES.md).
 | Novas | L-21 a L-25 |
 
 No G3, as exigências sobre L-08 e L-20 estão atendidas. As demais continuam, e L-22 passa a ser exigida também.
+
+
+## 5. Correção de estado e endurecimento do driver Windows — 22 dez 2026
+
+Este complemento preserva o histórico acima e corrige o estado factual que mudou depois dele.
+
+- O `windows-driver` do [PR #4](https://github.com/vitorjuizz/opensource-skydrive/pull/4) foi integrado à `main` no commit `cf70f1556c5adf6bba1485bd3c18829bd3ca5e84`. Portanto, a frase da seção 4 que o diz “ainda fora da main” está superada.
+- O driver continua somente leitura/guide: não declara nem contém input injection ou listener de rede. O CLI `windows` no Windows constrói apenas esse driver e mostra as capabilities que ele realmente declarou; os outros comandos seguem no simulador.
+- A leitura de árvore agora falha fechada em `accessibility_traversal_failed`: uma falha da UI Automation ao obter filho/irmão não pode mais aparecer como fim normal de ramo ou observação completa.
+
+| ID | Lacuna | Efeito | Responsável | Bloqueia |
+|---|---|---|---|---|
+| L-26 | Faltam testes de janela real em monitor único/múltiplo, DPI, app elevado, navegador, WPF, WinUI e Electron | a cobertura atual não demonstra comportamento em provedores e hardwares reais | Mantenedor + Codex | G0/G1 conforme suíte |
+| L-27 | O CLI ainda não expõe `list`, `observe` e `guide` reais com HUD/consentimento local | evitar que uma ferramenta de desenvolvimento de leitura seja apresentada como produto | Codex | G0 |
+| L-28 | Certificado de assinatura, identidade de release, bancada física, relato privado de vulnerabilidade, nome e revisão jurídica dependem de recurso ou decisão externa | não é possível afirmar distribuição pública, instalação para usuário final ou conformidade | Mantenedor | G3 |
+
+O plano de fechamento, com evidência exigida e ordem, está em [docs/BLOQUEIOS-EXTERNOS-E-ACEITE.md](docs/BLOQUEIOS-EXTERNOS-E-ACEITE.md). Nenhuma dessas lacunas é resolvida por documentação.
+
+## 6. Suítes do G0 e sessão com policy — 22 dez 2026
+
+As seções anteriores foram mantidas. Evidência completa em [docs/G0-RELATORIO.md](docs/G0-RELATORIO.md). **O G0 continua aberto**, e as caixas da seção 3 só o mantenedor marca.
+
+| ID | Situação nova | O que falta |
+|---|---|---|
+| L-01 | AV-POL-01 a AV-POL-07, AV-PLN-05, AV-PLN-06 e AV-PRI-05 executadas; AV-UIA-05 e AV-PRI-01 parciais | demais suítes |
+| L-17 | nova bateria: 10.000 casos com dica falsa, 0 rebaixamento | aceite do mantenedor |
+| L-18 | a policy já lê rótulo, papel, processo, texto, janela e dicionário | o driver ainda não fornece todos os sinais; bloqueia só G1 |
+| L-26 | WPF e Edge testados | WinUI, Electron, outros navegadores, app elevado, DPI, vários monitores e Windows de uso comum |
+| L-27 | `ossk-cli windows list`, `observe` e `guide` passam pela sessão e perguntam no terminal | HUD e consentimento por gesto físico |
+
+A seção 5 atribui ao fim de ramo da UI Automation o comportamento de falha fechada. A primeira versão desse conserto recusaria toda leitura real; a corrigida está descrita no relatório.
+
+| ID | Lacuna | Efeito | Responsável | Bloqueia |
+|---|---|---|---|---|
+| L-29 | Quem escreveu o código do G0 escreveu os testes | falta revisão independente | Codex ou outra pessoa | G0 |
+| L-30 | Exclusão de aplicativo olha só o nome do executável | banco e senha em página de navegador não são barrados | Codex | G2 |

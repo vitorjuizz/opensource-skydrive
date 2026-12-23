@@ -18,13 +18,13 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.85.1 --profile minimal --component clippy,rustfmt
-      - run: cargo +1.85.1 fmt --check -p ossk-cli -p windows-driver
+      - run: cargo +1.85.1 fmt --check -p ossk-cli -p ossk-session -p windows-driver
       - run: cargo +1.85.1 clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo +1.85.1 test --workspace --locked
       - run: python scripts/validate_schemas.py
@@ -34,19 +34,35 @@ jobs:
       - name: windows-driver on a real window
         if: runner.os == 'Windows'
         run: cargo +1.85.1 test --locked -p windows-driver --test live_windows -- --ignored --nocapture
-      - name: windows-driver binary has no input, clipboard or socket import
+      - run: cargo +1.85.1 build --release --locked -p ossk-cli
+      - name: binaries have no input, clipboard or network import
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           cargo +1.85.1 build --release --locked -p windows-driver --example inspect
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $bytes = [IO.File]::ReadAllBytes("target/release/examples/inspect.exe")
-          $text = [Text.Encoding]::ASCII.GetString($bytes)
-          if ($text -notmatch 'EnumWindows') { throw 'the check does not see the imports' }
-          foreach ($name in 'SendInput','mouse_event','keybd_event','SetCursorPos','OpenClipboard','SetClipboardData','PostMessage','SendMessage','SetForegroundWindow','SetWindowsHook','ws2_32','winhttp','wininet') {
-            if ($text -match $name) { throw "forbidden import: $name" }
+          cargo +1.85.1 build --release --locked -p ossk-session --example g0_session
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($file in 'examples/inspect.exe', 'examples/g0_session.exe', 'ossk-cli.exe') {
+            $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("target/release/$file"))
+            if ($text -notmatch 'EnumWindows') { throw "${file}: the check does not see the imports" }
+            foreach ($name in 'SendInput','mouse_event','keybd_event','SetCursorPos','OpenClipboard','SetClipboardData','PostMessage','SendMessage','SetForegroundWindow','SetWindowsHook','ws2_32','winhttp','wininet') {
+              if ($text -match $name) { throw "${file}: forbidden import: $name" }
+            }
+            "${file}: no forbidden import"
           }
-          'no forbidden import'
+      - name: no API adapter or provider login
+        shell: pwsh
+        run: |
+          $suffix = if ($IsWindows) { '.exe' } else { '' }
+          python scripts/check_no_provider.py $(if ($IsWindows) { "target/release/ossk-cli$suffix" })
+      - name: G0 suites on real windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python scripts/check_no_provider.py target/release/examples/g0_session.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/g0_windows.ps1
 
   dependency-audit:
     runs-on: ubuntu-latest

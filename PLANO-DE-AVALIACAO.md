@@ -156,3 +156,7 @@ As fixtures sintéticas em [fixtures/benchmark-v1/windows-observation-cases.json
 Elas fornecem métricas executáveis de precisão em casos resolvidos, abstenção e contexto obsoleto; também cobrem prompt injection visual como dado, janela alterada, parada final, capability ausente e ausência declarada de input/rede. Não substituem AV-UIA, AV-STL, AV-TKO, AV-INJ ou teste de hardware; são a base determinística anterior ao driver Windows real.
 
 A pesquisa de APIs e limites está em [docs/WINDOWS-PLATFORM-RESEARCH.md](docs/WINDOWS-PLATFORM-RESEARCH.md). Hipóteses de desempenho e protocolo de medição estão em [docs/HARDWARE-E-DESEMPENHO.md](docs/HARDWARE-E-DESEMPENHO.md).
+
+## 6. Primeira execução das suítes do G0
+
+A frase "Nenhum teste abaixo foi executado ainda", no início, valia até 22 dez 2026. Os resultados estão em [docs/G0-RELATORIO.md](docs/G0-RELATORIO.md), com N, ambiente, falhas e comando para repetir. Suíte que não aparece lá continua sem execução.

@@ -254,11 +254,11 @@ impl Reader {
         // SAFETY: a handle that is no longer a window makes the call fail.
         let root = unsafe { self.client.ElementFromHandleBuildCache(hwnd, &self.cache) }.map_err(|_| DriverError::CapabilityUnavailable("accessibility_window"))?;
         let mut limits = Limits { nodes: MAX_NODES, deadline: Instant::now() + SCAN_BUDGET, truncated: false };
-        let root = self.node(&root, 0, &mut limits);
+        let root = self.node(&root, 0, &mut limits)?;
         Ok(Scan { root, truncated: limits.truncated })
     }
 
-    fn node(&self, element: &IUIAutomationElement, depth: usize, limits: &mut Limits) -> RawNode {
+    fn node(&self, element: &IUIAutomationElement, depth: usize, limits: &mut Limits) -> Result<RawNode, DriverError> {
         // SAFETY: reads properties already copied to this process.
         let mut node = unsafe {
             RawNode {
@@ -273,25 +273,38 @@ impl Reader {
         };
         // A protected field, or one that may be, gives neither name nor children.
         if node.is_password != Some(false) {
-            return node;
+            return Ok(node);
         }
         // SAFETY: as above.
         node.name = unsafe { element.CachedName() }.ok().map(|name| String::from_utf16_lossy(&name));
         if depth >= MAX_DEPTH {
             limits.truncated = true;
-            return node;
+            return Ok(node);
         }
-        // SAFETY: reads the next element. An error also means that there is none.
-        let mut next = unsafe { self.walker.GetFirstChildElementBuildCache(element, &self.cache) };
-        while let Ok(child) = next {
+        let mut next = self.first_child(element)?;
+        while let Some(child) = next {
             if !limits.take() {
                 break;
             }
-            node.children.push(self.node(&child, depth + 1, limits));
-            // SAFETY: as above.
-            next = unsafe { self.walker.GetNextSiblingElementBuildCache(&child, &self.cache) };
+            node.children.push(self.node(&child, depth + 1, limits)?);
+            next = self.next_sibling(&child)?;
         }
-        node
+        Ok(node)
+    }
+
+    /// A branch ending normally is represented by a null UIA element.
+    /// Every other provider failure is an incomplete, unsafe observation and must
+    /// make the whole scan fail rather than look like a complete tree.
+    fn first_child(&self, element: &IUIAutomationElement) -> Result<Option<IUIAutomationElement>, DriverError> {
+        // SAFETY: reads the next element and the cached properties only.
+        let result = unsafe { self.walker.GetFirstChildElementBuildCache(element, &self.cache) };
+        traversal_element(result)
+    }
+
+    fn next_sibling(&self, element: &IUIAutomationElement) -> Result<Option<IUIAutomationElement>, DriverError> {
+        // SAFETY: reads the next element and the cached properties only.
+        let result = unsafe { self.walker.GetNextSiblingElementBuildCache(element, &self.cache) };
+        traversal_element(result)
     }
 
     fn runtime_id(&self, element: &IUIAutomationElement) -> Vec<i32> {
@@ -317,6 +330,17 @@ impl Reader {
     }
 }
 
+/// The end of a branch is a success code without an element: the `windows` crate
+/// turns the null pointer into an error whose code is still `S_OK`. Any failure
+/// code means that the tree is incomplete.
+fn traversal_element(result: windows::core::Result<IUIAutomationElement>) -> Result<Option<IUIAutomationElement>, DriverError> {
+    match result {
+        Ok(element) => Ok(Some(element)),
+        Err(error) if error.code().is_ok() => Ok(None),
+        Err(_) => Err(DriverError::CapabilityUnavailable("accessibility_traversal_failed")),
+    }
+}
+
 struct Limits {
     nodes: usize,
     deadline: Instant,
@@ -330,5 +354,22 @@ impl Limits {
         }
         self.nodes -= 1;
         true
+    }
+}
+
+#[cfg(test)]
+mod traversal_tests {
+    use super::traversal_element;
+    use ossk_driver_api::DriverError;
+    use windows::core::{Error, HRESULT};
+
+    #[test]
+    fn only_a_success_code_is_the_end_of_a_branch() {
+        assert!(matches!(traversal_element(Err(Error::empty())), Ok(None)));
+        // E_FAIL, E_ACCESSDENIED, UIA_E_ELEMENTNOTAVAILABLE and RPC_E_SERVERFAULT.
+        for code in [0x8000_4005_u32, 0x8007_0005, 0x8004_0201, 0x8001_0105] {
+            let failed = traversal_element(Err(Error::from_hresult(HRESULT(code as i32))));
+            assert!(matches!(failed, Err(DriverError::CapabilityUnavailable("accessibility_traversal_failed"))));
+        }
     }
 }

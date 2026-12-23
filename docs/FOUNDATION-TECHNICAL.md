@@ -41,4 +41,14 @@ O driver entregue é um simulador offline. Ele declara enumeração de janela, o
 
 O próximo driver Windows deve implementar apenas enumeração/observação/UIA e guide-only, preservando a mesma API e os mesmos bloqueios da policy.
 
-Atualização: o crate `windows-driver` implementa essa leitura em janelas reais, sem desenhar na tela. Consulte [WINDOWS-DRIVER.md](WINDOWS-DRIVER.md). O CLI continua no simulador.
+Atualização: o crate `windows-driver` implementa essa leitura em janelas reais, sem desenhar na tela. Consulte [WINDOWS-DRIVER.md](WINDOWS-DRIVER.md). No Windows, `ossk-cli windows` mostra as capabilities reais, e `windows list`, `observe` e `guide` leem uma janela real.
+
+## Complemento: sessão e classificador
+
+- `session`: uma sessão por usuário, uma janela escolhida por vez, limites, parada definitiva e um evento com três identificadores por pedido. Todo pedido passa pela policy antes do driver. Os eventos ficam só em memória; ainda não há journal.
+- `policy::risk`: classifica pelos sinais S-01 a S-11 e S-13 da [policy matrix](../POLICY-MATRIX.md). A S-12, repetição, está em `policy::limits`. Só A0 e A1 executam, e nenhuma configuração muda isso.
+- `policy::dictionary`: termos de risco em português e inglês, com acento, maiúscula, letra invisível e letra de outro alfabeto.
+- `policy::scope`: só a janela escolhida. Pasta e domínio não têm operação nesta etapa e são sempre recusados.
+- `schemas/v1/error.schema.json` ganhou quatro códigos: `out_of_scope`, `app_excluded`, `class_not_enabled` e `session_paused`. Leitor antigo que valide a lista precisa ser atualizado.
+
+Diferença proposital: clique sem outro sinal é A4, mais restritivo que a S-01.
