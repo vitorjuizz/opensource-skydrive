@@ -80,7 +80,9 @@ try {
   Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
   foreach ($title in $titles) {
     $root = [Windows.Automation.AutomationElement]::RootElement.FindFirst('Children', (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty, $title)))
-    $button = $root.FindFirst('Descendants', (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty, 'Salvar')))
+    $named = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty, 'Salvar')
+    $isButton = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
+    $button = $root.FindFirst('Descendants', (New-Object Windows.Automation.AndCondition ($named, $isButton)))
     $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
   }
   Start-Sleep 3
