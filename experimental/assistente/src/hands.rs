@@ -162,6 +162,20 @@ pub fn nudge() {
     let _ = send(&[mouse_input(0, 0, 0, MOUSE_EVENT_FLAGS(0))]);
 }
 
+/// After a click in a card the hand still moves. Taking the mouse then would look
+/// like the person taking it back.
+pub fn rest() {
+    let until = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < until {
+        // SAFETY: only reads the clock that the hooks use.
+        let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
+        if now.wrapping_sub(TOUCH.load(Ordering::Relaxed) as u32) > 450 {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
 pub fn taken() -> bool {
     TAKEN.load(Ordering::Relaxed)
 }

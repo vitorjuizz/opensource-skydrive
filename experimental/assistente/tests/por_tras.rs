@@ -103,7 +103,7 @@ impl Desktop for Room {
         self.windows.clone()
     }
     fn profiles(&mut self) -> Vec<Profile> {
-        [("Default", "Trabalho"), ("Profile 1", "João Vitor"), ("Profile 2", "Loja")].map(|(folder, name)| Profile { folder: folder.into(), name: name.into() }).into()
+        [("Default", "Trabalho"), ("Profile 1", "João Vitor"), ("Profile 2", "Loja")].map(|(folder, name)| Profile { folder: folder.into(), name: name.into(), also: vec![] }).into()
     }
     fn monitors(&mut self) -> Vec<Monitor> {
         [(1, 0), (2, 800)]

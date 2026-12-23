@@ -444,7 +444,17 @@ impl<'a> Task<'a> {
 
     fn open_profile(&mut self, name: &str, request: &Request, address: Option<&str>) -> Result<String, Local> {
         let profiles = self.desktop.profiles();
-        let profile = match places::find_profile(name, &profiles) {
+        // "Trabalho" is what the button says of the one that is open.
+        let same = |a: &str, b: &str| a.replace(' ', "") == b.replace(' ', "");
+        let open = match places::find_window(&format!("perfil {name}"), &self.desktop.windows(), &profiles).first() {
+            Found::One(window) => profiles.iter().find(|p| window.profile.as_ref().is_some_and(|folder| same(folder, &p.folder))).cloned(),
+            _ => None,
+        };
+        let found = match (open, places::find_profile(name, &profiles)) {
+            (Some(profile), Found::One(_)) => Found::One(profile),
+            (_, found) => found,
+        };
+        let profile = match found {
             Found::One(profile) => profile,
             Found::Many(list) => return Err(self.ask_which(request, Vec::new(), list, &profiles)),
             Found::None => {
@@ -456,7 +466,7 @@ impl<'a> Task<'a> {
             }
         };
         let windows = self.desktop.windows();
-        if let (Found::One(window), None) = (places::find_window(&format!("perfil {}", profile.name), &windows, &profiles).first(), address) {
+        if let (Some(window), None) = (windows.iter().find(|w| w.profile.as_ref().is_some_and(|folder| same(folder, &profile.folder))).cloned(), address) {
             self.target = Some(window.clone());
             if self.behind {
                 return Ok(format!("{} já está aberto. Continuo por trás.", profile.name));
@@ -629,7 +639,13 @@ impl<'a> Task<'a> {
         loop {
             if let (Some(observation), _) = self.look() {
                 if let Some(index) = find(&observation) {
-                    let result = self.step(&action(format!("e{}", index + 1)), Some(&observation));
+                    let step = action(format!("e{}", index + 1));
+                    let result = self.step(&step, Some(&observation));
+                    // Part of the text may be there already: a second try could repeat it.
+                    if let (Action::Paste { .. }, Outcome::Failed(why)) = (&step, &result) {
+                        let why = if self.desktop.yielded().is_some() { "você mexeu no mouse ou no teclado" } else { why.as_str() };
+                        return Ok(Local::Refused(if self.stopped() { "Parado.".into() } else { format!("Não terminei de colar: {why}. Confira o campo e peça de novo.") }));
+                    }
                     return Ok(self.local(result));
                 }
             }

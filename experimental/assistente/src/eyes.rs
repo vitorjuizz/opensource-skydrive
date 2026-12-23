@@ -194,13 +194,21 @@ impl Desktop for Computer {
         };
         if !reaches(x, y) {
             self.stage.step_aside(&element.bounds);
-            // SAFETY: as in `at_front`.
-            unsafe {
-                let _ = SetForegroundWindow(root);
-            }
-            std::thread::sleep(Duration::from_millis(250));
-            if !reaches(x, y) {
-                return Err("o alvo está coberto ou fora da tela".into());
+            // Some programs take a while to come up after a card closes.
+            let until = Instant::now() + Duration::from_millis(1_500);
+            while !reaches(x, y) {
+                if Instant::now() > until || hands::STOP.now() != self.started {
+                    return Err(match desk::owner(hands::window_at(x, y)) {
+                        Some(program) => format!("o alvo está coberto por {program}"),
+                        None => "o alvo está fora da tela".into(),
+                    });
+                }
+                // SAFETY: as in `at_front`. It changes only the order of the windows.
+                unsafe {
+                    let _ = SetForegroundWindow(root);
+                    let _ = SetWindowPos(root, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS);
+                }
+                std::thread::sleep(Duration::from_millis(150));
             }
         }
         self.stage.mark(&element.bounds);

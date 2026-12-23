@@ -32,13 +32,25 @@ pub struct Window {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
     pub folder: String,
+    /// Other names that the person sees: of the account, or "Trabalho" in the button.
+    pub also: Vec<String>,
     pub name: String,
 }
 
 pub fn profiles(state: &str) -> Vec<Profile> {
     let Ok(state) = serde_json::from_str::<Value>(state) else { return Vec::new() };
     let Some(list) = state["profile"]["info_cache"].as_object() else { return Vec::new() };
-    list.iter().map(|(folder, data)| Profile { folder: folder.clone(), name: data["name"].as_str().filter(|name| !name.is_empty()).unwrap_or(folder).into() }).collect()
+    list.iter()
+        .map(|(folder, data)| {
+            let text = |key: &str| data[key].as_str().filter(|text| !text.is_empty());
+            let mut also: Vec<String> = ["gaia_name", "gaia_given_name", "enterprise_label"].iter().filter_map(|key| text(key)).map(Into::into).collect();
+            // Chrome writes "Trabalho" in the button of an account of a company.
+            if text("hosted_domain").is_some_and(|domain| domain != "NO_HOSTED_DOMAIN") {
+                also.push("Trabalho".into());
+            }
+            Profile { folder: folder.clone(), name: text("name").unwrap_or(folder).into(), also }
+        })
+        .collect()
 }
 
 /// Folder of the profile, from the command that opens the window again or from its
@@ -159,7 +171,13 @@ fn best<T>(list: impl Iterator<Item = (u32, T)>) -> Found<T> {
 
 pub fn find_profile(name: &str, profiles: &[Profile]) -> Found<Profile> {
     let name = name.strip_prefix("perfil ").unwrap_or(name);
-    best(profiles.iter().map(|profile| (fits(name, &profile.name), profile.clone())))
+    best(profiles.iter().map(|profile| (likeness(name, profile), profile.clone())))
+}
+
+/// The name of the profile is worth a little more than the others.
+fn likeness(name: &str, profile: &Profile) -> u32 {
+    let other = profile.also.iter().map(|also| fits(name, also)).max().unwrap_or(0);
+    (fits(name, &profile.name) * 2).max((other * 2).saturating_sub(1))
 }
 
 /// Names that people use for the programs, by file.
@@ -203,7 +221,11 @@ pub fn find_window(name: &str, windows: &[Window], profiles: &[Profile]) -> Foun
         _ => Found::Many(list),
     };
     if let Some(asked) = asked {
-        return match find_profile(&asked, profiles) {
+        // Between two that fit about the same, the one that is open.
+        let open: Vec<Profile> = profiles.iter().filter(|profile| !of(profile).is_empty()).cloned().collect();
+        let top = |list: &[Profile]| list.iter().map(|profile| likeness(&asked, profile)).max().unwrap_or(0);
+        let among = if top(&open) > 0 && top(&open) + 1 >= top(profiles) { &open[..] } else { profiles };
+        return match find_profile(&asked, among) {
             Found::One(profile) => one(of(&profile)),
             Found::Many(profiles) => one(profiles.iter().flat_map(of).collect()),
             Found::None => Found::None,
@@ -278,20 +300,38 @@ pub fn join_lines(mut pieces: Vec<Rect>, area: &Rect) -> Vec<Rect> {
     let bottom = |r: &Rect| r.y + r.height as i32;
     pieces.retain(|r| r.width > 2 && (7..=120).contains(&r.height) && r.y >= area.y && bottom(r) <= bottom(area) && r.x >= area.x - 2 && r.x < area.x + area.width as i32);
     pieces.sort_by_key(|r| (r.y + r.height as i32 / 2, r.x));
-    let mut lines: Vec<Rect> = Vec::new();
+    let mut rows: Vec<(Rect, Vec<Rect>)> = Vec::new();
     for piece in pieces {
         let middle = piece.y + piece.height as i32 / 2;
-        match lines.last_mut().filter(|line| middle >= line.y && middle < bottom(line)) {
-            Some(line) => {
+        match rows.last_mut().filter(|(line, _)| middle >= line.y && middle < bottom(line)) {
+            Some((line, parts)) => {
                 let right = (line.x + line.width as i32).max(piece.x + piece.width as i32);
                 let (top, low) = (line.y.min(piece.y), bottom(line).max(bottom(&piece)));
                 line.x = line.x.min(piece.x);
                 (line.width, line.y, line.height) = ((right - line.x) as u32, top, (low - top) as u32);
+                parts.push(piece);
             }
-            None => lines.push(piece),
+            None => rows.push((piece.clone(), vec![piece])),
         }
     }
-    lines
+    rows.retain_mut(|(line, parts)| !menu(line, parts, area));
+    rows.into_iter().map(|(line, _)| line).collect()
+}
+
+/// Short words far from each other: the bar at the top of a site, not a text.
+fn menu(line: &Rect, parts: &mut [Rect], area: &Rect) -> bool {
+    parts.sort_by_key(|part| part.x);
+    let (mut gaps, mut widest) = (0, 0);
+    let (mut from, mut to) = (line.x, line.x);
+    for part in parts {
+        if part.x - to > line.height as i32 * 3 {
+            gaps += 1;
+            from = part.x;
+        }
+        to = to.max(part.x + part.width as i32);
+        widest = widest.max(to - from);
+    }
+    gaps >= 2 && widest < area.width as i32 * 3 / 10
 }
 
 #[cfg(test)]
@@ -317,6 +357,26 @@ mod tests {
         assert_eq!(profile_folder(Some("Chrome"), None), Some("Default".into()));
         assert_eq!(profile_folder(None, None), None);
         assert!(profiles("nada").is_empty());
+    }
+
+    #[test]
+    fn a_profile_has_the_names_that_the_person_sees() {
+        let list = profiles(
+            r#"{"profile":{"info_cache":{"Default":{"name":"Vértice","gaia_name":"Vértice Guincho","hosted_domain":"vertice.com"},"Profile 1":{"name":"VITOR","gaia_name":"João Vitor Ferreira","hosted_domain":"NO_HOSTED_DOMAIN"},"Profile 2":{"name":"Trabalho"}}}}"#,
+        );
+        let windows = [window(1, "chrome.exe", "G1 - Google Chrome", Some("Default")), window(2, "chrome.exe", "OpenAI - Google Chrome", Some("Profile 1"))];
+        for (name, handle) in [("perfil Trabalho", 1), ("perfil Vértice", 1), ("perfil João Vitor", 2), ("perfil Vitor", 2)] {
+            assert!(matches!(find_window(name, &windows, &list), Found::One(w) if w.handle == handle), "{name}");
+        }
+        assert!(matches!(find_profile("trabalho", &list), Found::One(p) if p.folder == "Profile 2"), "to open, the real name");
+    }
+
+    #[test]
+    fn the_bar_of_a_site_is_not_a_line_to_read() {
+        let area = place(0, 0, 1_440, 700);
+        let bar = [place(170, 10, 44, 18), place(720, 8, 120, 24), place(1_080, 10, 60, 18), place(1_270, 10, 160, 18)];
+        let text = [place(420, 100, 310, 20), place(420, 130, 300, 20)];
+        assert_eq!(join_lines(bar.iter().chain(&text).cloned().collect(), &area), text);
     }
 
     #[test]

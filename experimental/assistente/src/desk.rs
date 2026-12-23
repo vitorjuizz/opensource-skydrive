@@ -121,6 +121,14 @@ fn describe(hwnd: HWND, monitors: &[Monitor]) -> Option<Window> {
     }
 }
 
+/// File of the program that has this window.
+pub fn owner(window: HWND) -> Option<String> {
+    let mut pid = 0;
+    // SAFETY: only reads who has the window.
+    unsafe { GetWindowThreadProcessId(window, Some(&raw mut pid)) };
+    Some(program(pid)).filter(|name| pid != 0 && !name.is_empty())
+}
+
 fn program(pid: u32) -> String {
     let mut path = [0_u16; 1024];
     let mut length = path.len() as u32;

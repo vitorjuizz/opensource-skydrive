@@ -250,6 +250,9 @@ impl Person for Someone {
         let _ = self.window.send(ToWindow::Card(Request { what: question.what.into(), why: question.why.into(), always: question.always.map(Into::into), place: question.place.clone(), answer }));
         // The window closes the card by itself; this limit is a second one.
         let answer = wait.recv_timeout(CARD_TIME + Duration::from_secs(3)).unwrap_or(Answer::No);
+        if answer != Answer::No {
+            hands::rest();
+        }
         if STOP.now() == self.started { answer } else { Answer::No }
     }
     fn news(&mut self) -> Vec<String> {
