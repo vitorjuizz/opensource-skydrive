@@ -14,7 +14,7 @@ fn samples(name: &str) -> Vec<i16> {
 #[test]
 #[ignore = "downloads 190 MB"]
 fn downloads_and_understands_portuguese() {
-    let ears = Ears { program: PathBuf::from(std::env::var_os("OSSK_VOZ").unwrap()).join("whisper-cli.exe"), model: std::env::temp_dir().join("ossk-voz").join(voice::MODEL_NAME) };
+    let ears = Ears { program: PathBuf::from(std::env::var_os("OSSK_VOZ").unwrap()).join("whisper-cli.exe"), model: std::env::temp_dir().join("ossk voz do Vítor").join(voice::MODEL_NAME) };
     if !ears.model.is_file() {
         voice::download(&ears.model, |_| {}, &|| false).unwrap();
     }

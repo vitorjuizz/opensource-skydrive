@@ -65,7 +65,12 @@ jobs:
           $env:OSSK_VOZ = "$env:LOCALAPPDATA/Programs/Assistente OSSK/voz"
           $env:OSSK_AMOSTRAS = "$PWD/testes"
           & "$env:RUNNER_TEMP/entrega/testes/voz.exe" --ignored --nocapture
-          exit $LASTEXITCODE
+          $code = $LASTEXITCODE
+          if ($code) {
+            $model = "$env:TEMP/ossk voz do Vítor/ggml-small-q5_1.bin"
+            foreach ($extra in @(), @('-ac','512'), @('-ac','768'), @('-bs','3'), @('-nth','1'), @('-sns')) { "== $extra"; & "$env:OSSK_VOZ/whisper-cli.exe" -m $model -l pt -f testes/abrir.wav @extra 2>$null }
+          }
+          exit $code
       - name: uninstall
         if: always()
         shell: pwsh

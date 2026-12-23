@@ -52,7 +52,10 @@ function Finished { Until { (Log) -match 'Assistente: ' } 60 }
 
 $processes = @()
 try {
-  $processes += Start-Process powershell -PassThru -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSScriptRoot\janela.ps1`"", '-Marker', "`"$marker`""
+  # A window of PowerShell itself counts as a terminal, where every step needs a card.
+  $system = "$env:SYSTEMROOT\System32\WindowsPowerShell\v1.0"
+  Copy-Item "$system\powershell.exe" "$work\janela-teste.exe"
+  $processes += Start-Process "$work\janela-teste.exe" -PassThru -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSScriptRoot\janela.ps1`"", '-Marker', "`"$marker`""
   $processes += Start-Process -FilePath "$Folder/assistente.exe" -PassThru
   Check 'opens' (Until { (Main) -ne [IntPtr]::Zero -and (Marks) -contains 'pronta' } 60)
   $fixture = [W]::FindWindow($null, 'OSSK Teste')
@@ -95,7 +98,7 @@ try {
   $text = 'texto comprido ' * 120
   Ask "teste: digitar=Rascunho=$text; clicar=Gravar"
   $before = (Marks).Count
-  [void](Until { (Test-Path "$marker.rascunho") -and (Get-Item "$marker.rascunho").Length -gt 60 })
+  if (-not (Until { (Test-Path "$marker.rascunho") -and (Get-Item "$marker.rascunho").Length -gt 60 })) { throw "nothing typed: $(Log)" }
   [void][W]::PostMessage([W]::GetDlgItem((Main), 102), 0xF5, [IntPtr]::Zero, [IntPtr]::Zero)
   Start-Sleep 1; $first = (Get-Item "$marker.rascunho").Length; Start-Sleep 2; $second = (Get-Item "$marker.rascunho").Length
   Check 'stop ends the typing' ($first -eq $second -and $first -lt $text.Length -and (Marks).Count -eq $before) "$first $second of $($text.Length)"
