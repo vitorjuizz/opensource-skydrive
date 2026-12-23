@@ -344,8 +344,8 @@ fn works_while_the_person_types() {
     report.check("a pessoa não sentiu", typist.check("leitura"), "");
 
     println!("\n6. Rotina: ensinar, reiniciar e executar");
-    let saved = app.routine("Começar o dia", "use o perfil Trabalho\r\nescreva Ana no campo Busca\r\nclique em Marcar");
-    report.check("salva a rotina", saved.contains("salva"), &saved);
+    app.routine("Começar o dia", "use o perfil Trabalho\r\nescreva Ana no campo Busca\r\nclique em Marcar");
+    report.check("salva a rotina", local.join("OSSK Assistente").join("rotinas.dat").is_file(), "");
     drop(app);
     let app = App::start();
     let answer = app.ask("começar o dia");

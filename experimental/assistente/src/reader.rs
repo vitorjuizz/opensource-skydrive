@@ -316,8 +316,16 @@ impl Reader {
                 page.scroller.go(at + total * part)?;
                 std::thread::sleep(Duration::from_millis(14));
             }
-            std::thread::sleep(Duration::from_millis(60));
-            let after = page.scroller.position().ok_or("sem página")?.0;
+            // The page tells its new place a little late.
+            let goal = (at + total).clamp(0.0, 100.0);
+            let mut after = at;
+            for _ in 0..25 {
+                std::thread::sleep(Duration::from_millis(30));
+                after = page.scroller.position().ok_or("sem página")?.0;
+                if (after - goal).abs() < 100.0 * 2.0 / hidden(page, view) {
+                    break;
+                }
+            }
             page.at = after;
             let moved = ((after - at) / 100.0 * hidden(page, view)).round() as i32;
             if moved == 0 {
