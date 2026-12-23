@@ -371,4 +371,3 @@ mod traversal_tests {
         assert!(matches!(traversal_element(failed), Err(DriverError::CapabilityUnavailable("accessibility_traversal_failed"))));
     }
 }
-
