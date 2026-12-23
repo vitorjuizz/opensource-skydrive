@@ -72,3 +72,7 @@ A implementação inicial está em [docs/FOUNDATION-TECHNICAL.md](docs/FOUNDATIO
 - [AUDITORIA-PRIORITARIOS.md](AUDITORIA-PRIORITARIOS.md): DeskDive, iCode Dive, OpenSkydive, NanoSkydive e Fast urPal.
 - [PROVEDORES-E-PLANOS.md](PROVEDORES-E-PLANOS.md): uso dos planos existentes de ChatGPT e Claude, sem pagamento novo.
 - [REGISTRO-DE-RISCOS.md](REGISTRO-DE-RISCOS.md): riscos com controle, teste e responsável; lacunas e gates.
+
+## UX, produto e acessibilidade
+
+Consulte [UX-PRODUTO-ACESSIBILIDADE.md](UX-PRODUTO-ACESSIBILIDADE.md) para fluxos completos, estados do HUD, card de aprovação local, regras de interação, acessibilidade, wireframes/Mermaid, decisões de UX, dúvidas abertas e critérios de teste de usabilidade.
