@@ -76,3 +76,7 @@ A implementação inicial está em [docs/FOUNDATION-TECHNICAL.md](docs/FOUNDATIO
 ## UX, produto e acessibilidade
 
 Consulte [UX-PRODUTO-ACESSIBILIDADE.md](UX-PRODUTO-ACESSIBILIDADE.md) para fluxos completos, estados do HUD, card de aprovação local, regras de interação, acessibilidade, wireframes/Mermaid, decisões de UX, dúvidas abertas e critérios de teste de usabilidade.
+
+## HUD e aprovações — base visual
+
+Consulte [docs/UX-HUD-E-APROVACOES.md](docs/UX-HUD-E-APROVACOES.md) e o protótipo local em `prototypes/desktop-ui/index.html`. É uma base visual navegável, sem conta, API key, internet ou servidor; ainda não está conectada ao driver real.

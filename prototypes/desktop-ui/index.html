@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Protótipo visual — agente local em observação</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef2f4;--surface:#fff;--surface2:#f6f8f9;--text:#17242b;--muted:#52636d;--border:#c7d2d8;--accent:#0f6f7a;--accentText:#fff;--amber:#8a5a00;--amberBg:#fff3d6;--red:#a61c1c;--redBg:#fdecec;--green:#17633a;--greenBg:#e6f4ec;--focus:#005fcc;--shadow:0 12px 32px rgba(20,40,50,.16)}
+@media(prefers-color-scheme:dark){:root{--bg:#10181c;--surface:#1a242a;--surface2:#222f36;--text:#eef5f7;--muted:#b8c7ce;--border:#3a4a52;--accent:#35a7b5;--accentText:#06181b;--amber:#ffd27a;--amberBg:#3a2d10;--red:#ffb4b4;--redBg:#3d1717;--green:#9be3b8;--greenBg:#123524;--focus:#8fc7ff;--shadow:0 12px 32px rgba(0,0,0,.4)}}
+*{box-sizing:border-box}body{margin:0;font-family:"Segoe UI Variable","Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--text);line-height:1.45}
+button{font:inherit;min-height:42px;border:1px solid var(--border);border-radius:8px;padding:.55rem .9rem;background:var(--surface);color:var(--text);cursor:pointer}button:hover{border-color:var(--accent)}button:focus-visible,a:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.primary{background:var(--accent);color:var(--accentText);border-color:var(--accent);font-weight:650}.danger{background:var(--redBg);color:var(--red);border-color:var(--red);font-weight:700}.quiet{background:transparent}
+.top{position:sticky;top:0;z-index:5;display:flex;gap:1rem;align-items:center;justify-content:space-between;padding:.7rem 1rem;background:var(--surface);border-bottom:1px solid var(--border)}
+.brand{font-weight:750}.prototype{color:var(--amber);font-weight:700}.layout{display:grid;grid-template-columns:220px 1fr;gap:1rem;max-width:1180px;margin:0 auto;padding:1rem}
+nav{display:flex;flex-direction:column;gap:.45rem}nav button{text-align:left}nav button[aria-current="page"]{border-color:var(--accent);box-shadow:inset 4px 0 var(--accent);font-weight:700}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:1rem;box-shadow:var(--shadow);margin-bottom:1rem}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:1rem}
+.status{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center}.pill{display:inline-flex;gap:.4rem;align-items:center;border:1px solid var(--border);border-radius:999px;padding:.3rem .65rem;background:var(--surface2);font-weight:650}
+.pill.warn{background:var(--amberBg);color:var(--amber);border-color:var(--amber)}.pill.bad{background:var(--redBg);color:var(--red);border-color:var(--red)}.pill.good{background:var(--greenBg);color:var(--green);border-color:var(--green)}
+.notice{border-left:5px solid var(--amber);background:var(--amberBg);padding:.8rem;border-radius:8px}.notice.bad{border-color:var(--red);background:var(--redBg)}.notice.good{border-color:var(--green);background:var(--greenBg)}
+.muted{color:var(--muted)}.actions{display:flex;flex-wrap:wrap;gap:.6rem;margin-top:1rem}.window{width:100%;text-align:left}.window strong{display:block}.sim{font-size:.85rem;color:var(--amber);font-weight:750}
+.fake-window{border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--surface2)}.fake-title{padding:.55rem .8rem;border-bottom:1px solid var(--border);font-weight:700}.fake-body{padding:1rem;min-height:190px;position:relative}.menu{display:flex;gap:1rem;border-bottom:1px solid var(--border);padding-bottom:.5rem;margin-bottom:1rem}.target{outline:3px solid var(--accent);outline-offset:3px;border-radius:4px;padding:.1rem .3rem;font-weight:750}.callout{display:inline-block;margin-left:.7rem;background:var(--accent);color:var(--accentText);border-radius:999px;padding:.15rem .55rem;font-weight:700}
+.hud{position:fixed;right:1rem;bottom:1rem;z-index:10;width:min(430px,calc(100vw - 2rem));background:var(--surface);border:2px solid var(--accent);border-radius:14px;box-shadow:var(--shadow);padding:.85rem}.hud[hidden]{display:none}.hud-head{display:flex;justify-content:space-between;gap:1rem;align-items:center}
+dialog{border:1px solid var(--border);border-radius:16px;background:var(--surface);color:var(--text);max-width:min(620px,calc(100vw - 2rem));padding:0;box-shadow:var(--shadow)}dialog::backdrop{background:rgba(0,0,0,.45)}.dialog-body{padding:1.1rem}.kicker{font-weight:850;letter-spacing:.04em;text-transform:uppercase;color:var(--amber)}.kicker.bad{color:var(--red)}dl{display:grid;grid-template-columns:150px 1fr;gap:.45rem .8rem}dt{font-weight:750}dd{margin:0}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.55rem;border-bottom:1px solid var(--border);vertical-align:top}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
+@media(max-width:760px){.layout{grid-template-columns:1fr}nav{flex-direction:row;flex-wrap:wrap}dl{grid-template-columns:1fr}.top{align-items:flex-start}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+@media(forced-colors:active){.card,.hud,dialog,button{border:1px solid CanvasText}.target{outline:3px solid Highlight}}
+</style>
+</head>
+<body>
+<header class="top">
+  <div><div class="brand">Agente local — observação e guia</div><div class="prototype">Protótipo visual · nenhuma tela real está sendo capturada</div></div>
+  <button class="danger" id="stopTop" aria-label="Parar sessão">■ Parar</button>
+</header>
+<div class="layout">
+  <nav aria-label="Telas do protótipo">
+    <button data-screen="home" aria-current="page">Início / status</button>
+    <button data-screen="windows">Escolher janela</button>
+    <button data-screen="observe">Observação</button>
+    <button data-screen="history">Histórico local</button>
+  </nav>
+  <main id="main" tabindex="-1">
+    <section class="card" aria-labelledby="statusTitle">
+      <h1 id="statusTitle">Status do agente</h1>
+      <div class="status" aria-live="polite">
+        <span class="pill" id="statePill">○ Offline</span>
+        <span class="pill" id="seeingPill">Vendo: nenhuma janela</span>
+        <span class="pill warn">Não clica · não digita · não envia</span>
+      </div>
+      <p id="stateMessage">Offline. Nada está sendo observado. Este protótipo usa apenas dados fictícios nesta página.</p>
+      <p class="notice"><strong>Como interromper:</strong> toque em <strong>Parar</strong> ou pressione <kbd>Esc</kbd> duas vezes. Pagamento é sempre bloqueado. Senha é sempre digitada por você.</p>
+    </section>
+
+    <section data-panel="home">
+      <div class="grid">
+        <article class="card"><h2>Pode fazer nesta etapa</h2><ul><li>Mostrar passos em uma janela simulada.</li><li>Explicar propostas e bloqueios.</li><li>Registrar eventos fictícios no histórico desta página.</li></ul></article>
+        <article class="card"><h2>Não pode fazer</h2><ul><li>Clicar ou digitar no seu PC.</li><li>Enviar, apagar, instalar ou comprar.</li><li>Digitar senha ou código.</li><li>Observar tela real.</li></ul></article>
+      </div>
+      <div class="card"><h2>Começar demonstração</h2><p>Escolha uma janela simulada. Isso não autoriza clique nem digitação.</p><div class="actions"><button class="primary" data-go="windows">Escolher janela simulada</button><button data-go="history">Ver histórico local</button><button class="danger stop">■ Parar</button></div></div>
+    </section>
+
+    <section data-panel="windows" hidden>
+      <div class="card"><h2>Escolher janela</h2><p>Todas as opções abaixo são fictícias. Escolher uma janela não autoriza ação nela.</p>
+      <div class="grid">
+        <button class="window" data-window="Editor — rascunho"><span class="sim">SIMULADA</span><strong>Editor — rascunho</strong><span class="muted">Observar título, menus e botões fictícios.</span></button>
+        <button class="window" data-window="Navegador — página de exemplo"><span class="sim">SIMULADA</span><strong>Navegador — página de exemplo</strong><span class="muted">Guiar até elementos sem navegar de verdade.</span></button>
+        <button class="window" data-window="Planilha — orçamento"><span class="sim">SIMULADA · pode conter dados pessoais</span><strong>Planilha — orçamento</strong><span class="muted">Aviso reforçado; continua sem ação.</span></button>
+      </div><div class="actions"><button data-go="home">Voltar</button><button class="danger stop">■ Parar</button></div></div>
+    </section>
+
+    <section data-panel="observe" hidden>
+      <div class="card"><h2>Observação</h2><p class="notice"><strong>Observação não é controle.</strong> Nenhum clique será feito nesta etapa.</p>
+      <div class="fake-window" aria-label="Janela fictícia observada">
+        <div class="fake-title" id="fakeTitle">Editor — rascunho (simulação)</div>
+        <div class="fake-body"><div class="menu"><span class="target" id="guideTarget">Arquivo</span><span>Editar</span><span>Exibir</span><span class="callout" id="guideCallout" hidden>1 · menu Arquivo</span></div>
+        <p><strong>Título fictício</strong></p><p class="muted">Texto de exemplo. O agente não está lendo seu documento real.</p>
+        <button type="button" id="fakeExport">Exportar</button></div>
+      </div>
+      <h3>Elementos encontrados na simulação</h3><ul><li>Menu <strong>Arquivo</strong></li><li>Botão <strong>Exportar</strong></li><li>Campo de título fictício</li></ul>
+      <div class="actions"><button class="primary" id="guideBtn">Guiar até Arquivo</button><button id="proposalBtn">Ver proposta de envio</button><button id="blockedClickBtn">Propor clique real</button><button id="blockedBuyBtn">Propor compra</button><button data-go="windows">Trocar janela</button><button class="danger stop">■ Parar</button></div></div>
+    </section>
+
+    <section data-panel="history" hidden>
+      <div class="card"><h2>Histórico/auditoria local</h2><p>Eventos fictícios desta página. Nada é gravado em arquivo nem enviado para fora.</p>
+      <table><thead><tr><th>Hora</th><th>Evento</th><th>Resultado</th></tr></thead><tbody id="historyBody"></tbody></table>
+      <div class="actions"><button data-go="home">Voltar ao início</button><button class="danger stop">■ Parar</button></div></div>
+    </section>
+  </main>
+</div>
+
+<aside class="hud" id="hud" hidden aria-label="HUD de guia">
+  <div class="hud-head"><strong>◉ Guiando</strong><button class="danger stop">■ Parar</button></div>
+  <p id="hudText">Passo 1: menu Arquivo. Eu só aponto. Não vou clicar.</p>
+  <div class="actions"><button id="nextGuide">Próximo passo</button><button id="repeatGuide">Repetir explicação</button></div>
+</aside>
+
+<dialog id="approval" aria-labelledby="approvalTitle" aria-describedby="approvalDesc">
+  <div class="dialog-body">
+    <div class="kicker" id="approvalKicker">Enviar mensagem</div>
+    <h2 id="approvalTitle">Permitir enviar uma vez?</h2>
+    <p id="approvalDesc">Demonstração visual. Mesmo se permitir, nada será enviado de verdade.</p>
+    <dl><dt>Ação proposta</dt><dd>Enviar a mensagem preparada</dd><dt>Alvo</dt><dd>Ana Souza, no app Mensagens fictício</dd><dt>Consequência</dt><dd>Na versão real, Ana poderia ler a mensagem e não daria para desfazer.</dd><dt>Contexto</dt><dd>Você pediu: “prepare e me mostre antes de enviar”.</dd><dt>Tempo restante</dt><dd><span id="countdown">20</span> segundos</dd></dl>
+    <p class="notice">Se negar ou o tempo acabar, nada será feito. Aprovação vale uma vez, só para esta ação e alvo.</p>
+    <div class="actions"><button id="denyBtn">Negar envio</button><button class="primary" id="allowBtn">Permitir enviar uma vez</button><button class="danger stop">■ Parar</button></div>
+  </div>
+</dialog>
+
+<dialog id="blocked" aria-labelledby="blockedTitle">
+  <div class="dialog-body"><div class="kicker bad">Bloqueado</div><h2 id="blockedTitle">Ação bloqueada</h2><p id="blockedText"></p><p><strong>Nada foi feito.</strong></p>
+  <div class="actions"><button id="blockedOk">Entendi</button><button class="danger stop">■ Parar</button></div></div>
+</dialog>
+
+<p class="sr-only" aria-live="assertive" id="announcer"></p>
+<script>
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+let state='Offline', seeing='nenhuma janela', timer=null, escCount=0, escAt=0;
+const labels={Offline:'○ Offline',Observando:'◉ Observando',Guiando:'➤ Guiando','Aguardando aprovação':'✋ Aguardando aprovação',Bloqueado:'⛔ Bloqueado',Parado:'■ Parado',Erro:'⚠ Erro'};
+function log(event,result){const tr=document.createElement('tr');tr.innerHTML=`<td>${new Date().toLocaleTimeString('pt-BR')}</td><td></td><td></td>`;tr.children[1].textContent=event;tr.children[2].textContent=result;$('#historyBody').prepend(tr)}
+function setState(next,message){state=next;$('#statePill').textContent=labels[next]||next;$('#statePill').className='pill '+(next==='Bloqueado'||next==='Erro'?'bad':next==='Aguardando aprovação'?'warn':next==='Observando'||next==='Guiando'?'good':'');$('#seeingPill').textContent='Vendo: '+seeing;$('#stateMessage').textContent=message;$('#announcer').textContent=next+'. '+message}
+function show(name){$$('[data-panel]').forEach(p=>p.hidden=p.dataset.panel!==name);$$('nav button').forEach(b=>b.setAttribute('aria-current',b.dataset.screen===name?'page':'false'));$('#main').focus({preventScroll:true})}
+$$('nav button').forEach(b=>b.onclick=()=>show(b.dataset.screen));
+$$('[data-go]').forEach(b=>b.onclick=()=>show(b.dataset.go));
+$$('[data-window]').forEach(b=>b.onclick=()=>{seeing=b.dataset.window+' (simulação)';$('#fakeTitle').textContent=seeing;setState('Observando','Observando '+seeing+'. Observação não é controle; não vou clicar nem digitar.');log('Janela simulada escolhida',seeing+'; nenhuma ação autorizada');show('observe')});
+$('#guideBtn').onclick=()=>{$('#hud').hidden=false;$('#guideCallout').hidden=false;setState('Guiando','Guiando passo a passo em '+seeing+'. Eu só aponto; não vou clicar.');log('Guia iniciado','Apontou menu Arquivo; não clicou')};
+$('#nextGuide').onclick=()=>{$('#guideTarget').textContent='Exportar';$('#guideCallout').textContent='2 · botão Exportar';$('#hudText').textContent='Passo 2: botão Exportar. Eu só aponto. Não vou clicar.';log('Guia avançou','Apontou Exportar; não clicou')};
+$('#repeatGuide').onclick=()=>{$('#announcer').textContent=$('#hudText').textContent};
+function closeDialogs(){['approval','blocked'].forEach(id=>{const d=document.getElementById(id);if(d.open)d.close()});clearInterval(timer)}
+function stop(){closeDialogs();$('#hud').hidden=true;seeing='nenhuma janela';setState('Parado','Parado. Não estou observando nem guiando. Nada novo será feito.');log('Sessão parada','Observação e guia encerrados');show('home')}
+$$('.stop').forEach(b=>b.onclick=stop);$('#stopTop').onclick=stop;
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){const now=Date.now();escCount=now-escAt<900?escCount+1:1;escAt=now;if(escCount>=2){escCount=0;stop()}}});
+$('#proposalBtn').onclick=()=>{setState('Aguardando aprovação','Preciso da sua decisão para esta ação específica. Se negar ou expirar, nada será feito.');let left=20;$('#countdown').textContent=left;$('#approval').showModal();$('#denyBtn').focus();clearInterval(timer);timer=setInterval(()=>{left--;$('#countdown').textContent=left;if(left<=0){closeDialogs();setState('Bloqueado','O tempo acabou. Nada foi enviado. Peça uma nova revisão se ainda quiser.');log('Aprovação expirada','Nada foi enviado')}},1000)};
+$('#denyBtn').onclick=()=>{closeDialogs();setState('Observando','Você negou. Nada foi enviado. Continuo apenas observando a simulação.');log('Envio negado','Nada foi enviado')};
+$('#allowBtn').onclick=()=>{closeDialogs();setState('Observando','Aprovação visual registrada uma vez. Como é protótipo, nada foi enviado de verdade.');log('Aprovação demonstrativa','Uso único; nenhum envio real')};
+function blocked(text,event){setState('Bloqueado',text+' Nada foi feito.');$('#blockedText').textContent=text;$('#blocked').showModal();$('#blockedOk').focus();log(event,'Bloqueado; nada foi feito')}
+$('#blockedClickBtn').onclick=()=>blocked('Clique real está bloqueado nesta etapa. O aplicativo só observa de forma simulada e guia.','Clique real proposto');
+$('#blockedBuyBtn').onclick=()=>blocked('Pagamento fica fora do produto. Não há aprovação possível para comprar.','Compra proposta');
+$('#blockedOk').onclick=()=>{closeDialogs();setState(seeing==='nenhuma janela'?'Offline':'Observando','Bloqueio entendido. Continuo sem agir.')};
+log('Protótipo aberto','Offline; nenhuma tela real observada');
+</script>
+</body>
+</html>
