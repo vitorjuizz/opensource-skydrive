@@ -17,6 +17,7 @@ pub mod live;
 pub mod local;
 #[cfg(windows)]
 pub mod look;
+pub mod memory;
 pub mod places;
 pub mod plan;
 #[cfg(windows)]

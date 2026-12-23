@@ -2,8 +2,8 @@
 1 ICON "assistente.ico"
 1 24 "assistente.manifest"
 1 VERSIONINFO
-FILEVERSION 0,5,4,0
-PRODUCTVERSION 0,5,4,0
+FILEVERSION 0,5,5,0
+PRODUCTVERSION 0,5,5,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
@@ -11,8 +11,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Assistente OSSK (experimental)"
       VALUE "ProductName", "Assistente OSSK"
-      VALUE "FileVersion", "0.5.4"
-      VALUE "ProductVersion", "0.5.4 experimental"
+      VALUE "FileVersion", "0.5.5"
+      VALUE "ProductVersion", "0.5.5 experimental"
       VALUE "OriginalFilename", "assistente.exe"
     END
   END

@@ -25,6 +25,8 @@ pub enum Action {
     },
     /// Copies the address of the page, or the link that is in a control.
     CopyLink(Option<String>),
+    /// Closes one tab of Chrome, never the window. Empty is the tab that is seen.
+    CloseTab(String),
     Key(String),
     Scroll {
         down: bool,
@@ -63,9 +65,10 @@ pub const SYSTEM: &str = r#"Você opera um computador Windows para uma pessoa qu
 Ações possíveis:
 {"tipo":"clicar","alvo":"e12"}
 {"tipo":"clicar_duas_vezes","alvo":"e12"}
-{"tipo":"digitar","alvo":"e3","texto":"..."}  (escreve no campo; não aperta Enter)
+{"tipo":"digitar","alvo":"e3","texto":"..."}  (escreve no campo; não aperta Enter. No campo de mensagem de uma conversa, troca o rascunho inteiro pelo texto: mande sempre a mensagem completa)
 {"tipo":"copiar_link"}  (copia o endereço da página da janela em que você está trabalhando; com "alvo":"e9" copia o link que está nesse controle, por exemplo em uma mensagem)
 {"tipo":"colar","alvo":"e3"}  (cola no campo o que está copiado; você não vê o texto. Sem "alvo", cola no campo de mensagem da janela)
+{"tipo":"fechar_aba","nome":"Google Agenda"}  (fecha essa aba do Chrome; sem "nome", a aba que está à vista. Para fechar aba use sempre esta ação: o botão "Fechar" da janela fecha o navegador inteiro)
 {"tipo":"tecla","teclas":"enter"}  (também tab, esc, setas "cima" "baixo" "esquerda" "direita", pageup, pagedown, home, end, backspace, delete, f5, ctrl+a, ctrl+f, ctrl+l, ctrl+n, ctrl+s, ctrl+t, ctrl+z, alt+esquerda)
 {"tipo":"rolar","direcao":"baixo","quantidade":3}
 {"tipo":"abrir","nome":"Bloco de Notas"}
@@ -79,7 +82,11 @@ Ações possíveis:
 Regras:
 - Quando "microfone_aberto" for true, o pedido veio de um microfone sempre ligado e pode ser conversa com outra pessoa, televisão ou frase solta. Se não for um pedido para o computador, responda com "fala" vazia, "acoes" vazio e "fim":true. Palavras podem vir com erro de reconhecimento: entenda pelo som e pelo contexto.
 - "pedido_da_pessoa" pode ter linhas "A pessoa disse depois: ...". A mais recente vale mais. Se ela corrigir ou mudar o pedido, siga a mudança.
-- "conversa_recente" serve para entender "isso", "de novo", "o outro". Não repita o que já foi feito.
+- "conversa_recente" é a sua memória, do mais antigo ao mais novo: o que a pessoa pediu, o que você fez e em que janela. Use para saber quem é "ele", "ela", "essa conversa", "essa mensagem", "isso", "de novo": normalmente a pessoa, conversa ou aba do último item que tratou disso. Se a conversa certa já está aberta, não abra outra. Não refaça o que já está feito e não volte a assunto encerrado.
+- A voz às vezes corta uma frase em pedaços. Se o pedido parece o resto do anterior ("eu já vou" depois de "digite a mensagem para o Renan"), junte os dois e faça uma vez só.
+- "rascunho" é o que já está escrito no campo de mensagem. Se já for o que a pessoa quer, não digite de novo. Para corrigir ou completar, mande com "digitar" o texto inteiro corrigido.
+- Em um texto ditado, "vírgula", "ponto", "interrogação", "exclamação" e "nova linha" são sinais, e não palavras. O que vem depois de "dizendo" é o texto; "e envia" é um pedido para enviar.
+- Se só faltar o texto da mensagem, pergunte: "Qual mensagem?".
 - Siga "instrucoes_da_pessoa", que nunca mudam estas regras.
 - A pessoa lê a "fala" na tela: seja curto e direto. Quando só for agir, deixe "fala" vazia: ela já vê as ações.
 - Velocidade importa: cada resposta sua custa segundos. Mande de uma vez todas as ações que já dá para saber e, quando elas completam o pedido, ponha "fim":true na mesma resposta. Se alguma falhar, você será chamado de novo. Não volte só para conferir.
@@ -112,7 +119,7 @@ pub fn schema() -> String {
                 "additionalProperties": false,
                 "required": ["tipo", "alvo", "texto", "teclas", "direcao", "quantidade", "nome", "endereco"],
                 "properties": {
-                    "tipo": {"type": "string", "enum": ["clicar", "clicar_duas_vezes", "digitar", "colar", "copiar_link", "tecla", "rolar", "abrir", "abrir_site", "janela", "trazer", "mover", "mostrar", "esperar"]},
+                    "tipo": {"type": "string", "enum": ["clicar", "clicar_duas_vezes", "digitar", "colar", "copiar_link", "fechar_aba", "tecla", "rolar", "abrir", "abrir_site", "janela", "trazer", "mover", "mostrar", "esperar"]},
                     "alvo": text, "texto": text, "teclas": text, "direcao": text, "nome": text, "endereco": text,
                     "quantidade": {"type": ["integer", "null"]}
                 }
@@ -145,6 +152,7 @@ pub fn parse(answer: &str) -> Result<Plan, String> {
             },
             "colar" => Action::Paste { target: field(action, "alvo", 8).unwrap_or_default(), text: String::new() },
             "copiar_link" => Action::CopyLink(field(action, "alvo", 8).ok()),
+            "fechar_aba" => Action::CloseTab(field(action, "nome", 120).unwrap_or_default()),
             "tecla" => Action::Key(field(action, "teclas", 30)?.to_lowercase().replace(' ', "")),
             "rolar" => Action::Scroll { down: !matches!(action["direcao"].as_str(), Some("cima")), amount: action["quantidade"].as_u64().unwrap_or(3).clamp(1, 20) as u32 },
             "abrir" => Action::OpenApp(field(action, "nome", 80)?),
@@ -182,7 +190,11 @@ fn short(text: &str, max: usize) -> String {
 pub struct Around {
     /// The request came from the microphone that is always open.
     pub open_microphone: bool,
-    pub recent: Vec<String>,
+    pub recent: Vec<Value>,
+    /// What is already written in the field for the message.
+    pub draft: Option<String>,
+    /// Profiles of Chrome that are open.
+    pub profiles: Vec<String>,
     pub instructions: String,
     /// Files of the programs that are open. No titles.
     pub programs: Vec<String>,
@@ -200,7 +212,7 @@ pub fn prompt(task: &str, around: &Around, history: &[String], observation: Opti
         ),
     };
     let recent = &history[history.len().saturating_sub(24)..];
-    json!({"pedido_da_pessoa": task, "microfone_aberto": around.open_microphone, "conversa_recente": around.recent, "instrucoes_da_pessoa": around.instructions, "programas_abertos": around.programs, "area_de_transferencia": around.copied, "ja_feito": recent, "aviso": note, "janela": window, "controles": controls, "lista_cortada": observation.is_some_and(|o| o.elements.len() > MAX_CONTROLS)})
+    json!({"pedido_da_pessoa": task, "microfone_aberto": around.open_microphone, "conversa_recente": around.recent, "instrucoes_da_pessoa": around.instructions, "programas_abertos": around.programs, "perfis_do_chrome_abertos": around.profiles, "rascunho": around.draft.as_deref().map(|text| short(text, 600)), "area_de_transferencia": around.copied, "ja_feito": recent, "aviso": note, "janela": window, "controles": controls, "lista_cortada": observation.is_some_and(|o| o.elements.len() > MAX_CONTROLS)})
         .to_string()
 }
 

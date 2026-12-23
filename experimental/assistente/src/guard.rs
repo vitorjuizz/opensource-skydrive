@@ -105,7 +105,7 @@ fn words(name: &str) -> (bool, bool, bool) {
 /// `typed_in` is the name of the field that received the last text of this task.
 pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Option<&WindowRef>, typed_in: Option<&str>) -> Verdict {
     match action {
-        Action::Wait | Action::Arrange(_) | Action::Bring(_) | Action::MoveTo { .. } | Action::SwitchWindow(_) => return Go,
+        Action::Wait | Action::CloseTab(_) | Action::Arrange(_) | Action::Bring(_) | Action::MoveTo { .. } | Action::SwitchWindow(_) => return Go,
         Action::OpenApp(name) => {
             return if scope::is_excluded(name) || has(name, &BANKS) {
                 Never("esse programa guarda senhas ou dinheiro")
@@ -251,6 +251,8 @@ pub fn describe(action: &Action, element: Option<&AccessibleElement>, window: Op
         Action::Type { text, .. } => format!("Escrever \"{}\" no campo {what}{place}", clean(text)),
         Action::Paste { text, .. } if text.is_empty() => format!("Colar no campo {what}{place} o que está copiado"),
         Action::Paste { text, .. } => format!("Colar \"{}\" no campo {what}{place}", clean(text)),
+        Action::CloseTab(name) if name.is_empty() => format!("Fechar a aba que está à vista{place}"),
+        Action::CloseTab(name) => format!("Fechar a aba \"{}\"", clean(name)),
         Action::CopyLink(None) => format!("Copiar o link da página{place}"),
         Action::CopyLink(Some(_)) => format!("Copiar o link de {what}{place}"),
         Action::Key(keys) => format!("Apertar {}{place}", clean(keys)),

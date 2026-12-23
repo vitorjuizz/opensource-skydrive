@@ -180,6 +180,58 @@ impl Quiet {
         }
     }
 
+    /// Closes one tab of the strip of Chrome. `Ok(None)` when no tab has this name.
+    pub fn close_tab(&self, window: HWND, name: &str) -> Result<Option<String>, String> {
+        let kind = |id: i32| variant(VT_I4.0, |inner| inner.lVal = id);
+        let all = |root: &IUIAutomationElement, id: i32| -> Vec<IUIAutomationElement> {
+            // SAFETY: only reads.
+            unsafe {
+                let Ok(condition) = self.client.CreatePropertyCondition(UIA_ControlTypePropertyId, &kind(id)) else { return Vec::new() };
+                let Ok(list) = root.FindAll(TreeScope_Descendants, &condition) else { return Vec::new() };
+                (0..list.Length().unwrap_or(0)).filter_map(|index| list.GetElement(index).ok()).collect()
+            }
+        };
+        // SAFETY: only reads the name that the program gives to its own class.
+        let class = |element: &IUIAutomationElement| unsafe { element.CurrentClassName() }.map(|name| String::from_utf16_lossy(&name)).unwrap_or_default();
+        let called = |element: &IUIAutomationElement| unsafe { element.CurrentName() }.map(|name| String::from_utf16_lossy(&name)).unwrap_or_default();
+        let root = self.root(window)?;
+        // The tabs that a page draws are not of the browser.
+        let tabs: Vec<_> = all(&root, UIA_TabItemControlTypeId.0).into_iter().filter(|tab| class(tab) == "Tab").collect();
+        // SAFETY: only reads.
+        let seen = |tab: &IUIAutomationElement| {
+            unsafe { tab.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).and_then(|pattern| pattern.CurrentIsSelected()) }.is_ok_and(|yes| yes.as_bool())
+        };
+        let fits: Vec<_> = tabs.iter().filter(|tab| if name.is_empty() { seen(tab) } else { crate::places::resembles(name, &called(tab)) }).collect();
+        let tab = match fits[..] {
+            [] => return Ok(None),
+            [one] => one,
+            _ => fits.iter().find(|tab| seen(tab)).ok_or("há mais de uma aba com esse nome; diga outra parte do título")?,
+        };
+        if tabs.len() == 1 {
+            return Err("é a única aba, e fechá-la fecharia o navegador".into());
+        }
+        let title = called(tab);
+        let button =
+            || all(tab, UIA_ButtonControlTypeId.0).into_iter().find(|button| class(button).contains("Close") || matches!(called(button).to_lowercase().split(' ').next(), Some("fechar" | "close")));
+        let close = match button() {
+            Some(close) => close,
+            None => {
+                // A narrow tab shows its button only when it is the one in use.
+                self.press(tab).map_err(|_| "não consegui escolher a aba")?;
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                button().ok_or("não achei o botão que fecha essa aba")?
+            }
+        };
+        self.press(&close).map_err(|_| "a aba não fechou")?;
+        for _ in 0..25 {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            if all(&root, UIA_TabItemControlTypeId.0).iter().filter(|tab| class(tab) == "Tab").count() < tabs.len() {
+                return Ok(Some(title));
+            }
+        }
+        Err("a aba não fechou; talvez ela esteja perguntando se pode sair".into())
+    }
+
     /// The document of the page and its address, that Chrome gives as the value. The
     /// address is missing while the page is still telling itself.
     pub fn page(&self, window: HWND) -> Option<(IUIAutomationElement, Option<String>)> {

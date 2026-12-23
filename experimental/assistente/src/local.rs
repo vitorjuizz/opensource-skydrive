@@ -60,6 +60,8 @@ pub enum Command {
     /// What is copied, in the only field for text, or in the one that is named.
     Paste(Option<String>),
     CopyLink,
+    /// Empty is the tab that is seen.
+    CloseTab(String),
     Key(&'static str),
     Site(String),
     Wait(u64),
@@ -256,6 +258,83 @@ fn copying(words: &[&str]) -> Option<Command> {
     }
 }
 
+/// "feche a aba do Google Agenda no Chrome". Never the window.
+fn closing(words: &[&str]) -> Option<Command> {
+    let (first, rest) = words.split_first()?;
+    let at = rest.iter().position(|word| matches!(*word, "aba" | "guia"))?;
+    if !matches!(*first, "feche" | "fecha" | "fechar") || !rest[..at].iter().all(|word| matches!(*word, "a" | "essa" | "esta" | "minha")) {
+        return None;
+    }
+    let mut name = &rest[at + 1..];
+    for end in [&["no", "google", "chrome"][..], &["no", "chrome"], &["do", "chrome"], &["no", "navegador"]] {
+        name = name.strip_suffix(end).unwrap_or(name);
+    }
+    const FILL: [&str; 11] = ["do", "da", "de", "que", "esta", "aberta", "tambem", "atual", "aqui", "ai", "chamada"];
+    while let Some((_, others)) = name.split_first().filter(|(word, _)| FILL.contains(word)) {
+        name = others;
+    }
+    while let Some((_, others)) = name.split_last().filter(|(word, _)| FILL.contains(word)) {
+        name = others;
+    }
+    Some(Command::CloseTab(name.join(" ")))
+}
+
+/// "Digite a mensagem para o Renan": the text is still to come.
+fn lacking(clean: &str) -> bool {
+    let mut words = clean.split(' ').peekable();
+    let verbs = ["digite", "digita", "digitar", "escreva", "escreve", "escrever", "responda", "responde", "responder", "mande", "manda", "diga", "fale"];
+    if !words.next().is_some_and(|first| verbs.contains(&first)) {
+        return false;
+    }
+    while let Some(word) = words.next() {
+        match word {
+            "a" | "o" | "uma" | "um" | "mensagem" | "correta" | "esse" | "essa" | "este" | "ultimo" | "ultima" | "audio" | "dele" | "dela" | "de" | "novo" | "dizendo" | "assim" | "que" => {}
+            // The name of who receives it.
+            "para" | "pra" | "pro" | "ao" | "do" | "da" | "no" | "na" | "com" => {
+                words.next_if(|next| matches!(*next, "o" | "a"));
+                words.next();
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Speaks of who or what was in the last request.
+pub fn continues(text: &str) -> bool {
+    let clean = normalize(text);
+    clean.split(' ').any(|word| {
+        matches!(
+            word,
+            "ele"
+                | "ela"
+                | "dele"
+                | "dela"
+                | "nele"
+                | "nela"
+                | "isso"
+                | "mensagem"
+                | "mensagens"
+                | "audio"
+                | "conversa"
+                | "envia"
+                | "envie"
+                | "enviar"
+                | "manda"
+                | "mande"
+                | "responda"
+                | "responde"
+                | "apaga"
+                | "apague"
+                | "corrija"
+                | "digitou"
+                | "digite"
+                | "digita"
+                | "coloque"
+        )
+    })
+}
+
 /// The sentence stops in a word that asks for another: the person is only thinking.
 pub fn unfinished(text: &str) -> bool {
     let trimmed = text.trim_end();
@@ -266,9 +345,11 @@ pub fn unfinished(text: &str) -> bool {
         || trimmed.ends_with(',')
         || [
             "o", "a", "os", "as", "um", "uma", "de", "do", "da", "dos", "das", "no", "na", "nos", "nas", "em", "e", "ou", "que", "para", "pra", "pro", "por", "pelo", "pela", "com", "ao", "ate", "se",
-            "mas", "meu", "minha", "esse", "essa", "este", "esta", "quando", "porque", "sobre",
+            "mas", "nesse", "nessa", "neste", "nesta", "desse", "dessa", "deste", "desta", "voce", "ultimo", "ultima", "dizendo", "meu", "minha", "esse", "essa", "este", "esta", "quando", "porque",
+            "sobre",
         ]
         .contains(&last)
+        || lacking(&clean)
 }
 
 fn literal(text: &str) -> Option<Command> {
@@ -330,6 +411,9 @@ pub fn parse(text: &str) -> Option<Command> {
     let first = *words.first()?;
     if words.len() > 12 || mixed(&words, text) {
         return None;
+    }
+    if let Some(command) = closing(&words) {
+        return Some(command);
     }
     if let Some(command) = copying(&words) {
         return Some(command);
@@ -396,6 +480,7 @@ pub fn request(text: &str) -> Option<Request> {
                             Command::Click(_)
                                 | Command::Paste(_)
                                 | Command::CopyLink
+                                | Command::CloseTab(_)
                                 | Command::Write { .. }
                                 | Command::Scroll { .. }
                                 | Command::Key(_)
@@ -592,6 +677,35 @@ mod tests {
             assert!(unfinished(text), "{text}");
         }
         for text in ["cole o link", "Para tudo.", "Abra o programa Gestão"] {
+            assert!(!unfinished(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn closes_a_tab_and_waits_for_the_message() {
+        let parts = |text: &str| request(text).map(|r| (r.command, r.target));
+        for (text, name) in [
+            ("Feche essa aba", ""),
+            ("Feche essa aba do Google Agenda", "google agenda"),
+            ("Feche a aba do Google Agenda no Google Chrome", "google agenda"),
+            ("feche a aba Sky que está aberta também", "sky"),
+        ] {
+            assert_eq!(parts(text), Some((Command::CloseTab(name.into()), None)), "{text}");
+        }
+        assert_eq!(parts("Feche essa aba da agenda no perfil Vértice"), Some((Command::CloseTab("agenda".into()), Some("perfil vertice".into()))));
+        assert!(!matches!(parts("feche o Chrome"), Some((Command::CloseTab(_), _))));
+        for text in [
+            "Digite a mensagem",
+            "Digite a mensagem para o Renan",
+            "Digita a mensagem para a Thalita",
+            "Digite a mensagem para ela.",
+            "Responda esse áudio dele",
+            "Dê play nesse",
+            "Veja o que que você",
+        ] {
+            assert!(unfinished(text), "{text}");
+        }
+        for text in ["Digite a mensagem para ele OK já vou", "Abra a conversa com o Renan", "Pode enviar a mensagem para ela", "Responda o Renan dizendo já vou"] {
             assert!(!unfinished(text), "{text}");
         }
     }

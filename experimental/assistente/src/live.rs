@@ -74,11 +74,11 @@ impl Talk {
         let (quiet_enough, still_enough) = if command {
             (350, 200)
         } else if local::unfinished(&text) {
-            (2_300, 800)
+            (2_600, 900)
         } else if ended {
-            (500, 300)
+            (650, 350)
         } else {
-            (750, 450)
+            (950, 550)
         };
         if quiet >= quiet_enough && still >= still_enough {
             *self = Self::default();

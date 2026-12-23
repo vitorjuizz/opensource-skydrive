@@ -87,6 +87,14 @@ pub trait Desktop {
     fn copy_address(&mut self, _: &WindowRef) -> Result<(), String> {
         Err("não consegui ler o endereço da página".into())
     }
+    /// Closes a tab of this window of Chrome and gives its title. `None` when it is not there.
+    fn close_tab(&mut self, _: &Window, _: &str) -> Result<Option<String>, String> {
+        Err("não consigo fechar abas aqui".into())
+    }
+    /// What a field already has.
+    fn written(&mut self, _: &Observation, _: usize) -> Option<String> {
+        None
+    }
     /// Copies the link that a control shows or has.
     fn copy_link(&mut self, _: &Observation, _: usize) -> Result<(), String> {
         Err("não consegui ler esse link".into())
@@ -132,6 +140,10 @@ pub trait Person {
     /// What the person said since the last time, while the task runs.
     fn news(&mut self) -> Vec<String> {
         Vec::new()
+    }
+    /// The person is in the middle of a sentence.
+    fn speaking(&self) -> bool {
+        false
     }
     /// The reading runs by itself, beside any task.
     fn read(&mut self, _: Reading, _: Option<&Window>) -> Result<(), String> {
@@ -195,6 +207,11 @@ pub struct Task<'a> {
     pub acted: Option<Instant>,
     /// Where the task works. `None` is the window in front.
     pub target: Option<Window>,
+    /// Where the last request worked, for one that speaks of it.
+    pub earlier: Option<Window>,
+    /// What was done, for the next requests.
+    pub did: Vec<String>,
+    pub worked: Option<Window>,
     behind: bool,
     /// "Use o perfil X": the next tasks begin there too.
     pub stay: bool,
@@ -251,6 +268,9 @@ impl<'a> Task<'a> {
             hands: None,
             sent: Vec::new(),
             cards: 0,
+            earlier: None,
+            did: Vec::new(),
+            worked: None,
             chosen: None,
             swap: None,
             typed_in: None,
@@ -315,6 +335,9 @@ impl<'a> Task<'a> {
         if self.target.is_none() && self.desktop.shares() {
             let (windows, profiles) = (self.desktop.windows(), self.desktop.profiles());
             self.target = places::mentioned(text, &windows, &profiles);
+            if self.target.is_none() && local::continues(text) {
+                self.target = self.earlier.take().filter(|earlier| windows.iter().any(|w| w.handle == earlier.handle));
+            }
         }
         self.run_with(text, mind);
     }
@@ -376,7 +399,7 @@ impl<'a> Task<'a> {
         }
         let (windows, profiles) = (self.desktop.windows(), self.desktop.profiles());
         // Work that only needs a place may take the closest name and the one in sight.
-        let easy = matches!(request.command, Command::Use(_) | Command::Paste(_) | Command::CopyLink);
+        let easy = matches!(request.command, Command::Use(_) | Command::Paste(_) | Command::CopyLink | Command::CloseTab(_));
         let found = match places::find_window(name, &windows, &profiles) {
             Found::None if easy && !name.contains("perfil") => places::find_loose(name, &windows),
             other => other,
@@ -638,6 +661,11 @@ impl<'a> Task<'a> {
                     other => Ok(self.local(other)),
                 }
             }
+            Command::CloseTab(name) => match self.step(&Action::CloseTab(name.clone()), None) {
+                Outcome::Failed(why) if !self.stopped() => Ok(Local::Refused(format!("Não fechei: {why}."))),
+                Outcome::Done | Outcome::Changed => done("Fechei a aba."),
+                other => Ok(self.local(other)),
+            },
             Command::Write { text, field } => self.on_control(patient, |o| local::find_field(o, field), |target| Action::Type { target, text: text.clone() }),
         }
     }
@@ -697,6 +725,13 @@ impl<'a> Task<'a> {
             }
             let windows = self.desktop.windows();
             self.around.programs = windows.iter().map(|w| w.process.clone()).filter(|p| !p.is_empty()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+            let profiles = self.desktop.profiles();
+            self.around.profiles =
+                profiles.iter().filter(|p| windows.iter().any(|w| w.profile.as_ref().is_some_and(|folder| folder.replace(' ', "") == p.folder.replace(' ', "")))).map(|p| p.name.clone()).collect();
+            self.around.draft = observation.as_ref().and_then(|o| {
+                let field = local::paste_field(o).filter(|index| guard::is_chat(&o.elements[*index].name))?;
+                self.desktop.written(o, field)
+            });
             self.around.copied = match self.desktop.copied() {
                 Ok(Some(text)) if guard::is_link(&text) => "um link",
                 Ok(Some(_)) => "um texto",
@@ -709,6 +744,11 @@ impl<'a> Task<'a> {
             let answer = mind.ask(&plan::prompt(&text, &self.around, &history, observation.as_ref(), &note), &|| stop.now() != started);
             if self.stopped() {
                 return self.person.say("Parado.");
+            }
+            // The person went on speaking: the rest of the sentence may change everything.
+            let until = Instant::now() + Duration::from_secs(6);
+            while self.person.speaking() && !self.stopped() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(30));
             }
             // Something new was said while the model was thinking: this plan is old.
             if self.hear(&mut text) {
@@ -941,6 +981,14 @@ impl<'a> Task<'a> {
         if self.stopped() {
             return Outcome::Failed("parado".into());
         }
+        if !matches!(action, Action::Wait) {
+            let end = if result.is_ok() { "feito" } else { "não deu certo" };
+            let done = format!("{end}: {}", guard::describe(action, element, window));
+            self.did.push(done);
+            if let Some(window) = window.filter(|_| result.is_ok()) {
+                self.worked = self.target.clone().or_else(|| self.desktop.windows().into_iter().find(|w| w.title == window.title && w.process.eq_ignore_ascii_case(&window.process)));
+            }
+        }
         match result {
             Ok(changed) => {
                 self.desktop.settle(matches!(action, Action::OpenApp(_) | Action::OpenSite(_)));
@@ -1065,6 +1113,25 @@ impl<'a> Task<'a> {
                 self.typed_in = None;
                 return Ok(seen.elements[index].role != "Edit");
             }
+            Action::CloseTab(name) => {
+                let browsers = ["chrome.exe", "msedge.exe"];
+                let front = self.desktop.front().map(|w| (w.title, w.process));
+                let mut list: Vec<Window> = match &self.target {
+                    Some(target) if browsers.contains(&target.process.as_str()) => vec![target.clone()],
+                    _ => self.desktop.windows().into_iter().filter(|w| browsers.contains(&w.process.as_str())).collect(),
+                };
+                // The one in use first, then the ones that are seen.
+                list.sort_by_key(|w| (front.as_ref() != Some(&(w.title.clone(), w.process.clone())), w.covered || w.minimized));
+                if name.is_empty() {
+                    list.truncate(1);
+                }
+                for window in list {
+                    if self.desktop.close_tab(&window, name)?.is_some() {
+                        return Ok(false);
+                    }
+                }
+                return Err("não achei essa aba no Chrome".into());
+            }
             Action::CopyLink(Some(_)) => self.desktop.copy_link(seen()?, index.ok_or("alvo desconhecido")?)?,
             Action::CopyLink(None) => {
                 let window = &seen()?.window;
@@ -1080,6 +1147,10 @@ impl<'a> Task<'a> {
                         self.may_take(&seen.window)?;
                         let place = self.desktop.locate(seen, index)?;
                         self.desktop.click(&seen.window, &place, false)?;
+                        // The whole draft is replaced: a second try does not write it twice.
+                        if matches!(action, Action::Type { .. }) && guard::is_chat(&seen.elements[index].name) {
+                            self.desktop.key(&seen.window, "ctrl+a")?;
+                        }
                         self.desktop.type_text(&seen.window, text)?;
                     }
                 }

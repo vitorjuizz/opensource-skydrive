@@ -68,6 +68,10 @@ Há dois jeitos de ouvir.
 
 "Copie o link da página" lê o endereço da aba, sem teclado. "Cole o link" mostra um cartão com o conteúdo e o lugar, e só depois escreve. Colar não envia. O conteúdo copiado nunca vai para a IA: ela sabe apenas se é um link ou um texto. Senha, cartão, documento e o que um gerenciador de senhas marcou como secreto não são colados. Ctrl+V continua proibido, porque colaria sem mostrar o quê.
 
+## Memória
+
+O programa guarda os últimos 40 pedidos, o que foi feito em cada um e em que janela, por até 12 horas. Os 14 mais recentes vão com cada pedido que precisa da IA, para que "ela", "essa conversa" e "de novo" tenham sentido. O arquivo `memoria.dat` fica cifrado pelo Windows para a conta da pessoa. Pedidos que citam senha, código ou cartão não são guardados. "Esqueça a conversa" apaga tudo.
+
 ## Permitir sempre
 
 O cartão oferece "Permitir sempre" e diz até onde a autorização vai. Ela vale para o mesmo tipo de ação, no mesmo controle e no mesmo programa. Em navegadores vale para o mesmo site, reconhecido pelo fim do título. Em botões genéricos como "OK", botões sem nome e no Enter, vale só para o mesmo título de janela.

@@ -19,6 +19,7 @@ COMO USAR
   "mova o Chrome perfil João Vitor para a tela 2"
   "clique em Salvar no perfil João Vitor"
   "escreva Ana no campo Nome"           "pesquise bolo de fubá no perfil João Vitor"
+  "feche a aba do Google Agenda"        "esqueça a conversa" (apaga a memória)
   "copie o link da página"              "cole o link no WhatsApp" (cola, não envia)
   "use o perfil João Vitor" (trabalha lá por 10 minutos; "use a janela da frente" volta)
 - O que precisar de raciocínio vai para o seu plano: "resuma esta página",

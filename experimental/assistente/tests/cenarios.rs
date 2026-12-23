@@ -405,6 +405,12 @@ fn works_while_the_person_types() {
     report.check("não cola cartão", answer.contains("Não faço isso") && open("4111").is_none(), &answer);
     report.check("zero chamadas ao modelo ao copiar e colar", !model.exists(), "");
 
+    app.ask("feche a aba Copia no perfil Trabalho");
+    report.check("fecha só a aba", shows(&office, "OSSK Trabalho") && open("OSSK Copia").is_none(), now(&office).title);
+    let answer = app.ask("feche essa aba no perfil Trabalho");
+    report.check("não fecha o navegador", answer.contains("única aba") && now(&office).title.contains("OSSK Trabalho"), &answer);
+    report.check("guarda a memória", local.join("OSSK Assistente").join("memoria.dat").is_file(), "");
+
     println!("\n9. Pedido que precisa do modelo");
     app.say("teste: clicar=Marcar");
     report.check("pede antes de enviar os textos da janela", App::card() && !model.exists(), app.text(LOG));

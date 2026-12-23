@@ -7,6 +7,7 @@ use assistente::grants::Store;
 use assistente::hands::{self, STOP};
 use assistente::local::{self, Command, Reading};
 use assistente::look::{self, ButtonText, CardText, EDGE, Face, Look, Mode, POINTER, Part, Theme};
+use assistente::memory::{self, Memory};
 use assistente::places::{self, Found, Window};
 use assistente::plan::Around;
 use assistente::reader::{self, Order};
@@ -258,6 +259,9 @@ impl Person for Someone {
     fn news(&mut self) -> Vec<String> {
         self.news.lock().map(|mut news| std::mem::take(&mut *news)).unwrap_or_default()
     }
+    fn speaking(&self) -> bool {
+        voice::speaking()
+    }
     fn read(&mut self, reading: Reading, window: Option<&Window>) -> Result<(), String> {
         self.reader.send(Order { reading, window: window.cloned() }).map_err(|_| "A leitura não abriu".into())
     }
@@ -297,8 +301,8 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
     };
     let mut mind: Option<Brain> = None;
     let mut chosen = None;
-    let mut recent: Vec<String> = Vec::new();
-    let mut last = Instant::now();
+    let mut memory = Memory::open(&folder.join("memoria.dat"));
+    let mut earlier: Option<(Window, Instant)> = None;
     let mut doubt = None;
     let mut place: Option<(Window, Instant)> = None;
     if let Some(program) = brain::find(first) {
@@ -309,8 +313,11 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
     for errand in errands {
         let mut next = Some((errand.text, errand.heard));
         while let Some((text, heard)) = next.take() {
-            if last.elapsed() > Duration::from_secs(600) {
-                recent.clear();
+            if memory::forgets(&text) {
+                memory.clear();
+                earlier = None;
+                tell(ToWindow::Say("Esqueci a conversa.".into()));
+                continue;
             }
             if chosen != Some(errand.kind) || mind.is_none() {
                 chosen = Some(errand.kind);
@@ -324,11 +331,16 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
             (task.grants, task.book, task.consent, task.doubt) = (Some(&*grants), Some(&*book), true, doubt.take());
             // "Use o perfil X" holds for a while.
             task.target = place.as_ref().filter(|(_, since)| since.elapsed() < Duration::from_secs(600)).map(|(window, _)| window.clone());
-            task.around = Around { open_microphone: heard, recent: recent.clone(), instructions: errand.instructions.clone(), ..Around::default() };
+            task.around = Around { open_microphone: heard, recent: memory.lines(), instructions: errand.instructions.clone(), ..Around::default() };
+            task.earlier = earlier.as_ref().filter(|(_, since)| since.elapsed() < Duration::from_secs(900)).map(|(window, _)| window.clone());
             task.run(&text, mind.as_mut().map(|mind| mind as &mut dyn Mind));
             if task.stay {
                 place = task.target.take().map(|window| (window, Instant::now()));
             }
+            if let Some(window) = task.worked.take() {
+                earlier = Some((window, Instant::now()));
+            }
+            let did = std::mem::take(&mut task.did);
             let (calls, acted, stopped) = (task.calls, task.acted, STOP.now() != errand.started);
             doubt = task.doubt.take();
             measure(&folder, errand.asked, acted, calls, stopped, &tell);
@@ -337,18 +349,7 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
                 mind.reset();
                 mind.warm();
             }
-            // A request may carry a password: it does not go out again with the next ones.
-            let private = ["senha", "codigo", "token", "cartao", "cpf", " pin "];
-            let plain = format!(" {} ", normalize(&text));
-            if !person.said.starts_with("Não faço isso") && !private.iter().any(|word| plain.contains(word)) {
-                recent.push(format!("Pessoa: {text}"));
-                if !person.said.is_empty() {
-                    recent.push(format!("Você: {}", person.said));
-                }
-            }
-            let extra = recent.len().saturating_sub(8);
-            recent.drain(..extra);
-            last = Instant::now();
+            memory.add(&text, &did, &person.said);
             // Said when the task was already ending.
             let more = person.news();
             if STOP.now() == errand.started && !more.is_empty() {
@@ -1245,6 +1246,11 @@ fn hear(event: Hear) {
     let caption = |text: &str, time: u64| {
         with(|state| state.caption = Some((text.into(), Instant::now() + Duration::from_millis(time))));
     };
+    if matches!(&event, Hear::Words(text, _) if local::worth(text)) {
+        voice::pending(true);
+    }
+    // Only after the sentence was given to the task, so that it does not act before.
+    let _over = (!matches!(event, Hear::Words(..) | Hear::Open)).then_some(Over);
     match event {
         Hear::Open => {
             with(|state| {
@@ -1297,7 +1303,7 @@ fn hear(event: Hear) {
             if (!known && !local::worth(&text)) || (stops(&text) && !active) {
                 return;
             }
-            log(&format!("Você (voz): {text}"));
+            log(&if busy { format!("Você (voz), junto: {text}") } else { format!("Você (voz): {text}") });
             begin(&text, busy);
         }
         Hear::Nothing => {
@@ -1319,6 +1325,13 @@ fn hear(event: Hear) {
             });
             say(&format!("Desliguei o microfone: {error}."));
         }
+    }
+}
+
+struct Over;
+impl Drop for Over {
+    fn drop(&mut self) {
+        voice::pending(false);
     }
 }
 

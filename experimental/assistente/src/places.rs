@@ -122,6 +122,12 @@ fn near(a: &str, b: &str) -> bool {
     a.len() - start - end <= 1 && b.len() - start - end <= 1
 }
 
+/// Whether every word that was said is in the title, or begins one of its words.
+pub fn resembles(wanted: &str, title: &str) -> bool {
+    let (wanted, title) = (sound(wanted), sound(title));
+    !wanted.is_empty() && wanted.split(' ').all(|word| title.split(' ').any(|other| other == word || (word.len() >= 3 && other.starts_with(word)) || near(word, other)))
+}
+
 /// How well a spoken name fits: 0 is not at all.
 fn fits(wanted: &str, name: &str) -> u32 {
     let (wanted, name) = (sound(wanted), sound(name));
@@ -405,6 +411,13 @@ mod tests {
         let bar = [place(170, 10, 44, 18), place(720, 8, 120, 24), place(1_080, 10, 60, 18), place(1_270, 10, 160, 18)];
         let text = [place(420, 100, 310, 20), place(420, 130, 300, 20)];
         assert_eq!(join_lines(bar.iter().chain(&text).cloned().collect(), &area), text);
+    }
+
+    #[test]
+    fn a_tab_is_found_by_part_of_its_title() {
+        assert!(resembles("Google Agenda", "Vértice - Agenda - Google Agenda"));
+        assert!(resembles("sky", "Conheça o Skydive | OpenAI"));
+        assert!(!resembles("agenda", "WhatsApp") && !resembles("", "WhatsApp"));
     }
 
     #[test]

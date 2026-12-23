@@ -58,6 +58,7 @@ pub fn scope(action: &Action, element: Option<&AccessibleElement>, window: Optio
             return make(&["site", &host], format!("Abrir páginas de {host}"));
         }
         Action::SwitchWindow(_) | Action::Bring(_) | Action::MoveTo { .. } | Action::Arrange(_) => return make(&["janela"], "Abrir, trazer, mover e minimizar janelas".into()),
+        Action::CloseTab(_) => return make(&["fechar_aba"], "Fechar abas do Chrome".into()),
         Action::Wait | Action::Show { .. } => return None,
         _ => {}
     }

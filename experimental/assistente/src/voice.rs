@@ -18,6 +18,21 @@ pub fn ended() -> std::time::Instant {
     VOICE.lock().ok().and_then(|time| *time).unwrap_or_else(std::time::Instant::now)
 }
 
+/// When words came that are not a whole sentence yet.
+static PENDING: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+pub fn pending(more: bool) {
+    if let Ok(mut time) = PENDING.lock() {
+        *time = more.then(std::time::Instant::now);
+    }
+}
+
+/// The person is in the middle of a sentence.
+pub fn speaking() -> bool {
+    let since = |time: &Mutex<Option<std::time::Instant>>, ms: u128| time.lock().is_ok_and(|time| time.is_some_and(|time| time.elapsed().as_millis() < ms));
+    since(&PENDING, 3_000)
+}
+
 /// Follows the microphone without end and finds where each sentence starts and
 /// stops, by the volume.
 #[derive(Default)]

@@ -362,6 +362,17 @@ impl Desktop for Computer {
         crate::clip::read()
     }
 
+    fn close_tab(&mut self, window: &Window, name: &str) -> Result<Option<String>, String> {
+        self.quiet.as_ref().ok_or("sem acessibilidade")?.close_tab(desk::hwnd(window), name)
+    }
+
+    fn written(&mut self, observation: &Observation, index: usize) -> Option<String> {
+        let quiet = self.quiet.as_ref()?;
+        let wanted = observation.elements.get(index)?;
+        let live = quiet.find(handle(&observation.window.id)?, &wanted.id).ok()?;
+        quiet.value(&live).map(|text| text.trim().to_string()).filter(|text| *text != wanted.name)
+    }
+
     fn copy_link(&mut self, observation: &Observation, index: usize) -> Result<(), String> {
         let wanted = observation.elements.get(index).ok_or("alvo desconhecido")?;
         let written = wanted.name.split_whitespace().map(|word| word.trim_matches(['(', ')', '<', '>', '"', ',', '.'])).find(|word| guard::is_link(word)).map(Into::into);

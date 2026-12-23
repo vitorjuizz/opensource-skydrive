@@ -17,6 +17,8 @@ struct Room {
     fresh: Option<Window>,
     copied: Option<String>,
     chat: bool,
+    draft: Option<String>,
+    tabs: Vec<(isize, &'static str)>,
 }
 fn window(handle: isize, process: &str, title: &str, profile: Option<&str>) -> Window {
     let bounds = Rect { x: 0, y: 0, width: 800, height: 600 };
@@ -25,7 +27,7 @@ fn window(handle: isize, process: &str, title: &str, profile: Option<&str>) -> W
 fn room() -> Room {
     let windows =
         vec![window(1, "whatsapp.exe", "WhatsApp", None), window(2, "chrome.exe", "Notícias - Google Chrome", Some("Default")), window(3, "chrome.exe", "Planilha - Google Chrome", Some("Profile 1"))];
-    Room { windows, log: vec![], deaf: false, fails: false, typing: true, fresh: None, copied: None, chat: false }
+    Room { windows, log: vec![], deaf: false, fails: false, typing: true, fresh: None, copied: None, chat: false, draft: None, tabs: vec![] }
 }
 fn title(w: &Window) -> String {
     w.title.split(' ').next().unwrap().to_string()
@@ -120,6 +122,13 @@ impl Desktop for Room {
         self.copied = Some(format!("https://exemplo.com.br/{}", w.id));
         Ok(())
     }
+    fn written(&mut self, _: &Observation, _: usize) -> Option<String> {
+        self.draft.clone()
+    }
+    fn close_tab(&mut self, w: &Window, name: &str) -> Result<Option<String>, String> {
+        let found = self.tabs.iter().position(|(handle, title)| *handle == w.handle && assistente::places::resembles(name, title));
+        Ok(found.map(|index| self.tabs.remove(index).1.into()))
+    }
     fn knows_app(&mut self, name: &str) -> bool {
         name == "calculadora"
     }
@@ -159,6 +168,8 @@ struct Someone {
     said: Vec<String>,
     read: Vec<(Reading, Option<isize>)>,
     news: Vec<Vec<String>>,
+    /// How many looks the person goes on speaking.
+    speaks: std::cell::Cell<u32>,
 }
 impl Person for Someone {
     fn status(&mut self, _: &str) {}
@@ -171,6 +182,9 @@ impl Person for Someone {
     }
     fn news(&mut self) -> Vec<String> {
         if self.news.is_empty() { vec![] } else { self.news.remove(0) }
+    }
+    fn speaking(&self) -> bool {
+        self.speaks.replace(self.speaks.get().saturating_sub(1)) > 0
     }
     fn read(&mut self, reading: Reading, window: Option<&Window>) -> Result<(), String> {
         self.read.push((reading, window.map(|w| w.handle)));
@@ -307,6 +321,49 @@ fn a_step_that_fails_or_an_old_target_goes_back_to_the_model() {
         task.run("resolva isso aqui para mim agora", Some(&mut mind));
         assert_eq!(task.calls, calls, "{first}");
     }
+}
+
+#[test]
+fn the_next_request_knows_what_was_done_and_where() {
+    let mut room = Room { chat: true, draft: Some("Fiquei sabendo".into()), ..room() };
+    room.windows[0] = window(1, "chrome.exe", "Notícias - Google Chrome", Some("Default"));
+    room.windows.push(window(5, "gestao repassa.exe", "WhatsApp | Gestão", None));
+    let (stop, mut person) = (StopSignal::default(), Someone { answers: vec![Answer::Once], ..Someone::default() });
+    let mut mind = Script(vec![r#"{"fala":"","acoes":[{"tipo":"digitar","alvo":"e2","texto":"Fiquei sabendo, não vi não"}],"fim":true}"#], vec![]);
+    let mut task = Task::new(&mut room, &mut person, &stop, 0, false);
+    task.run("digite no WhatsApp para a Thalita: fiquei sabendo, não vi não", Some(&mut mind));
+    assert!(task.did[0].starts_with("feito: Escrever \"Fiquei sabendo, não vi não\""), "{:?}", task.did);
+    assert_eq!(task.worked.as_ref().map(|w| w.handle), Some(5));
+    let earlier = task.worked.take();
+    assert!(mind.1[0].contains("\"rascunho\":\"Fiquei sabendo\""));
+    assert_eq!(room.log.join("|"), "MOUSE em 5|TECLA em 5: ctrl+a|TECLADO em 5: Fiquei sabendo, não vi não", "the draft is replaced");
+
+    let mut task = Task::new(&mut room, &mut person, &stop, 0, false);
+    task.earlier = earlier;
+    task.run("pode enviar a mensagem para ela agora por favor", Some(&mut mind));
+    assert!(mind.1[1].contains("WhatsApp | Gestão"), "it begins where she is");
+}
+
+#[test]
+fn waits_for_the_rest_of_the_sentence_before_acting() {
+    let mut room = room();
+    let mut person = Someone { news: vec![vec![], vec!["eu já vou".into()]], speaks: 3.into(), ..Someone::default() };
+    let mut mind = Script(vec![r#"{"fala":"","acoes":[{"tipo":"clicar","alvo":"e1"}],"fim":true}"#, r#"{"fala":"","acoes":[],"fim":true}"#], vec![]);
+    let stop = StopSignal::default();
+    Task::new(&mut room, &mut person, &stop, 0, false).run("escreva uma resposta para o Renan dizendo", Some(&mut mind));
+    assert!(room.log.is_empty() && person.speaks.get() == 0);
+    assert!(mind.1[1].contains("A pessoa disse depois: eu já vou"));
+}
+
+#[test]
+fn closes_the_tab_and_not_the_window() {
+    let mut room = Room { tabs: vec![(2, "Vértice - Agenda - Google Agenda"), (3, "Conheça o Skydive")], ..room() };
+    let mut person = Someone::default();
+    ask(&mut room, &mut person, "feche a aba do Google Agenda no Google Chrome", None);
+    ask(&mut room, &mut person, "feche a aba Sky que está aberta também", None);
+    assert!(room.tabs.is_empty() && room.log.is_empty() && person.asked.is_empty());
+    ask(&mut room, &mut person, "feche a aba do banco", None);
+    assert!(person.said.last().unwrap().contains("não achei essa aba"));
 }
 
 #[test]
