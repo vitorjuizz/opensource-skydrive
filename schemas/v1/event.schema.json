@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://opensource-skydrive.local/schemas/v1/event.schema.json",
+  "type": "object",
+  "required": ["session_id", "action_id", "correlation_id", "event_type"],
+  "properties": {
+    "session_id": { "type": "string", "minLength": 1 },
+    "action_id": { "type": "string", "minLength": 1 },
+    "correlation_id": { "type": "string", "minLength": 1 },
+    "event_type": { "enum": ["observed", "guided", "blocked", "stale", "stopped", "failed"] }
+  },
+  "additionalProperties": true
+}
