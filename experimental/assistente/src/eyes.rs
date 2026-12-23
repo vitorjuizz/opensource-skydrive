@@ -158,7 +158,10 @@ impl Desktop for Computer {
             }
             std::thread::sleep(Duration::from_millis(250));
             if hands::window_at(x, y) != root {
-                return Err("o alvo está coberto ou fora da tela".into());
+                let mut class = [0; 80];
+                let over = hands::window_at(x, y);
+                let size = unsafe { GetClassNameW(over, &mut class) } as usize;
+                return Err(format!("o alvo está coberto ou fora da tela DIAG {x},{y} {:?} raiz {:?} {}", over.0, root.0, String::from_utf16_lossy(&class[..size])));
             }
         }
         self.stage.mark(&element.bounds);

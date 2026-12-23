@@ -65,7 +65,7 @@ try {
   $processes += Start-Process "$work\janela-teste.exe" -PassThru -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSScriptRoot\janela.ps1`"", '-Marker', "`"$marker`""
   $processes += Start-Process -FilePath "$Folder/assistente.exe" -PassThru
   Check 'opens' (Until { (Main) -ne [IntPtr]::Zero -and (Marks) -contains 'pronta' } 60)
-  $fixture = [W]::FindWindow($null, 'OSSK Teste')
+  $fixture = [W]::FindWindow([NullString]::Value, 'OSSK Teste')
   Start-Sleep 3
 
   Front $fixture
@@ -113,11 +113,11 @@ try {
   $page = Join-Path $work 'pagina.html'; Copy-Item "$PSScriptRoot/pagina.html" $page
   $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
   $processes += Start-Process $edge -PassThru -ArgumentList "--app=file:///$($page.Replace('\', '/'))", "--user-data-dir=$work\edge", '--no-first-run', '--no-default-browser-check', '--disable-sync', '--window-size=600,400', '--window-position=30,30'
-  [void](Until { [W]::FindWindow($null, 'OSSK Pagina') -ne [IntPtr]::Zero } 60); Start-Sleep 4
-  Front ([W]::FindWindow($null, 'OSSK Pagina'))
+  [void](Until { [W]::FindWindow([NullString]::Value, 'OSSK Pagina') -ne [IntPtr]::Zero } 60); Start-Sleep 4
+  Front ([W]::FindWindow([NullString]::Value, 'OSSK Pagina'))
   Ask 'teste: digitar=Busca=bolo de fubá; clicar=Procurar'
   [void](Finished)
-  Check 'browser page' (Until { [W]::FindWindow($null, 'VISTO bolo de fubá') -ne [IntPtr]::Zero } 10) "$(Log)`n$([W]::List())"
+  Check 'browser page' (Until { [W]::FindWindow([NullString]::Value, 'VISTO bolo de fubá') -ne [IntPtr]::Zero } 10) "$(Log)`n$([W]::List())"
 
   Ask 'abrir Notepad'
   Check 'opens a program' ((Finished) -and (Until { @(Get-Process notepad -ErrorAction SilentlyContinue).Count -gt 0 } 15)) (Log)
