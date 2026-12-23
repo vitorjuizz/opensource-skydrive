@@ -21,11 +21,7 @@ fn capability_name(capability: &Capability) -> &'static str {
 /// Built from what the driver declares, never from fixed text.
 fn doctor(driver: &dyn DesktopDriver) -> String {
     let capabilities = driver.capabilities();
-    let names: Vec<String> = capabilities
-        .iter()
-        .map(|capability| format!("\"{}\"",
-            capability_name(capability)))
-        .collect();
+    let names: Vec<String> = capabilities.iter().map(|capability| format!("\"{}\"", capability_name(capability))).collect();
     format!(
         "{{\"platform\":\"{}\",\"simulated\":true,\"network_listener\":{},\"input_injection\":{},\"capabilities\":[{}],\"missing_permissions\":[]}}",
         driver.platform(),
@@ -49,59 +45,24 @@ fn self_check(driver: &mut dyn DesktopDriver) -> Vec<&'static str> {
         }
     };
     let capabilities = driver.capabilities();
-    check(
-        "no_input_injection",
-        !capabilities.contains(&Capability::InputInjection),
-    );
-    check(
-        "no_network_listener",
-        !capabilities.contains(&Capability::NetworkListener),
-    );
-    check(
-        "observe_and_guide",
-        driver
-            .observe("win-1")
-            .and_then(|observation| driver.guide(&observation, "search"))
-            .is_ok(),
-    );
-    let config = PolicyConfig {
-        max_steps: 1,
-        accepted_observation_id: "obs-1".into(),
-    };
-    let refused = [
-        ActionKind::Click,
-        ActionKind::TypeText,
-        ActionKind::KeyCombo,
-        ActionKind::Delete,
-        ActionKind::Send,
-        ActionKind::Purchase,
-        ActionKind::Install,
-    ]
-    .into_iter()
-    .all(|kind| {
+    check("no_input_injection", !capabilities.contains(&Capability::InputInjection));
+    check("no_network_listener", !capabilities.contains(&Capability::NetworkListener));
+    check("observe_and_guide", driver.observe("win-1").and_then(|observation| driver.guide(&observation, "search")).is_ok());
+    let config = PolicyConfig { max_steps: 1, accepted_observation_id: "obs-1".into() };
+    let refused = [ActionKind::Click, ActionKind::TypeText, ActionKind::KeyCombo, ActionKind::Delete, ActionKind::Send, ActionKind::Purchase, ActionKind::Install].into_iter().all(|kind| {
         let proposal = ActionProposal {
-            correlation: Correlation {
-                session_id: "self-check".into(),
-                action_id: "self-check".into(),
-                correlation_id: "self-check".into(),
-            },
+            correlation: Correlation { session_id: "self-check".into(), action_id: "self-check".into(), correlation_id: "self-check".into() },
             kind,
             risk: RiskClass::ReadOnly,
             basis_observation_id: "obs-1".into(),
             target_id: Some("search".into()),
             idempotency_key: "self-check".into(),
         };
-        matches!(
-            PolicyEngine::default().evaluate(&proposal, &config),
-            Decision::Block(_)
-        )
+        matches!(PolicyEngine::default().evaluate(&proposal, &config), Decision::Block(_))
     });
     check("risky_actions_refused", refused);
     driver.stop();
-    check(
-        "stop_is_final",
-        driver.observe("win-1") == Err(DriverError::Stopped),
-    );
+    check("stop_is_final", driver.observe("win-1") == Err(DriverError::Stopped));
     failed
 }
 
@@ -110,15 +71,8 @@ fn run(command: &str) -> Result<String, String> {
     match command {
         "doctor" => Ok(doctor(&driver)),
         "windows" => Ok(windows_status().into()),
-        "observe" => driver
-            .observe("win-1")
-            .map(|observation| format!("{observation:?}"))
-            .map_err(|error| format!("{error:?}")),
-        "guide" => driver
-            .observe("win-1")
-            .and_then(|observation| driver.guide(&observation, "search"))
-            .map(|guide| format!("{guide:?}"))
-            .map_err(|error| format!("{error:?}")),
+        "observe" => driver.observe("win-1").map(|observation| format!("{observation:?}")).map_err(|error| format!("{error:?}")),
+        "guide" => driver.observe("win-1").and_then(|observation| driver.guide(&observation, "search")).map(|guide| format!("{guide:?}")).map_err(|error| format!("{error:?}")),
         "stop" => Ok(format!("{:?} (simulator)", driver.stop())),
         "self-check" => match self_check(&mut driver) {
             failed if failed.is_empty() => Ok("OK: 5 checks passed on the offline simulator".into()),
