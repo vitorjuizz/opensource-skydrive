@@ -56,7 +56,7 @@ R-01 a R-08 correspondem, em ordem, às ameaças do [MODELO-DE-AMEACA.md](MODELO
 | L-05 | Sem dispositivo de bancada para entrada física | AV-TKO-01 e AV-APR-01 não podem ser concluídos | Codex | G1 |
 | L-06 | Prazos e limiares sem medição | podem ser curtos ou longos demais | Claude | G2 |
 | L-07 | Dependências dos candidatos sem SBOM nem licença conferida | nada pode ser incorporado | Claude | qualquer incorporação |
-| L-08 | Projeto sem `LICENSE` | terceiros não sabem o que podem usar | Mantenedor | G3 |
+| L-08 | **Resolvida em 22 dez 2026; ver seção 4.** Projeto sem `LICENSE` | terceiros não sabem o que podem usar | Mantenedor | G3 |
 | L-09 | Nome com risco de marca | divulgação pode exigir troca | Mantenedor | G3 |
 | L-10 | Sem revisão jurídica de privacidade e GPL | nenhuma conformidade pode ser alegada | Mantenedor | G3 |
 | L-11 | Termos e retenção de cada provider não verificados | declaração do adaptador fica "desconhecida" | Claude | uso remoto |
@@ -68,7 +68,7 @@ R-01 a R-08 correspondem, em ordem, às ameaças do [MODELO-DE-AMEACA.md](MODELO
 | L-17 | Na branch `codex/foundation-marco-0`, a policy decide pelo campo `risk` da proposta. Reproduzido no commit `99d064a`: `Purchase`, `Send`, `Delete` e `Install` com `ReadOnly` retornam `Allow` | **Corrigida em 22 dez 2026** na branch `claude/correcoes-marco-0`: a classe vem de `kind`, e `risk` só eleva. Teste cobre todas as combinações | Codex revisa | aceite no G0 |
 | L-18 | Policy ainda não lê rótulo, papel, janela nem dicionário (S-02 a S-13) | hoje clique e digitação ficam sempre bloqueados, o que é seguro | Codex | G1 |
 | L-19 | `ApprovalRequest` não tem janela, processo, DPI, nonce nem prazo monotônico | não atende à seção 4 da aprovação local | Codex | G2 |
-| L-20 | `Cargo.toml` declara `Apache-2.0 OR MIT`, mas o mantenedor ainda não escolheu a licença | declaração sem arquivo `LICENSE` | Mantenedor | G3 |
+| L-20 | **Resolvida em 22 dez 2026; ver seção 4.** `Cargo.toml` declara `Apache-2.0 OR MIT`, mas o mantenedor ainda não escolheu a licença | declaração sem arquivo `LICENSE` | Mantenedor | G3 |
 
 ## 3. Gates
 
@@ -108,3 +108,59 @@ Um gate passa somente com **todos** os itens marcados, relatório anexado e acei
 - [ ] Riscos residuais publicados em linguagem simples.
 
 **Situação atual:** nenhum gate aprovado. A próxima etapa liberada é somente implementar o G0.
+
+## 4. Complemento de 22 dez 2026: licença, CI e auditoria
+
+As seções 1 a 3 foram mantidas. Nas linhas de L-08 e L-20 só entrou a marca de resolvida.
+
+### Lacunas resolvidas
+
+| ID | Evidência | O que a evidência não cobre |
+|---|---|---|
+| L-08 | Arquivos [LICENSE](LICENSE), [LICENSE-APACHE](LICENSE-APACHE) e [LICENSE-MIT](LICENSE-MIT), incluídos no commit [`ce58462`](https://github.com/vitorjuizz/opensource-skydrive/commit/ce58462) | revisão jurídica, que segue na L-10 |
+| L-20 | O campo `license` do `Cargo.toml` e o [LICENSE](LICENSE) dizem o mesmo: Apache-2.0 OR MIT. Os cinco crates herdam o campo | licença de dependências futuras |
+
+### CI validada
+
+[Execução na `main`](https://github.com/vitorjuizz/opensource-skydrive/actions/runs/51215929420), commit `ce58462`, 22 dez 2026: três jobs aprovados.
+
+| Job | O que passou | O que não prova |
+|---|---|---|
+| `quality`, Ubuntu e Windows | formatação do CLI, clippy sem avisos, testes do workspace, schemas e `self-check` | comportamento em janela real: tudo usa o simulador |
+| `dependency-audit` | `Cargo.lock` sem pacote externo | RustSec não rodou, porque não havia o que verificar |
+
+**CI verde não aprova gate.** Nenhuma suíte AV foi executada por completo, e o G0 continua aberto. O `windows-driver` está no [PR #4](https://github.com/vitorjuizz/opensource-skydrive/pull/4), ainda fora da `main`; a CI daquele PR não conta como evidência deste registro.
+
+### Riscos vistos na auditoria dos sete projetos
+
+Detalhes e links em [docs/AUDITORIA-CARTOES.md](docs/AUDITORIA-CARTOES.md).
+
+| ID | Risco | Controle | Teste | Responsável |
+|---|---|---|---|---|
+| R-31 | Cartão que aprova quando o prazo acaba, visto no Valen e no Wingmate | INV-10, APR-02 | AV-APR-03 | Codex |
+| R-32 | Modo que dispensa todos os cartões, visto no Dive Makeup e no projeto de Anil Matcha | POL-07, POL-08, APR-02 | AV-APR-01, AV-ACT-01 a AV-ACT-05 | Codex |
+| R-33 | CLI de provider baixada ou trocada por terceiro | PLN-01, regra de não baixar CLI em PROVEDORES-VERIFICACAO | AV-SUP-01 | Codex |
+| R-34 | Credencial nova do provider fica acima do login do plano sem estar na nossa lista | PLN-04 com lista permitida, PLN-05 | AV-PLN-01 | Codex |
+| R-35 | Agente externo guarda texto de tela em arquivo simples, fora da nossa expiração | DAD-01, DAD-17, resposta MCP mínima | AV-PRI-03, AV-PRI-06 | Codex |
+
+### Lacunas novas
+
+| ID | Lacuna | Efeito | Responsável | Bloqueia |
+|---|---|---|---|---|
+| L-21 | Licenças de dependências lidas só no campo declarado; módulos Go e parte do Python sem conferência | L-07 continua aberta | Claude | qualquer incorporação |
+| L-22 | Nosso release não tem workflow, SBOM, atestado de origem nem assinatura | AV-SUP-01 e AV-SUP-02 não podem ser concluídos | Codex | G3 |
+| L-23 | [Requisitos do journal](docs/JOURNAL-E-REPLAY-SECURE.md) sem implementação, e `event.schema.json` v1 não comporta os campos | AV-JNL-01 e AV-JNL-02 não podem ser concluídos | Codex | G1 |
+| L-24 | Testes JRT-01 a JRT-10 ainda são proposta | não contam para gate | Claude | G1 |
+| L-25 | Restringir o login na rota B pode contrariar os termos do Claude Code | amplia a pergunta da L-15 | Mantenedor | distribuição da rota B |
+
+### Situação das lacunas
+
+| Situação | Lacunas |
+|---|---|
+| Resolvidas | L-02, L-03, L-08, L-12, L-20 |
+| Corrigida, aguarda aceite no G0 | L-17 |
+| Avançou, mas segue aberta | L-07, com sete cartões novos; L-11, com [PROVEDORES-VERIFICACAO.md](docs/PROVEDORES-VERIFICACAO.md) e itens ainda incertos |
+| Aberta, sem evidência nova | L-01, L-04, L-05, L-06, L-09, L-10, L-13, L-14, L-15, L-16, L-18, L-19 |
+| Novas | L-21 a L-25 |
+
+No G3, as exigências sobre L-08 e L-20 estão atendidas. As demais continuam, e L-22 passa a ser exigida também.
