@@ -55,7 +55,7 @@ int main(int argc, char ** argv) {
         // repeat the same words; the hint helps short commands and spoils long ones.
         const float seconds = sound.size() / 16000.0f;
         params.audio_ctx = std::clamp(static_cast<int>(seconds * 50) + 220, 512, 1500);
-        params.max_tokens = static_cast<int>(seconds * 7) + 10;
+        params.max_tokens = static_cast<int>(seconds * 10) + 16;
         if (seconds < 4.0f) {
             params.initial_prompt = "Abre o Bloco de Notas. Clique em Arquivo. Escreva a mensagem. Pesquise no Google. Salve na área de trabalho.";
         }

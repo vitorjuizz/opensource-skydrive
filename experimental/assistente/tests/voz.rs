@@ -71,7 +71,7 @@ fn follows_portuguese_in_real_time() {
     let all = sentences.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join(" ");
     // In the order they were said: the short command does not pass the long sentence.
     let mut rest = all.as_str();
-    for word in ["abr", "notas", "tomate", "arquivo", "para tudo"] {
+    for word in ["abr", "notas", "tomate", "trabalho", "arquivo", "para tudo"] {
         let at = rest.find(word).unwrap_or_else(|| panic!("{word}: {all}"));
         rest = &rest[at + word.len()..];
     }
