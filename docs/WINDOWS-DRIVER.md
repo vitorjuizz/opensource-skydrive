@@ -34,9 +34,10 @@ A versão mínima vem do modo de DPI usado. O teste real rodou só no Windows do
 
 ## Executar
 
-No Windows, com o Rust 1.85.1 do projeto, na raiz do projeto:
+No Windows, com o Rust 1.85.1 do projeto, na raiz do projeto, confirme primeiro o driver compilado:
 
 ```powershell
+cargo run --locked -p ossk-cli -- windows
 cargo run -p windows-driver --example inspect -- doctor
 cargo run -p windows-driver --example inspect -- list
 cargo run -p windows-driver --example inspect -- details JANELA
@@ -80,7 +81,7 @@ let answer = driver.guide(&observation, &observation.elements[0].id)?;
 | `ElementNotFound` | Alvo inexistente ou alterado desde a observação |
 | `CapabilityUnavailable` | Com o motivo abaixo |
 
-Motivos: `accessibility_tree`, `accessibility_window`, `accessibility_busy`, `accessibility_timeout`, `window_not_responding`, `window_changed_during_scan`, `window_enumeration` e `read_thread`.
+Motivos: `accessibility_tree`, `accessibility_window`, `accessibility_busy`, `accessibility_timeout`, `accessibility_traversal_failed`, `window_not_responding`, `window_changed_during_scan`, `window_enumeration` e `read_thread`. `accessibility_traversal_failed` significa que a UI Automation falhou no meio da árvore; o resultado inteiro é recusado, para que uma árvore parcial nunca pareça completa.
 
 ## Limitações reais
 
@@ -121,7 +122,7 @@ cargo test -p windows-driver --test live_windows -- --ignored
 
 ## O que ainda não funciona
 
-- O `ossk-cli` continua usando o simulador.
+- `ossk-cli windows` cria somente o driver real e mostra as capabilities que ele declarou; não lista, observa nem guia uma janela. `doctor`, `observe`, `guide`, `stop` e `self-check` continuam no simulador. Para a leitura real, use o exemplo `windows-driver` acima.
 - Não há HUD, contorno na tela, consentimento, exclusão de aplicativos nem escolha visual de janela.
 - Não há captura de imagem, OCR, voz, MCP, daemon ou sinal de takeover físico.
 - A policy não é chamada pelo driver. Quem o usar precisa avaliá-la antes.
