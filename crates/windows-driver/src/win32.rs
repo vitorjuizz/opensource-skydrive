@@ -25,7 +25,7 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetThreadDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindowVisible};
-use windows::core::{BOOL, PWSTR};
+use windows::core::{BOOL, Interface, PWSTR};
 
 const MAX_NODES: usize = 3_000;
 const MAX_DEPTH: usize = 40;
@@ -254,11 +254,11 @@ impl Reader {
         // SAFETY: a handle that is no longer a window makes the call fail.
         let root = unsafe { self.client.ElementFromHandleBuildCache(hwnd, &self.cache) }.map_err(|_| DriverError::CapabilityUnavailable("accessibility_window"))?;
         let mut limits = Limits { nodes: MAX_NODES, deadline: Instant::now() + SCAN_BUDGET, truncated: false };
-        let root = self.node(&root, 0, &mut limits);
+        let root = self.node(&root, 0, &mut limits)?;
         Ok(Scan { root, truncated: limits.truncated })
     }
 
-    fn node(&self, element: &IUIAutomationElement, depth: usize, limits: &mut Limits) -> RawNode {
+    fn node(&self, element: &IUIAutomationElement, depth: usize, limits: &mut Limits) -> Result<RawNode, DriverError> {
         // SAFETY: reads properties already copied to this process.
         let mut node = unsafe {
             RawNode {
@@ -273,25 +273,38 @@ impl Reader {
         };
         // A protected field, or one that may be, gives neither name nor children.
         if node.is_password != Some(false) {
-            return node;
+            return Ok(node);
         }
         // SAFETY: as above.
         node.name = unsafe { element.CachedName() }.ok().map(|name| String::from_utf16_lossy(&name));
         if depth >= MAX_DEPTH {
             limits.truncated = true;
-            return node;
+            return Ok(node);
         }
-        // SAFETY: reads the next element. An error also means that there is none.
-        let mut next = unsafe { self.walker.GetFirstChildElementBuildCache(element, &self.cache) };
-        while let Ok(child) = next {
+        let mut next = self.first_child(element)?;
+        while let Some(child) = next {
             if !limits.take() {
                 break;
             }
-            node.children.push(self.node(&child, depth + 1, limits));
-            // SAFETY: as above.
-            next = unsafe { self.walker.GetNextSiblingElementBuildCache(&child, &self.cache) };
+            node.children.push(self.node(&child, depth + 1, limits)?);
+            next = self.next_sibling(&child)?;
         }
-        node
+        Ok(node)
+    }
+
+    /// A branch ending normally is represented by a null UIA element or S_FALSE.
+    /// Every other provider failure is an incomplete, unsafe observation and must
+    /// make the whole scan fail rather than look like a complete tree.
+    fn first_child(&self, element: &IUIAutomationElement) -> Result<Option<IUIAutomationElement>, DriverError> {
+        // SAFETY: reads the next element and the cached properties only.
+        let result = unsafe { self.walker.GetFirstChildElementBuildCache(element, &self.cache) };
+        traversal_element(result)
+    }
+
+    fn next_sibling(&self, element: &IUIAutomationElement) -> Result<Option<IUIAutomationElement>, DriverError> {
+        // SAFETY: reads the next element and the cached properties only.
+        let result = unsafe { self.walker.GetNextSiblingElementBuildCache(element, &self.cache) };
+        traversal_element(result)
     }
 
     fn runtime_id(&self, element: &IUIAutomationElement) -> Vec<i32> {
@@ -314,6 +327,35 @@ impl Reader {
             let _ = SafeArrayDestroy(array);
             id
         }
+    }
+}
+
+
+/// A TreeWalker returns no element at the end of a branch. Some providers use a
+/// null interface and others return S_FALSE. Do not turn any other HRESULT into
+/// a successful end-of-branch.
+fn traversal_element(result: windows::core::Result<IUIAutomationElement>) -> Result<Option<IUIAutomationElement>, DriverError> {
+    match result {
+        Ok(element) if element.is_null() => Ok(None),
+        Ok(element) => Ok(Some(element)),
+        Err(error) if error.code().0 == 1 => Ok(None), // S_FALSE
+        Err(_) => Err(DriverError::CapabilityUnavailable("accessibility_traversal_failed")),
+    }
+}
+
+#[cfg(test)]
+mod traversal_tests {
+    use super::traversal_element;
+    use ossk_driver_api::DriverError;
+    use windows::core::{Error, HRESULT};
+
+    #[test]
+    fn only_s_false_is_a_normal_end_of_branch() {
+        let no_child: windows::core::Result<windows::Win32::UI::Accessibility::IUIAutomationElement> = Err(Error::from_hresult(HRESULT(1)));
+        assert_eq!(traversal_element(no_child), Ok(None));
+
+        let failed: windows::core::Result<windows::Win32::UI::Accessibility::IUIAutomationElement> = Err(Error::from_hresult(HRESULT(-1)));
+        assert_eq!(traversal_element(failed), Err(DriverError::CapabilityUnavailable("accessibility_traversal_failed")));
     }
 }
 
