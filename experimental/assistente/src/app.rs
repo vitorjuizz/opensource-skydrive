@@ -101,6 +101,8 @@ struct Card {
 struct State {
     panel: HWND,
     bar: HWND,
+    shade: HWND,
+    shaded: Option<(i32, i32, i32)>,
     pointer: HWND,
     answer: HWND,
     lesson: HWND,
@@ -328,8 +330,9 @@ pub fn run() {
         let mut outer = RECT { left: 0, top: 0, right: px(460.0), bottom: px(596.0) };
         let _ = AdjustWindowRectEx(&raw mut outer, frame, false, WINDOW_EX_STYLE(0));
         let through = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
-        let (Ok(panel), Ok(bar), Ok(lesson), Ok(answer), Ok(pointer), Ok(entry)) = (
+        let (Ok(panel), Ok(shade), Ok(bar), Ok(lesson), Ok(answer), Ok(pointer), Ok(entry)) = (
             make(WINDOW_EX_STYLE(0), w!("OsskJanela"), NAME, frame, (outer.right - outer.left, outer.bottom - outer.top)),
+            make(through, w!("OsskMarca"), "", WS_POPUP, (1, 1)),
             // Clicks on the bar leave the program of the person in front.
             make(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("OsskBarra"), "Assistente OSSK", WS_POPUP, (1, 1)),
             make(through, w!("OsskMarca"), "", WS_POPUP, (1, 1)),
@@ -354,6 +357,8 @@ pub fn run() {
         let state = State {
             panel,
             bar,
+            shade,
+            shaded: None,
             pointer,
             answer,
             lesson,
@@ -413,7 +418,8 @@ pub fn run() {
         }
         set_status(IDLE);
         draw_bar();
-        let _ = ShowWindow(bar, SW_SHOWNOACTIVATE);
+        let _ = ShowWindow(shade, SW_SHOWNOACTIVATE);
+        raise(bar);
 
         let mut event = MSG::default();
         while GetMessageW(&raw mut event, None, 0, 0).as_bool() {
@@ -876,8 +882,7 @@ fn say(text: &str) {
         let under = bar.1 + (64.0 * scale) as i32 - edge;
         let y = if under + h - edge > work.bottom { bar.1 - (8.0 * scale) as i32 - h + edge } else { under };
         drawing.canvas.present(window, bar.0 - w / 2, y);
-        // SAFETY: our own window.
-        let _ = unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+        raise(window);
         with(|state| state.answer_until = Some(Instant::now() + Duration::from_millis(3_500 + 60 * short.chars().count() as u64)));
     }
 }
@@ -912,6 +917,12 @@ fn draw_bar() {
     let Some(drawing) = look::bar(mode, &words, level, phase, theme, scale) else { return };
     let edge = (EDGE * scale) as i32;
     drawing.canvas.present(bar, place.0 - (drawing.width * scale) as i32 / 2, place.1 - edge);
+    let corner = (place.0 - (drawing.width * scale) as i32 / 2, place.1 - edge, (drawing.width * scale) as i32);
+    if let Some(shade) = with(|state| (state.shaded.replace(corner) != Some(corner)).then_some(state.shade)).flatten() {
+        if let Some(canvas) = look::shade(&drawing, scale) {
+            canvas.present(shade, corner.0, corner.1);
+        }
+    }
     with(|state| state.parts = drawing.parts);
     if changed.1 {
         // What a screen reader says about the bar.
@@ -1021,7 +1032,7 @@ fn move_pointer() {
             drawing.canvas.present(window, (at.0 - POINTER * scale) as i32, (at.1 - POINTER * scale) as i32);
         }
         if !IsWindowVisible(window).as_bool() {
-            let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+            raise(window);
         }
     }
 }
@@ -1060,8 +1071,7 @@ fn open_card(request: Request) {
         return;
     };
     drawing.canvas.present(window, corner.0, corner.1);
-    // SAFETY: as above. The focus stays where the person is working.
-    let _ = unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+    raise(window);
     with(|state| state.card = Some(Card { window, parts: drawing.parts, shown: Instant::now(), seconds: CARD_TIME.as_secs(), focus: None, corner, request }));
     set_mode(Mode::Waiting, "Esperando você");
 }
@@ -1185,8 +1195,7 @@ fn show_lesson(place: &Rect, words: &str) {
     let screen = area(unit(work.left), unit(work.top), unit(work.right - work.left), unit(work.bottom - work.top));
     let Some((drawing, left, top)) = look::lesson(target, screen, words, scale) else { return };
     drawing.canvas.present(window, (left * scale) as i32, (top * scale) as i32);
-    // SAFETY: our own window.
-    let _ = unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+    raise(window);
     log(&format!("Assistente: {words}"));
     with(|state| {
         state.lesson_until = Some(Instant::now() + Duration::from_secs(25));
@@ -1203,6 +1212,12 @@ fn hide_lesson() {
         // SAFETY: our own window.
         let _ = unsafe { ShowWindow(window, SW_HIDE) };
     }
+}
+
+/// Shows one of our windows above the others, without taking the keyboard.
+fn raise(window: HWND) {
+    // SAFETY: our own window.
+    let _ = unsafe { SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) };
 }
 
 /// What covers the target goes to another place.
@@ -1351,7 +1366,8 @@ fn command(id: i32, note: u32) {
                 let _ = unsafe { ShowWindow(panel, SW_HIDE) };
             }
         }
-        _ if note != BN_CLICKED => {}
+        // Two quick clicks are two clicks.
+        _ if note != BN_CLICKED && note != BN_DOUBLECLICKED => {}
         SEND => send_from(INPUT),
         TALK => talk(),
         STOP_BUTTON => stop(),

@@ -77,7 +77,6 @@ pub fn bar(mode: Mode, words: &str, level: f32, phase: f32, theme: Theme, scale:
     let inside = area(EDGE, EDGE, 6.0 + 44.0 + 12.0 + text + 10.0 + end + 6.0, 56.0);
     let (width, height) = (inside.w + 2.0 * EDGE, inside.h + 2.0 * EDGE);
     let c = Canvas::new(width, height, scale)?;
-    c.shadow(inside, 28.0, 16.0);
     c.round(inside, 28.0, theme.bar);
     let talk = area(inside.x + 6.0, inside.y + 6.0, 44.0, 44.0);
     c.disc(talk.x + 22.0, talk.y + 22.0, 22.0, ORANGE);
@@ -108,6 +107,14 @@ pub fn bar(mode: Mode, words: &str, level: f32, phase: f32, theme: Theme, scale:
         }
     }
     Some(Look { canvas: c, parts, width, height })
+}
+
+/// The shadow of the bar has its own window: around the bar the clicks of the
+/// person have to reach the program below.
+pub fn shade(bar: &Look, scale: f32) -> Option<Canvas> {
+    let c = Canvas::new(bar.width, bar.height, scale)?;
+    c.shadow(area(EDGE, EDGE, bar.width - 2.0 * EDGE, bar.height - 2.0 * EDGE), 28.0, 16.0);
+    Some(c)
 }
 
 /// The pointer. Its middle is `POINTER` from the corner of the drawing.
