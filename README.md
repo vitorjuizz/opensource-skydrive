@@ -52,3 +52,7 @@ Consulte [ARQUITETURA.md](ARQUITETURA.md) e comece pelo Marco 0: contrato de aç
 ## Complemento de 22 dez 2026
 
 - [COMPLEMENTO-2026-12-22.md](COMPLEMENTO-2026-12-22.md): fontes oficiais a auditar, ordem Windows primeiro, MVP demonstrável, matriz de cérebros/custos, nome/marca, licença pendente, backlog inicial, critério de funcionamento, acessibilidade e português brasileiro.
+
+## Divisão de trabalho
+
+Consulte [TRIAGEM-CODEX-CLAUDE-MUSE.md](TRIAGEM-CODEX-CLAUDE-MUSE.md) para as três frentes complementares: fundação técnica (Codex), governança/avaliação (Claude) e UX/produto (Muse).
