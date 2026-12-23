@@ -330,7 +330,6 @@ impl Reader {
     }
 }
 
-
 /// A TreeWalker returns no element at the end of a branch. Some providers use a
 /// null interface and others return S_FALSE. Do not turn any other HRESULT into
 /// a successful end-of-branch.
@@ -352,10 +351,10 @@ mod traversal_tests {
     #[test]
     fn only_s_false_is_a_normal_end_of_branch() {
         let no_child: windows::core::Result<windows::Win32::UI::Accessibility::IUIAutomationElement> = Err(Error::from_hresult(HRESULT(1)));
-        assert_eq!(traversal_element(no_child), Ok(None));
+        assert!(matches!(traversal_element(no_child), Ok(None)));
 
         let failed: windows::core::Result<windows::Win32::UI::Accessibility::IUIAutomationElement> = Err(Error::from_hresult(HRESULT(-1)));
-        assert_eq!(traversal_element(failed), Err(DriverError::CapabilityUnavailable("accessibility_traversal_failed")));
+        assert!(matches!(traversal_element(failed), Err(DriverError::CapabilityUnavailable("accessibility_traversal_failed"))));
     }
 }
 
