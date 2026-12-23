@@ -145,6 +145,10 @@ impl Desktop for Computer {
         };
         // It may have moved, but has to be the same control with the same words.
         let element = found.into_iter().find(|e| e.id == wanted.id && e.role == wanted.role && e.name == wanted.name).ok_or("a tela mudou")?;
+        if !wanted.id.starts_with("pop-") {
+            // The first click on a window that is behind may only bring it forward.
+            self.at_front(&observation.window)?;
+        }
         let (x, y) = hands::center(&element.bounds);
         if hands::window_at(x, y) != root {
             self.stage.step_aside(&element.bounds);

@@ -34,7 +34,7 @@ public static class W {
   [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr w, int i);
   [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr w, out int p);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr w, StringBuilder b, int n);
-  public static string List() { var o = new StringBuilder(); EnumWindows((w, l) => { if (IsWindowVisible(w)) { int p; GetWindowThreadProcessId(w, out p); var c = new StringBuilder(200); GetClassName(w, c, 200); R r; GetWindowRect(w, out r); o.AppendFormat("{0} {1} style={2:x} ex={3:x} {4},{5},{6},{7}\n", p, c, GetWindowLong(w, -16), GetWindowLong(w, -20), r.L, r.T, r.X, r.B); } return true; }, IntPtr.Zero); return o.ToString(); }
+  public static string List() { var o = new StringBuilder(); EnumWindows((w, l) => { if (IsWindowVisible(w)) { int p; GetWindowThreadProcessId(w, out p); var c = new StringBuilder(200); GetClassName(w, c, 200); R r; GetWindowRect(w, out r); o.AppendFormat("{0} {1} [" + Text(w) + "] style={2:x} ex={3:x} {4},{5},{6},{7}\n", p, c, GetWindowLong(w, -16), GetWindowLong(w, -20), r.L, r.T, r.X, r.B); } return true; }, IntPtr.Zero); return o.ToString(); }
   public static string Text(IntPtr w) { var b = new StringBuilder(60000); SendMessage(w, 13, (IntPtr)60000, b); return b.ToString(); }
 }
 '@
@@ -117,7 +117,7 @@ try {
   Front ([W]::FindWindow($null, 'OSSK Pagina'))
   Ask 'teste: digitar=Busca=bolo de fubá; clicar=Procurar'
   [void](Finished)
-  Check 'browser page' (Until { [W]::FindWindow($null, 'VISTO bolo de fubá') -ne [IntPtr]::Zero } 10) (Log)
+  Check 'browser page' (Until { [W]::FindWindow($null, 'VISTO bolo de fubá') -ne [IntPtr]::Zero } 10) "$(Log)`n$([W]::List())"
 
   Ask 'abrir Notepad'
   Check 'opens a program' ((Finished) -and (Until { @(Get-Process notepad -ErrorAction SilentlyContinue).Count -gt 0 } 15)) (Log)

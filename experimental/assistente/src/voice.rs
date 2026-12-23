@@ -127,7 +127,9 @@ impl Ears {
         let context = ((seconds * 50.0) as u32 + 200).clamp(512, 1_500);
         let mut command = Command::new(&self.program);
         command.arg("-m").arg(&self.model).args(["-l", "pt", "-np", "-bs", "3", "-t", &threads.to_string(), "-ac", &context.to_string()]);
-        command.args(["-f", "-"]);
+        // Without another name for the output, "-" as input turns off the printed text.
+        // No file is written, because no file format is asked for.
+        command.args(["-of", "voz", "-f", "-"]);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
