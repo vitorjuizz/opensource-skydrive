@@ -1,0 +1,14 @@
+[package]
+name = "ossk-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ossk-core-types = { path = "../core-types" }
+ossk-driver-api = { path = "../driver-api" }
+ossk-simulator = { path = "../simulator" }
+
+[lints]
+workspace = true
+
