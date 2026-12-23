@@ -152,6 +152,11 @@ impl Quiet {
         Err("o campo não ficou com o texto".into())
     }
 
+    pub fn value(&self, element: &IUIAutomationElement) -> Option<String> {
+        // SAFETY: only reads.
+        unsafe { Some(String::from_utf16_lossy(&element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok()?.CurrentValue().ok()?)) }
+    }
+
     /// What scrolls down in this window, the largest first.
     pub fn scrollers(&self, window: HWND) -> Result<Vec<Scroller>, String> {
         let yes = variant(VT_BOOL.0, |inner| inner.boolVal = windows::Win32::Foundation::VARIANT_TRUE);

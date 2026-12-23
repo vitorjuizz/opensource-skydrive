@@ -80,12 +80,13 @@ fn main() {
         let observation = driver.observe(&seen.id);
         println!("{label}: observe {:?} {:?}", observation.as_ref().map(|o| o.elements.len()).map_err(|e| format!("{e:?}")), started.elapsed());
         let Ok(observation) = observation else { return };
-        for (role, name) in [("Button", "Marcar"), ("Edit", "Busca"), ("Hyperlink", "Ir ao fim")] {
+        for (role, name) in [("Button", "Marcar"), ("Edit", "Busca"), ("CheckBox", "nada")] {
             let Some(e) = observation.elements.iter().find(|e| e.role == role && e.name == name) else { println!("  no {name}"); continue };
             let started = Instant::now();
             let result = quiet.find(h, &e.id).and_then(|live| { let found = started.elapsed(); let r = if role == "Edit" { quiet.write(&live, "bolo de fubá").map(|()| "escrever") } else { quiet.press(&live) }; r.map(|r| (r, found)) });
             let done = started.elapsed();
             std::thread::sleep(Duration::from_millis(500));
+            if role == "Edit" { if let Ok(live) = quiet.find(h, &e.id) { println!("  value {:?}", quiet.value(&live)); } }
             println!("  {name}: {result:?} in {done:?}, title now [{}]", title(window.handle));
         }
         for (i, s) in quiet.scrollers(h).unwrap_or_default().iter().enumerate() {
@@ -101,45 +102,51 @@ fn main() {
         }
         check(label);
     };
+
     let now = |handle: isize| desk::windows().into_iter().find(|w| w.handle == handle).unwrap();
-    println!("state {:?}", now(reading.handle));
-    act(&now(reading.handle), "covered");
-    desk::minimize(&reading); wait(700);
-    println!("state {:?}", now(reading.handle));
-    println!("minimized scrollers {:?}", quiet.scrollers(HWND(reading.handle as *mut _)).map(|l| l.len()));
-    act(&now(reading.handle), "minimized");
-    desk::uncover(&reading); wait(700);
-    println!("state {:?}", now(reading.handle));
-    check("uncover");
-    act(&now(reading.handle), "after uncover");
-    // Wheel message, without the mouse.
-    let b = now(reading.handle).bounds;
-    let before = title(reading.handle);
-    unsafe { let _ = PostMessageW(Some(HWND(reading.handle as *mut _)), WM_MOUSEWHEEL, windows::Win32::Foundation::WPARAM(((-240i32) as u32 as usize) << 16), windows::Win32::Foundation::LPARAM((((b.y + 400) << 16) | (b.x + 300)) as isize)); }
-    wait(900);
-    println!("wheel message: [{before}] -> [{}]", title(reading.handle));
-    check("wheel");
-    // A profile that is closed, while the person types.
-    let started = Instant::now();
-    open("Profile 1", "about:blank");
-    let other = find(&|w| w.process == "chrome.exe" && w.handle != reading.handle && w.title != "Conversa", 30);
-    println!("closed profile open in {:?}: {other:?}", started.elapsed());
-    wait(2500); check("open closed profile");
-    if let Some(o) = &other { println!("identity {:?} title [{}]", desk::identity(HWND(o.handle as *mut _)), title(o.handle)); }
-    let started = Instant::now();
-    open("Default", "https://example.com/");
-    wait(3500); println!("new tab in an open profile, title [{}] {:?}", title(reading.handle), started.elapsed()); check("new tab in open profile");
-    // Opening an app through explorer.
-    let _ = Command::new("explorer.exe").arg(r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App").spawn();
-    let _ = Command::new("explorer.exe").arg("notepad.exe").spawn();
-    wait(4000); check("open an app by explorer");
-    println!("open: {:#?}", desk::windows().iter().map(|w| format!("{} [{}] m{} min={} cov={} {:?}", w.process, w.title, w.monitor, w.minimized, w.covered, w.profile)).collect::<Vec<_>>());
-    if let Some(m) = desk::monitors().last() {
-        for w in [now(reading.handle)] { println!("move {:?} -> {:?}", desk::move_to(&w, m), now(w.handle)); }
-        check("move");
-        unsafe { let _ = ShowWindow(HWND(reading.handle as *mut _), SW_SHOWMAXIMIZED); } wait(900); check("maximize by us (control: should lose)");
-        println!("move maximized {:?} -> {:?}", desk::move_to(&now(reading.handle), m), now(reading.handle)); check("move maximized");
+    // Side by side, as on two monitors.
+    unsafe {
+        let _ = ShowWindow(HWND(talk.handle as *mut _), SW_RESTORE);
+        let _ = SetWindowPos(HWND(talk.handle as *mut _), None, 0, 0, 380, 700, SWP_NOZORDER);
+        let _ = SetWindowPos(HWND(reading.handle as *mut _), None, 380, 0, 640, 700, SWP_NOZORDER | SWP_NOACTIVATE);
     }
+    wait(1500);
+    act(&now(reading.handle), "first look");
+    wait(3000);
+    println!("state {:?}", now(reading.handle));
+    act(&now(reading.handle), "visible beside");
+    let h = HWND(reading.handle as *mut _);
+    if let Some(s) = quiet.scrollers(h).unwrap_or_default().first() {
+        for percent in [0.0, 5.0, 5.01, 5.02, 5.1] {
+            let r = s.go(percent); wait(400);
+            println!("go {percent}: {r:?} now {:?} [{}]", s.position(), title(reading.handle));
+        }
+        // Reading: 60 px a second, a step every 16 ms.
+        let hidden = s.hidden().unwrap();
+        let (started, first) = (Instant::now(), s.position().unwrap().0);
+        let (mut worst, mut steps) = (Duration::ZERO, 0);
+        while started.elapsed() < Duration::from_secs(4) {
+            let t = Instant::now();
+            let _ = s.go(first + started.elapsed().as_secs_f64() * 60.0 / hidden * 100.0);
+            worst = worst.max(t.elapsed()); steps += 1;
+            std::thread::sleep(Duration::from_millis(16).saturating_sub(t.elapsed()));
+        }
+        wait(400);
+        println!("smooth: {steps} steps worst {worst:?}, moved {:.1} px in 4 s, [{}]", (s.position().unwrap().0 - first) / 100.0 * hidden, title(reading.handle));
+        for _ in 0..2 {
+            let started = Instant::now();
+            println!("lines {:?} in {:?}", quiet.lines(h, &s.bounds).map(|l| (l.len(), l)), started.elapsed());
+        }
+        let b = s.bounds.clone();
+        for delta in [-240i32, -12, -4] {
+            let before = s.position();
+            unsafe { let _ = PostMessageW(Some(h), WM_MOUSEWHEEL, windows::Win32::Foundation::WPARAM((delta as u32 as usize) << 16), windows::Win32::Foundation::LPARAM((((b.y + 200) << 16) | (b.x + 200)) as isize)); }
+            wait(900);
+            println!("wheel {delta}: {before:?} -> {:?} [{}]", s.position(), title(reading.handle));
+        }
+    }
+    check("reading");
+    println!("tabs {:?}", { let seen = driver.list_windows().unwrap().into_iter().find(|w| w.id.starts_with(&format!("hwnd-{:x}-", reading.handle))).unwrap(); driver.observe(&seen.id).unwrap().elements.into_iter().map(|e| format!("{} {}", e.role, e.name)).collect::<Vec<_>>() });
     typing.store(false, Ordering::Relaxed);
     let mut zap = zap; let _ = zap.kill();
     let _ = Command::new("taskkill").args(["/F", "/IM", "chrome.exe"]).stdout(Stdio::null()).status();
