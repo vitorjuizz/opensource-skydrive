@@ -43,3 +43,8 @@ Consulte [DOSSIER-OPEN-SOURCE.md](DOSSIER-OPEN-SOURCE.md) para a engenharia reve
 ## Próxima implementação
 
 Consulte [ARQUITETURA.md](ARQUITETURA.md) e comece pelo Marco 0: contrato de ações, daemon e política fail-closed.
+
+## Complementos de segurança e pesquisa
+
+- [MODELO-DE-AMEACA.md](MODELO-DE-AMEACA.md): ativos, fronteiras de confiança, ameaças e controles verificáveis.
+- [PLANO-DE-AUDITORIA.md](PLANO-DE-AUDITORIA.md): processo reprodutível para avaliar upstreams, licenças, drivers e dependências antes de qualquer integração.
