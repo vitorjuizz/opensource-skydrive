@@ -272,7 +272,7 @@ fn popup_windows(main: HWND) -> Vec<HWND> {
                 pid == owner
                     && *hwnd != main
                     && IsWindowVisible(*hwnd).as_bool()
-                    && GetWindowTextLengthW(*hwnd) == 0
+                    && (GetWindowTextLengthW(*hwnd) == 0 || is_menu(*hwnd))
                     && DwmGetWindowAttribute(*hwnd, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4).is_ok()
                     && cloaked == 0
                     && GetWindowRect(*hwnd, &raw mut area).is_ok()
@@ -283,6 +283,13 @@ fn popup_windows(main: HWND) -> Vec<HWND> {
         })
         .take(4)
         .collect()
+}
+
+/// A menu may have a title that nobody sees: it has no title bar.
+fn is_menu(hwnd: HWND) -> bool {
+    // SAFETY: only reads the style of the window.
+    let style = WINDOW_STYLE(unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32);
+    style.contains(WS_POPUP) && !style.contains(WS_CAPTION)
 }
 
 fn read_popup(client: &IUIAutomation2, popup: HWND) -> Option<(String, Vec<ossk_core_types::AccessibleElement>)> {

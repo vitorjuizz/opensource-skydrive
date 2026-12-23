@@ -28,6 +28,13 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   public static void Click(IntPtr w) { R r; GetWindowRect(w, out r); At((r.L + r.X) / 2, (r.T + r.B) / 2); }
   public static void At(int x, int y) { SetCursorPos(x, y); System.Threading.Thread.Sleep(80); mouse_event(2, 0, 0, 0, UIntPtr.Zero); mouse_event(4, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(200); }
+  delegate bool E(IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(E e, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr w, int i);
+  [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr w, out int p);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr w, StringBuilder b, int n);
+  public static string List() { var o = new StringBuilder(); EnumWindows((w, l) => { if (IsWindowVisible(w)) { int p; GetWindowThreadProcessId(w, out p); var c = new StringBuilder(200); GetClassName(w, c, 200); R r; GetWindowRect(w, out r); o.AppendFormat("{0} {1} style={2:x} ex={3:x} {4},{5},{6},{7}\n", p, c, GetWindowLong(w, -16), GetWindowLong(w, -20), r.L, r.T, r.X, r.B); } return true; }, IntPtr.Zero); return o.ToString(); }
   public static string Text(IntPtr w) { var b = new StringBuilder(60000); SendMessage(w, 13, (IntPtr)60000, b); return b.ToString(); }
 }
 '@
@@ -71,7 +78,7 @@ try {
 
   Front $fixture
   Ask 'teste: clicar=Arquivo; clicar=Novo caderno'
-  Check 'menu' ((Finished) -and (Marks) -contains 'menu') (Log)
+  Check 'menu' ((Finished) -and (Marks) -contains 'menu') "$(Log)`n$([W]::List())"
 
   Front $fixture
   Ask 'teste: clicar=Item 3; rolar=baixo'

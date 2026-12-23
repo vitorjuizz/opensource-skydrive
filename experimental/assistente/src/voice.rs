@@ -126,8 +126,8 @@ impl Ears {
         // Whisper always works on 30 s. A shorter window makes a short sentence faster.
         let context = ((seconds * 50.0) as u32 + 200).clamp(512, 1_500);
         let mut command = Command::new(&self.program);
-        command.arg("-m").arg(&self.model).args(["-l", "pt", "-nt", "-np", "-bs", "3", "-t", &threads.to_string(), "-ac", &context.to_string()]);
-        command.args(["--prompt", "Comandos para o computador: abrir o Bloco de Notas, clicar em Salvar, pesquisar no Google Chrome, escrever, rolar para baixo.", "-f", "-"]);
+        command.arg("-m").arg(&self.model).args(["-l", "pt", "-np", "-bs", "3", "-t", &threads.to_string(), "-ac", &context.to_string()]);
+        command.args(["-f", "-"]);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

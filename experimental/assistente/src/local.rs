@@ -38,8 +38,8 @@ pub fn parse(text: &str) -> Option<Command> {
         (!rest.is_empty()).then(|| rest.join(" "))
     };
     match *words.first()? {
-        "abrir" | "abra" | "abre" => rest(1).map(Command::Open),
-        "clicar" | "clique" | "clica" => rest(1).map(Command::Click),
+        "abrir" | "abra" | "abre" | "abri" => rest(1).map(Command::Open),
+        "clicar" | "clique" | "clica" | "clic" | "clico" => rest(1).map(Command::Click),
         _ => None,
     }
 }

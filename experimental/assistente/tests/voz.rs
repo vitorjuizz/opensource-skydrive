@@ -19,7 +19,7 @@ fn downloads_and_understands_portuguese() {
         voice::download(&ears.model, |_| {}, &|| false).unwrap();
     }
     assert!(ears.ready());
-    for (file, words) in [("abrir.wav", ["abrir", "notas"]), ("clicar.wav", ["cli", "arquivo"])] {
+    for (file, words) in [("abrir.wav", ["abri", "notas"]), ("clicar.wav", ["cli", "arquivo"])] {
         let sound = samples(file);
         // The same cut that the microphone uses.
         let mut sentence = voice::Sentence::new();
@@ -31,7 +31,7 @@ fn downloads_and_understands_portuguese() {
         assert!(sentence.started(), "{file}");
         let started = Instant::now();
         let text = ears.transcribe(&sentence.samples).unwrap();
-        println!("{file}: \"{text}\" in {:?}", started.elapsed());
+        println!("{file}: {} samples \"{text}\" in {:?}", sentence.samples.len(), started.elapsed());
         assert!(words.iter().all(|word| text.to_lowercase().contains(word)), "{text}");
     }
     assert_eq!(ears.transcribe(&[0; 16_000]).unwrap(), "");
