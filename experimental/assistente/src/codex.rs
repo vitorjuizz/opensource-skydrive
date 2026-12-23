@@ -25,6 +25,8 @@ struct Desk {
     /// Who follows each conversation.
     threads: Mutex<HashMap<String, Sender<Value>>>,
     closed: AtomicBool,
+    /// Last thing the program complained about, to explain why it closed.
+    complaint: Mutex<String>,
 }
 
 pub struct Server {
@@ -109,10 +111,21 @@ impl Server {
         for setting in ["model_provider=\"openai\"", "forced_login_method=\"chatgpt\""].iter().chain(extra) {
             command.args(["-c", setting]);
         }
-        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|_| "não consegui iniciar o Codex")?;
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|_| "não consegui iniciar o Codex")?;
         let input = Arc::new(Mutex::new(child.stdin.take().ok_or("sem entrada")?));
         let output = child.stdout.take().ok_or("sem saída")?;
         let desk = Arc::new(Desk::default());
+        if let Some(errors) = child.stderr.take() {
+            let mail = desk.clone();
+            std::thread::spawn(move || {
+                for line in BufReader::new(errors).split(b'\n').map_while(Result::ok) {
+                    let line = String::from_utf8_lossy(&line).trim().to_string();
+                    if let (false, Ok(mut last)) = (line.is_empty(), mail.complaint.lock()) {
+                        *last = short(&line);
+                    }
+                }
+            });
+        }
         let (mail, answers) = (desk.clone(), input.clone());
         std::thread::spawn(move || {
             for line in BufReader::new(output).lines() {
@@ -131,7 +144,13 @@ impl Server {
             }
         });
         let server = Self { child: Mutex::new(child), input, desk, next: AtomicU64::new(1), folder: empty, tools: Vec::new(), models: Models::default() };
-        server.call("initialize", json!({"clientInfo": {"name": "assistente_ossk", "title": "Assistente OSSK", "version": env!("CARGO_PKG_VERSION")}, "capabilities": {"experimentalApi": true}}))?;
+        let hello = json!({"clientInfo": {"name": "assistente_ossk", "title": "Assistente OSSK", "version": env!("CARGO_PKG_VERSION")}, "capabilities": {"experimentalApi": true}});
+        if let Err(error) = server.call("initialize", hello) {
+            // The complaint may arrive a moment after the end.
+            std::thread::sleep(Duration::from_millis(100));
+            let why = server.desk.complaint.lock().map(|text| text.clone()).unwrap_or_default();
+            return Err(if why.is_empty() { error } else { format!("{error}: {why}") });
+        }
         server.send(&json!({"method": "initialized"}))?;
         Ok(server)
     }
@@ -422,6 +441,20 @@ mod tests {
         for account in [json!(null), json!({"type": "apiKey"}), json!({"type": "amazonBedrock"}), json!({"type": "novidade"})] {
             assert!(plan_of(&json!({"account": account})).is_err());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tells_why_codex_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("assistente-codex-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let program = folder.join("codex");
+        std::fs::write(&program, "#!/bin/sh\necho 'error: unexpected argument' >&2\nexit 2\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let error = Server::start(&program, &folder, &[]).err().unwrap();
+        assert!(error.contains("unexpected argument"), "{error}");
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

@@ -64,7 +64,7 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          python -m pip install -q aiohttp aiortc backports.zstd
+          python -m pip install -q aiohttp aiortc backports.zstd numpy
           $tool = "$env:RUNNER_TEMP/codex"
           npm install --prefix $tool --silent "@openai/codex@$env:CODEX"
           $env:OSSK_CODEX = (Get-ChildItem $tool -Recurse -Filter codex.exe | Select-Object -First 1).FullName

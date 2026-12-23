@@ -1,6 +1,6 @@
 """Stand-in of ChatGPT for the real Codex, on this computer only: sign-in, answers and
 voice call. Use: chatgpt_falso.py <port> <folder>, where it writes an invented
-sign-in for CODEX_HOME. Needs aiohttp, aiortc and backports.zstd."""
+sign-in for CODEX_HOME. Needs aiohttp, aiortc, backports.zstd and numpy."""
 import asyncio
 import base64
 import json
