@@ -60,3 +60,12 @@ Consulte [TRIAGEM-CODEX-CLAUDE-MUSE.md](TRIAGEM-CODEX-CLAUDE-MUSE.md) para as tr
 ## Fundação técnica — Marco 0
 
 A implementação inicial está em [docs/FOUNDATION-TECHNICAL.md](docs/FOUNDATION-TECHNICAL.md). Ela inclui workspace Rust, simulator offline, policy determinística, schemas v1 e CLI segura; ainda não implementa injeção de input, rede ou modelo externo.
+
+## Governança, segurança e avaliação
+
+- [POLICY-MATRIX.md](POLICY-MATRIX.md): classes de ação, sinais de risco, autorização, falha e auditoria.
+- [APROVACAO-LOCAL.md](APROVACAO-LOCAL.md): cartão, token de uso único, origem física e invalidação.
+- [POLITICA-DE-DADOS.md](POLITICA-DE-DADOS.md): classes D0 a D3, retenção, redaction, logs e providers.
+- [PLANO-DE-AVALIACAO.md](PLANO-DE-AVALIACAO.md): suítes, métricas e critérios de reprovação.
+- [AUDITORIA-PRIORITARIOS.md](AUDITORIA-PRIORITARIOS.md): DeskDive, iCode Dive, OpenSkydive, NanoSkydive e Fast urPal.
+- [REGISTRO-DE-RISCOS.md](REGISTRO-DE-RISCOS.md): riscos com controle, teste e responsável; lacunas e gates.
