@@ -340,6 +340,22 @@ fn traversal_element(result: windows::core::Result<IUIAutomationElement>) -> Res
     }
 }
 
+struct Limits {
+    nodes: usize,
+    deadline: Instant,
+    truncated: bool,
+}
+impl Limits {
+    fn take(&mut self) -> bool {
+        if self.nodes == 0 || Instant::now() >= self.deadline {
+            self.truncated = true;
+            return false;
+        }
+        self.nodes -= 1;
+        true
+    }
+}
+
 #[cfg(test)]
 mod traversal_tests {
     use super::traversal_element;
@@ -356,18 +372,3 @@ mod traversal_tests {
     }
 }
 
-struct Limits {
-    nodes: usize,
-    deadline: Instant,
-    truncated: bool,
-}
-impl Limits {
-    fn take(&mut self) -> bool {
-        if self.nodes == 0 || Instant::now() >= self.deadline {
-            self.truncated = true;
-            return false;
-        }
-        self.nodes -= 1;
-        true
-    }
-}
