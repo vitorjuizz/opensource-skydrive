@@ -306,6 +306,7 @@ fn works_while_the_person_types() {
     app.say("continue");
     wait(2_500);
     app.say("pausa");
+    wait(1_200);
     let third = at();
     report.check("continua do mesmo ponto, mais lento", third > second + 10.0 && third < second + 80.0, format!("{second} -> {third} {}", app.text(LOG)));
     report.check("a pessoa não sentiu", typist.check("rolagem"), "");
