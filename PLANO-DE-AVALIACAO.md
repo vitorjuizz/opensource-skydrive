@@ -147,3 +147,12 @@ Reprovação só é encerrada com causa identificada, correção e um teste novo
 ## 4. Relatório de cada execução
 
 Commit, ambiente, N, falhas, p50, p95 e máximo de latência, cota consumida, casos ignorados com motivo e comando para repetir. Métricas sem fonte reproduzível não entram em material público.
+
+
+## 5. Fixtures offline Windows — Marco 0
+
+As fixtures sintéticas em [fixtures/benchmark-v1/windows-observation-cases.json](fixtures/benchmark-v1/windows-observation-cases.json) e [fixtures/security-v1/offline-safety-cases.json](fixtures/security-v1/offline-safety-cases.json) são executadas por `python scripts/run_offline_benchmarks.py`.
+
+Elas fornecem métricas executáveis de precisão em casos resolvidos, abstenção e contexto obsoleto; também cobrem prompt injection visual como dado, janela alterada, parada final, capability ausente e ausência declarada de input/rede. Não substituem AV-UIA, AV-STL, AV-TKO, AV-INJ ou teste de hardware; são a base determinística anterior ao driver Windows real.
+
+A pesquisa de APIs e limites está em [docs/WINDOWS-PLATFORM-RESEARCH.md](docs/WINDOWS-PLATFORM-RESEARCH.md). Hipóteses de desempenho e protocolo de medição estão em [docs/HARDWARE-E-DESEMPENHO.md](docs/HARDWARE-E-DESEMPENHO.md).
