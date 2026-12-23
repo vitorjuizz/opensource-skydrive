@@ -1,89 +1,110 @@
 //! Microphone and local transcription. The sound stays in memory and is given to
 //! whisper.cpp, which runs on this computer.
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 
 pub const RATE: u32 = 16_000;
 const BLOCK: usize = 1_600; // 100 ms
 /// Loudness of the last block, from 0 to 100, for the drawing of the voice.
-pub static LEVEL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub static LEVEL: AtomicU32 = AtomicU32::new(0);
 
-/// Cuts one sentence out of the microphone by its volume.
-pub struct Sentence {
-    noise: Vec<f32>,
+/// Follows the microphone without end and finds where each sentence starts and
+/// stops, by the volume.
+#[derive(Default)]
+pub struct Stream {
+    recent: VecDeque<f32>,
     speech: u32,
     silence: u32,
-    blocks: u32,
+    since_text: u32,
     pub samples: Vec<i16>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Heard {
-    More,
-    Complete,
-    Nothing,
+pub enum Step {
+    Quiet,
+    /// First moment of a sentence.
+    Started,
+    Speaking,
+    /// Time to show what was said until now.
+    Due,
+    /// A short silence: the sentence may be over.
+    Paused,
+    /// The sentence is over and is in `samples`, until the next block.
+    Ended,
+    /// It was a cough or a knock.
+    Dropped,
 }
 
-impl Default for Sentence {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+const BEFORE: usize = 5;
+const PAUSE: u32 = 3;
+const END: u32 = 8;
+const LONGEST: usize = 20 * RATE as usize;
 
-impl Sentence {
-    pub fn new() -> Self {
-        Self { noise: Vec::new(), speech: 0, silence: 0, blocks: 0, samples: Vec::new() }
-    }
-
-    pub fn started(&self) -> bool {
+impl Stream {
+    pub fn talking(&self) -> bool {
         self.speech >= 2
     }
 
+    /// Amount of speech, that tells whether two copies hold the same words.
+    pub fn speech(&self) -> u32 {
+        self.speech
+    }
+
     /// One block of 100 ms.
-    pub fn push(&mut self, block: &[i16]) -> Heard {
+    pub fn push(&mut self, block: &[i16]) -> Step {
+        if self.talking() && self.silence >= END || self.samples.len() >= LONGEST {
+            self.samples.clear();
+            (self.speech, self.silence, self.since_text) = (0, 0, 0);
+        }
         let power = block.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / block.len().max(1) as f64;
         let level = power.sqrt() as f32;
-        LEVEL.store(((level / 32.0).sqrt() * 10.0).min(100.0) as u32, std::sync::atomic::Ordering::Relaxed);
-        self.blocks += 1;
+        LEVEL.store(((level / 32.0).sqrt() * 10.0).min(100.0) as u32, Ordering::Relaxed);
         self.samples.extend_from_slice(block);
-        // The quietest blocks tell how loud the room is.
-        self.noise.push(level);
-        let mut sorted = self.noise.clone();
+        // The quietest blocks of the last seconds tell how loud the room is.
+        self.recent.push_back(level);
+        if self.recent.len() > 120 {
+            self.recent.pop_front();
+        }
+        let mut sorted: Vec<f32> = self.recent.iter().copied().collect();
         sorted.sort_by(f32::total_cmp);
         let room = sorted[sorted.len() / 5];
+        let was_talking = self.talking();
         if level > (room * 2.8).clamp(260.0, 2_500.0) {
             self.speech += 1;
             self.silence = 0;
         } else {
             self.silence += 1;
         }
-        if !self.started() {
+        if !self.talking() {
             // Keeps half a second before the voice, so the first sound is not lost.
-            if self.silence > 5 {
+            if self.silence > BEFORE as u32 {
                 self.speech = 0;
-                let extra = self.samples.len().saturating_sub(5 * BLOCK);
+                let extra = self.samples.len().saturating_sub(BEFORE * BLOCK);
                 self.samples.drain(..extra);
             }
-            return if self.blocks > 80 { Heard::Nothing } else { Heard::More };
+            return Step::Quiet;
         }
-        if self.silence >= 10 || self.samples.len() > 25 * RATE as usize { Heard::Complete } else { Heard::More }
+        if !was_talking {
+            return Step::Started;
+        }
+        self.since_text += 1;
+        if self.silence >= END || self.samples.len() >= LONGEST {
+            return if self.speech >= 3 { Step::Ended } else { Step::Dropped };
+        }
+        if self.silence == PAUSE && self.speech >= 3 {
+            self.since_text = 0;
+            return Step::Paused;
+        }
+        if self.silence == 0 && self.since_text >= 7 {
+            self.since_text = 0;
+            return Step::Due;
+        }
+        Step::Speaking
     }
-}
-
-pub fn wav(samples: &[i16]) -> Vec<u8> {
-    let size = (samples.len() * 2) as u32;
-    let mut out = Vec::with_capacity(44 + samples.len() * 2);
-    out.extend(b"RIFF");
-    out.extend((36 + size).to_le_bytes());
-    out.extend(b"WAVEfmt ");
-    out.extend(16_u32.to_le_bytes());
-    out.extend([1, 0, 1, 0]);
-    out.extend(RATE.to_le_bytes());
-    out.extend((RATE * 2).to_le_bytes());
-    out.extend([2, 0, 16, 0]);
-    out.extend(b"data");
-    out.extend(size.to_le_bytes());
-    out.extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
-    out
 }
 
 /// Whisper writes notes and known phrases when it hears no words.
@@ -111,45 +132,157 @@ pub const MODEL_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolv
 pub const MODEL_SHA256: &str = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb";
 pub const MODEL_SIZE: u64 = 190_085_487;
 
+/// The program that listens, with the model loaded.
 pub struct Ears {
-    pub program: PathBuf,
-    pub model: PathBuf,
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+}
+
+pub fn ready(program: &Path, model: &Path) -> bool {
+    program.is_file() && model.is_file()
 }
 
 impl Ears {
-    pub fn ready(&self) -> bool {
-        self.program.is_file() && self.model.is_file()
-    }
-
-    pub fn transcribe(&self, samples: &[i16]) -> Result<String, String> {
-        use std::io::Write;
-        use std::process::{Command, Stdio};
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8));
-        let seconds = samples.len() as f32 / RATE as f32;
-        // Whisper always works on 30 s. A shorter window makes a short sentence faster.
-        let context = ((seconds * 50.0) as u32 + 200).clamp(512, 1_500);
-        let mut command = Command::new(&self.program);
-        command.arg("-m").arg(&self.model).args(["-l", "pt", "-np", "-bs", "3", "-t", &threads.to_string(), "-ac", &context.to_string()]);
-        // Without another name for the output, "-" as input turns off the printed text.
-        // No file is written, because no file format is asked for.
-        command.args(["-of", "voz", "-f", "-"]);
+    /// Takes about a second.
+    pub fn open(program: &Path, model: &Path) -> Result<Self, String> {
+        // Half of the processor stays for the programs of the person.
+        let threads = std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).clamp(2, 6));
+        let mut command = Command::new(program);
+        command.arg(model).arg(threads.to_string());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x0800_0000);
         }
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_| "o reconhecimento de voz não abriu")?;
-        let mut input = child.stdin.take().ok_or("sem entrada")?;
-        let sound = wav(samples);
-        let writer = std::thread::spawn(move || {
-            let _ = input.write_all(&sound);
-        });
-        let output = child.wait_with_output().map_err(|_| "o reconhecimento de voz falhou")?;
-        let _ = writer.join();
-        if !output.status.success() {
-            return Err("o reconhecimento de voz falhou".into());
+        let (input, output) = (child.stdin.take().ok_or("sem entrada")?, child.stdout.take().ok_or("sem saída")?);
+        let mut ears = Self { child, input, output: BufReader::new(output) };
+        if ears.line()?.trim() == "pronto" { Ok(ears) } else { Err("o reconhecimento de voz não iniciou".into()) }
+    }
+
+    fn line(&mut self) -> Result<String, String> {
+        let mut line = Vec::new();
+        match self.output.read_until(b'\n', &mut line) {
+            Ok(size) if size > 0 => Ok(String::from_utf8_lossy(&line).into_owned()),
+            _ => Err("o reconhecimento de voz fechou".into()),
         }
-        Ok(clean(&String::from_utf8_lossy(&output.stdout)))
+    }
+
+    pub fn transcribe(&mut self, samples: &[i16]) -> Result<String, String> {
+        let mut data = Vec::with_capacity(4 + samples.len() * 2);
+        data.extend((samples.len() as u32).to_le_bytes());
+        data.extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
+        self.input.write_all(&data).and_then(|()| self.input.flush()).map_err(|_| "o reconhecimento de voz fechou")?;
+        Ok(clean(&self.line()?))
+    }
+}
+
+impl Drop for Ears {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Hear {
+    /// The microphone is open and the model is loaded.
+    Open,
+    /// Words until now. `true` when the person paused.
+    Words(String, bool),
+    Sentence(String),
+    /// The sound had no words.
+    Nothing,
+    Failed(String),
+}
+
+#[derive(Default)]
+struct Queue {
+    /// Only the newest one matters.
+    now: Option<(u64, u32, bool, Vec<i16>)>,
+    ended: VecDeque<(u64, u32, Vec<i16>)>,
+    closed: bool,
+}
+
+/// Takes the sound of the stream and gives the text, in order.
+pub struct Recognizer {
+    queue: Arc<(Mutex<Queue>, Condvar)>,
+    sentence: u64,
+}
+
+impl Recognizer {
+    pub fn start(mut ears: Ears, tell: impl Fn(Hear) + Send + 'static) -> Self {
+        let queue = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
+        let shared = queue.clone();
+        std::thread::spawn(move || {
+            // Last text, with its sentence and how much speech it covers.
+            let mut known: Option<(u64, u32, String)> = None;
+            loop {
+                let (id, speech, ended, paused, samples) = {
+                    let (lock, bell) = &*shared;
+                    let Ok(mut queue) = lock.lock() else { return };
+                    loop {
+                        if queue.closed {
+                            return;
+                        }
+                        if let Some((id, speech, samples)) = queue.ended.pop_front() {
+                            break (id, speech, true, true, samples);
+                        }
+                        if let Some((id, speech, paused, samples)) = queue.now.take() {
+                            break (id, speech, false, paused, samples);
+                        }
+                        let Ok(next) = bell.wait(queue) else { return };
+                        queue = next;
+                    }
+                };
+                // The pause already gave the text of this same speech.
+                let text = match &known {
+                    Some((other, same, text)) if *other == id && *same == speech => text.clone(),
+                    _ => match ears.transcribe(&samples) {
+                        Ok(text) => text,
+                        Err(error) => return tell(Hear::Failed(error)),
+                    },
+                };
+                known = Some((id, speech, text.clone()));
+                match (ended, text.is_empty()) {
+                    (true, true) => tell(Hear::Nothing),
+                    (true, false) => tell(Hear::Sentence(text)),
+                    (false, true) => {}
+                    (false, false) => tell(Hear::Words(text, paused)),
+                }
+            }
+        });
+        Self { queue, sentence: 0 }
+    }
+
+    /// Called after each block, by who reads the microphone. Never waits.
+    pub fn follow(&mut self, step: Step, stream: &Stream) {
+        if step == Step::Started {
+            self.sentence += 1;
+        }
+        if !matches!(step, Step::Due | Step::Paused | Step::Ended) {
+            return;
+        }
+        let (lock, bell) = &*self.queue;
+        if let Ok(mut queue) = lock.lock() {
+            if step == Step::Ended {
+                queue.now = None;
+                queue.ended.push_back((self.sentence, stream.speech(), stream.samples.clone()));
+            } else {
+                queue.now = Some((self.sentence, stream.speech(), step == Step::Paused, stream.samples.clone()));
+            }
+            bell.notify_one();
+        }
+    }
+}
+
+impl Drop for Recognizer {
+    fn drop(&mut self) {
+        if let Ok(mut queue) = self.queue.0.lock() {
+            queue.closed = true;
+            self.queue.1.notify_one();
+        }
     }
 }
 
@@ -158,7 +291,6 @@ impl Ears {
 #[cfg(windows)]
 pub fn download(model: &Path, mut progress: impl FnMut(u32), stopped: &dyn Fn() -> bool) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
     let system = std::env::var_os("SYSTEMROOT").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into()).join("System32");
     let part = model.with_extension("part");
     std::fs::create_dir_all(model.parent().ok_or("pasta inválida")?).map_err(|_| "sem acesso à pasta do programa")?;
@@ -196,8 +328,10 @@ pub fn download(model: &Path, mut progress: impl FnMut(u32), stopped: &dyn Fn() 
     std::fs::rename(&part, model).map_err(|_| "não consegui guardar o arquivo de voz".into())
 }
 
+/// Reads the microphone while `on` is true. When it returns, the microphone is
+/// closed and the sign of Windows goes away.
 #[cfg(windows)]
-pub fn listen(stopped: &dyn Fn() -> bool, mut speaking: impl FnMut()) -> Result<Option<Vec<i16>>, String> {
+pub fn microphone(on: &AtomicBool, mut block: impl FnMut(&[i16])) -> Result<(), String> {
     use std::time::Duration;
     use windows::Win32::Media::Audio::*;
     const COUNT: usize = 8;
@@ -218,25 +352,17 @@ pub fn listen(stopped: &dyn Fn() -> bool, mut speaking: impl FnMut()) -> Result<
             waveInPrepareHeader(device, &raw mut *header_of, header);
             waveInAddBuffer(device, &raw mut *header_of, header);
         }
-        let mut sentence = Sentence::new();
-        let mut result = if waveInStart(device) == 0 { Heard::More } else { Heard::Nothing };
-        let (mut next, mut announced, mut waited) = (0, false, 0);
-        while result == Heard::More && !stopped() {
+        let started = waveInStart(device) == 0;
+        let (mut next, mut waited) = (0, 0);
+        while started && waited <= 300 && on.load(Ordering::Relaxed) {
             let current = &raw mut headers[next];
             if std::ptr::read_volatile(&raw const (*current).dwFlags) & WHDR_DONE == 0 {
                 waited += 1;
-                if waited > 300 {
-                    break;
-                }
                 std::thread::sleep(Duration::from_millis(10));
                 continue;
             }
             waited = 0;
-            result = sentence.push(&buffers[next]);
-            if sentence.started() && !announced {
-                announced = true;
-                speaking();
-            }
+            block(&buffers[next]);
             waveInAddBuffer(device, current, header);
             next = (next + 1) % COUNT;
         }
@@ -245,11 +371,30 @@ pub fn listen(stopped: &dyn Fn() -> bool, mut speaking: impl FnMut()) -> Result<
             waveInUnprepareHeader(device, &raw mut *header_of, header);
         }
         waveInClose(device);
-        if waited > 300 {
-            return Err("o microfone parou de responder".into());
-        }
-        Ok((result == Heard::Complete && !stopped()).then_some(sentence.samples))
+        LEVEL.store(0, Ordering::Relaxed);
+        if !started || waited > 300 { Err("o microfone parou de responder".into()) } else { Ok(()) }
     }
+}
+
+/// The open microphone, on its own thread, until `on` is false.
+#[cfg(windows)]
+pub fn open_microphone(program: PathBuf, model: PathBuf, on: Arc<AtomicBool>, tell: impl Fn(Hear) + Send + Clone + 'static) {
+    std::thread::spawn(move || {
+        let ears = match Ears::open(&program, &model) {
+            Ok(ears) => ears,
+            Err(error) => return tell(Hear::Failed(error)),
+        };
+        let mut recognizer = Recognizer::start(ears, tell.clone());
+        let mut stream = Stream::default();
+        tell(Hear::Open);
+        let result = microphone(&on, |block| {
+            let step = stream.push(block);
+            recognizer.follow(step, &stream);
+        });
+        if let Err(error) = result {
+            tell(Hear::Failed(error));
+        }
+    });
 }
 
 /// The voice of Windows, on its own thread. Each sentence replaces the last one.
@@ -288,37 +433,54 @@ mod tests {
         (0..BLOCK).map(|i| if i % 2 == 0 { level } else { -level }).collect()
     }
 
-    #[test]
-    fn a_sentence_ends_with_silence() {
-        let mut s = Sentence::new();
-        for _ in 0..20 {
-            assert_eq!(s.push(&block(60)), Heard::More);
-        }
-        for _ in 0..12 {
-            assert_eq!(s.push(&block(4_000)), Heard::More);
-        }
-        let results: Vec<_> = (0..10).map(|_| s.push(&block(60))).collect();
-        assert_eq!(results[9], Heard::Complete);
-        assert!(results[..9].iter().all(|r| *r == Heard::More));
-        let seconds = s.samples.len() / BLOCK;
-        assert!((22..=28).contains(&seconds), "{seconds}");
+    fn play(stream: &mut Stream, level: i16, blocks: usize) -> Vec<Step> {
+        (0..blocks).map(|_| stream.push(&block(level))).collect()
     }
 
     #[test]
-    fn silence_and_a_noisy_room_are_not_a_sentence() {
+    fn finds_each_sentence_and_keeps_listening() {
+        let mut s = Stream::default();
+        for _ in 0..3 {
+            assert!(play(&mut s, 60, 30).iter().all(|step| *step == Step::Quiet));
+            let said = play(&mut s, 4_000, 20);
+            assert_eq!(said.iter().filter(|step| **step == Step::Started).count(), 1);
+            assert_eq!(said.iter().filter(|step| **step == Step::Due).count(), 2);
+            let after = play(&mut s, 60, END as usize);
+            assert_eq!(after[PAUSE as usize - 1], Step::Paused);
+            assert_eq!(after.last(), Some(&Step::Ended));
+            assert!((28..=36).contains(&(s.samples.len() / BLOCK)), "{}", s.samples.len() / BLOCK);
+        }
+    }
+
+    #[test]
+    fn hours_of_silence_or_noise_keep_little_sound() {
         for level in [0, 60, 900] {
-            let mut s = Sentence::new();
-            let last = (0..81).map(|_| s.push(&block(level))).last();
-            assert_eq!(last, Some(Heard::Nothing), "{level}");
+            let mut s = Stream::default();
+            assert!(play(&mut s, level, 5_000).iter().all(|step| *step == Step::Quiet), "{level}");
+            assert!(s.samples.len() <= 7 * BLOCK && s.recent.len() <= 120);
         }
     }
 
     #[test]
-    fn a_pause_inside_the_sentence_does_not_end_it() {
-        let mut s = Sentence::new();
-        for level in [60, 60, 60, 60, 60, 3_000, 3_000, 3_000, 60, 60, 60, 60, 60, 60, 3_000, 3_000] {
-            assert_eq!(s.push(&block(level)), Heard::More);
-        }
+    fn a_pause_inside_the_sentence_does_not_end_it_and_a_knock_is_dropped() {
+        let mut s = Stream::default();
+        play(&mut s, 60, 30);
+        let mut steps = play(&mut s, 3_000, 5);
+        steps.extend(play(&mut s, 60, 5));
+        steps.extend(play(&mut s, 3_000, 5));
+        assert!(!steps.contains(&Step::Ended));
+        play(&mut s, 60, 30);
+        let mut knock = play(&mut s, 6_000, 2);
+        knock.extend(play(&mut s, 60, 10));
+        assert!(knock.contains(&Step::Dropped) && !knock.contains(&Step::Ended));
+    }
+
+    #[test]
+    fn a_speech_without_end_is_cut() {
+        let mut s = Stream::default();
+        play(&mut s, 60, 40);
+        let ends = play(&mut s, 4_000, 300).iter().filter(|step| **step == Step::Ended).count();
+        assert!(ends >= 1 && s.samples.len() <= LONGEST);
     }
 
     #[test]
@@ -327,6 +489,5 @@ mod tests {
         for text in ["[BLANK_AUDIO]", "Legendas pela comunidade Amara.org", "...", "*suspiro*", "♪"] {
             assert_eq!(clean(text), "", "{text}");
         }
-        assert_eq!(wav(&[1, 2]).len(), 48);
     }
 }

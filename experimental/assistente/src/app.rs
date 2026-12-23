@@ -4,13 +4,16 @@ use assistente::draw::{self, Canvas, area};
 use assistente::eyes::{self, Apps, Computer, FRONT, Stage};
 use assistente::grants::Store;
 use assistente::hands::{self, STOP};
+use assistente::local::{self, Command};
 use assistente::look::{self, ButtonText, CardText, EDGE, Face, Look, Mode, POINTER, Part, Theme};
-use assistente::voice::{self, Ears};
+use assistente::plan::Around;
+use assistente::voice::{self, Hear};
 use ossk_core_types::Rect;
+use ossk_policy::dictionary::normalize;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -39,6 +42,7 @@ const LOG: i32 = 104;
 const STATUS: i32 = 105;
 const CAREFUL: i32 = 107;
 const SPEAK: i32 = 108;
+const MIC: i32 = 109;
 /// Shows the panel. A second start of the program sends it.
 const OPEN: i32 = 110;
 /// Ends the program. The installer sends it.
@@ -47,13 +51,16 @@ const TABS: [i32; 3] = [120, 121, 122];
 const PLANS: [i32; 3] = [130, 131, 132];
 const PLAN_TITLE: i32 = 133;
 const PRIVACY: i32 = 134;
+const SPEEDS: [i32; 3] = [160, 161, 162];
+const SPEED_TITLE: i32 = 163;
+const RULES: i32 = 164;
+const RULES_TITLE: i32 = 165;
 const GRANTS: i32 = 140;
 const GRANTS_NOTE: i32 = 141;
 const REMOVE: i32 = 142;
 const CLEAR: i32 = 143;
 const ENTRY: i32 = 150;
 const CARD_TIME: Duration = Duration::from_secs(30);
-const HINT: &str = "Fale ou escreva";
 const IDLE: &str = "Pronto. Esc duas vezes para tudo.";
 
 struct Request {
@@ -67,8 +74,11 @@ struct Request {
 enum ToWindow {
     Status(String),
     Say(String),
-    Heard(String),
-    Listening,
+    Hear(Hear),
+    /// The model of the voice is here.
+    VoiceReady,
+    /// The person is using the mouse.
+    Hand,
     Busy(bool),
     Card(Request),
     Mark(Rect),
@@ -76,17 +86,17 @@ enum ToWindow {
     Aside(Rect),
 }
 
-enum Order {
-    Text(String),
-    Listen,
-}
-
 struct Errand {
-    order: Order,
+    text: String,
+    /// It came from the open microphone.
+    heard: bool,
     started: u64,
     kind: Kind,
     careful: bool,
+    instructions: String,
 }
+
+type News = Arc<Mutex<Vec<String>>>;
 
 struct Card {
     window: HWND,
@@ -113,7 +123,16 @@ struct State {
     scale: f32,
     calm: bool,
     events: Receiver<ToWindow>,
+    tell: Sender<ToWindow>,
     errands: Sender<Errand>,
+    /// What was said while a task runs.
+    news: News,
+    /// Turned off, it closes the microphone that uses it.
+    mic: Option<Arc<AtomicBool>>,
+    want_mic: bool,
+    /// Words being said, and until when they stay in the bar.
+    caption: Option<(String, Instant)>,
+    speed: usize,
     voice: Sender<String>,
     grants: Arc<Mutex<Store>>,
     folder: PathBuf,
@@ -130,7 +149,7 @@ struct State {
     home: (i32, i32),
     away: bool,
     parts: Vec<(Part, draw::Area)>,
-    drawn: Option<(Mode, String, u32)>,
+    drawn: Option<(Mode, String, u32, bool)>,
     born: Instant,
     level: f32,
     /// Where the pointer is, where it goes and until when it stays.
@@ -144,7 +163,6 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
-    static DOWNLOAD: RefCell<Option<Receiver<ToWindow>>> = const { RefCell::new(None) };
 }
 
 /// The state is never held while Windows can call these windows again.
@@ -157,7 +175,10 @@ impl Stage for Screen {
     fn mark(&self, place: &Rect) {
         let _ = self.0.send(ToWindow::Mark(place.clone()));
         // The pointer arrives before the click, so the person sees where it goes.
-        std::thread::sleep(Duration::from_millis(170));
+        std::thread::sleep(Duration::from_millis(hands::pace(170)));
+    }
+    fn person_took(&self) {
+        let _ = self.0.send(ToWindow::Hand);
     }
     fn show(&self, place: &Rect, text: &str) {
         let _ = self.0.send(ToWindow::Show(place.clone(), text.into()));
@@ -168,20 +189,29 @@ impl Stage for Screen {
     }
 }
 
-struct Someone(Sender<ToWindow>, u64);
+struct Someone {
+    window: Sender<ToWindow>,
+    started: u64,
+    news: News,
+    said: String,
+}
 impl Person for Someone {
     fn status(&mut self, text: &str) {
-        let _ = self.0.send(ToWindow::Status(text.into()));
+        let _ = self.window.send(ToWindow::Status(text.into()));
     }
     fn say(&mut self, text: &str) {
-        let _ = self.0.send(ToWindow::Say(text.into()));
+        self.said = text.into();
+        let _ = self.window.send(ToWindow::Say(text.into()));
     }
     fn allows(&mut self, question: &Question) -> Answer {
         let (answer, wait) = channel();
-        let _ = self.0.send(ToWindow::Card(Request { what: question.what.into(), why: question.why.into(), always: question.always.map(Into::into), place: question.place.clone(), answer }));
+        let _ = self.window.send(ToWindow::Card(Request { what: question.what.into(), why: question.why.into(), always: question.always.map(Into::into), place: question.place.clone(), answer }));
         // The window closes the card by itself; this limit is a second one.
         let answer = wait.recv_timeout(CARD_TIME + Duration::from_secs(3)).unwrap_or(Answer::No);
-        if STOP.now() == self.1 { answer } else { Answer::No }
+        if STOP.now() == self.started { answer } else { Answer::No }
+    }
+    fn news(&mut self) -> Vec<String> {
+        self.news.lock().map(|mut news| std::mem::take(&mut *news)).unwrap_or_default()
     }
 }
 
@@ -189,16 +219,17 @@ fn data_folder() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("OSSK Assistente")
 }
 
-fn ears(folder: &Path) -> Ears {
+/// The program that listens and its model.
+fn voice_files(folder: &Path) -> (PathBuf, PathBuf) {
     let beside = std::env::current_exe().ok().and_then(|path| path.parent().map(Path::to_path_buf)).unwrap_or_default();
-    Ears { program: beside.join("voz").join("whisper-cli.exe"), model: folder.join("modelo").join(voice::MODEL_NAME) }
+    (beside.join("voz").join("ouvido.exe"), folder.join("modelo").join(voice::MODEL_NAME))
 }
 
 fn setting(folder: &Path, name: &str) -> Option<String> {
     std::fs::read_to_string(folder.join("preferencias.txt")).ok()?.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('=').map(Into::into))
 }
 
-fn worker(errands: Receiver<Errand>, window: Sender<ToWindow>, apps: Apps, folder: PathBuf, grants: Arc<Mutex<Store>>) {
+fn worker(errands: Receiver<Errand>, window: Sender<ToWindow>, apps: Apps, folder: PathBuf, grants: Arc<Mutex<Store>>, news: News) {
     let tell = |event| {
         let _ = window.send(event);
     };
@@ -206,55 +237,40 @@ fn worker(errands: Receiver<Errand>, window: Sender<ToWindow>, apps: Apps, folde
         Ok(computer) => computer,
         Err(error) => return tell(ToWindow::Say(format!("Não consegui iniciar: {error}."))),
     };
-    let ears = ears(&folder);
     let mut mind: Option<Brain> = None;
+    let mut recent: Vec<String> = Vec::new();
+    let mut last = Instant::now();
     for errand in errands {
-        let stopped = || STOP.now() != errand.started;
-        let mut person = Someone(window.clone(), errand.started);
-        let text = match errand.order {
-            Order::Text(text) => Some(text),
-            Order::Listen => {
-                tell(ToWindow::Listening);
-                person.status("Pode falar");
-                let sound = voice::listen(&stopped, || tell(ToWindow::Status("Ouvindo você".into())));
-                voice::LEVEL.store(0, Ordering::Relaxed);
-                let heard = match sound {
-                    Ok(Some(sound)) => {
-                        person.status("Entendendo a fala");
-                        match ears.transcribe(&sound) {
-                            Ok(text) if text.is_empty() => Err("Não entendi. Tente falar mais perto do microfone.".to_string()),
-                            Ok(text) => Ok(text),
-                            Err(error) => Err(format!("Não deu certo: {error}.")),
-                        }
-                    }
-                    Ok(None) => Err("Não ouvi nada.".into()),
-                    Err(error) => Err(format!("Não deu certo: {error}.")),
-                };
-                match heard {
-                    _ if stopped() => None,
-                    Ok(text) => {
-                        tell(ToWindow::Heard(text.clone()));
-                        Some(text)
-                    }
-                    Err(words) => {
-                        person.say(&words);
-                        None
-                    }
-                }
+        let mut next = Some((errand.text, errand.heard));
+        while let Some((text, heard)) = next.take() {
+            if last.elapsed() > Duration::from_secs(600) {
+                recent.clear();
             }
-        };
-        if let Some(text) = text {
             if mind.as_ref().is_none_or(|mind| mind.kind() != errand.kind) {
                 mind = brain::find(errand.kind).map(|program| Brain::new(errand.kind, program, folder.clone()));
             }
+            let mut person = Someone { window: window.clone(), started: errand.started, news: news.clone(), said: String::new() };
             computer.begin(errand.started);
             let mut task = Task::new(&mut computer, &mut person, &STOP, errand.started, errand.careful);
             task.grants = Some(&*grants);
+            task.around = Around { open_microphone: heard, recent: recent.clone(), instructions: errand.instructions.clone() };
             task.run(&text, mind.as_mut().map(|mind| mind as &mut dyn Mind));
             if let Some(mind) = &mut mind {
                 // A new conversation for the next request, already open.
                 mind.reset();
                 mind.warm();
+            }
+            recent.push(format!("Pessoa: {text}"));
+            if !person.said.is_empty() {
+                recent.push(format!("Você: {}", person.said));
+            }
+            let extra = recent.len().saturating_sub(8);
+            recent.drain(..extra);
+            last = Instant::now();
+            // Said when the task was already ending.
+            let more = person.news();
+            if STOP.now() == errand.started && !more.is_empty() {
+                next = Some((more.join(". "), true));
             }
         }
         tell(ToWindow::Busy(false));
@@ -344,6 +360,7 @@ pub fn run() {
         };
         let (send_event, events) = channel();
         let (errands, receive) = channel();
+        let news = News::default();
         let grants = Arc::new(Mutex::new(Store::open(&folder.join("permissoes.dat"))));
         let theme = if dark() { look::DARK } else { look::LIGHT };
         let mut animations = BOOL(1);
@@ -369,7 +386,13 @@ pub fn run() {
             scale,
             calm: !animations.as_bool(),
             events,
+            tell: send_event.clone(),
             errands,
+            news: news.clone(),
+            mic: None,
+            want_mic: on("microfone"),
+            caption: None,
+            speed: setting(&folder, "velocidade").and_then(|value| value.parse().ok()).unwrap_or(1).min(2),
             voice: voice::speaker(),
             grants: grants.clone(),
             card: None,
@@ -377,9 +400,9 @@ pub fn run() {
             tab: 0,
             plan: setting(&folder, "cerebro").and_then(|value| value.parse().ok()).unwrap_or(first).min(2),
             careful: on("cuidadoso"),
-            speak: on("fala"),
+            speak: setting(&folder, "voz").as_deref() == Some("1"),
             mode: Mode::Idle,
-            words: HINT.into(),
+            words: "Fale ou escreva".into(),
             back_to_idle: None,
             home: home.unwrap_or(((work.left + work.right) / 2, work.top + px(14.0))),
             away: false,
@@ -397,6 +420,7 @@ pub fn run() {
         };
         STATE.with(|cell| *cell.borrow_mut() = Some(state));
         build(panel, entry, scale);
+        hands::SPEED.store(with(|state| state.speed as i32).unwrap_or(1), Ordering::Relaxed);
         name_switches();
         paint_theme();
         show_tab(0);
@@ -410,11 +434,11 @@ pub fn run() {
         let apps = Apps::default();
         let loader = apps.clone();
         std::thread::spawn(move || eyes::load_apps(&loader));
-        std::thread::spawn(move || worker(receive, send_event, apps, folder, grants));
+        std::thread::spawn(move || worker(receive, send_event, apps, folder, grants, news));
         log("Olá! Diga ou escreva o que você quer fazer.");
         log("Exemplos: \"abrir o Bloco de Notas\", \"pesquise receitas de bolo\", \"onde fica o filtro da planilha?\".");
         if !hotkey {
-            log("O atalho Ctrl+Alt+V já está em uso por outro programa. Use o microfone da barra.");
+            log("O atalho Ctrl+Alt+V já está em uso por outro programa. Ligue o microfone pela barra.");
         }
         set_status(IDLE);
         draw_bar();
@@ -422,6 +446,9 @@ pub fn run() {
         // Owned by its shadow, the bar is always above it.
         SetWindowLongPtrW(bar, GWLP_HWNDPARENT, shade.0 as isize);
         raise(bar);
+        if with(|state| state.want_mic) == Some(true) {
+            set_mic(true);
+        }
 
         let mut event = MSG::default();
         while GetMessageW(&raw mut event, None, 0, 0).as_bool() {
@@ -448,9 +475,9 @@ pub fn run() {
 fn welcome() -> bool {
     let text = "Este assistente é EXPERIMENTAL e mexe de verdade no mouse e no teclado.\n\n\
         • Ele pode errar o lugar do clique. Comece com programas sem nada importante aberto.\n\
-        • Esc duas vezes, em qualquer lugar, para tudo. Mexer no mouse enquanto ele age também para.\n\
+        • Esc duas vezes, em qualquer lugar, para tudo. Se você usar o mouse ou o teclado, ele espera você terminar.\n\
         • Os textos da janela da frente são enviados ao Claude ou ao ChatGPT, com o login do seu plano. Feche o que for particular.\n\
-        • Sua voz é transformada em texto neste computador.\n\
+        • Sua voz é transformada em texto neste computador. Com o microfone ligado, tudo o que ele entender vai em texto para o Claude ou o ChatGPT.\n\
         • Ele não paga, não compra e não digita senhas. Reconheço vários bancos pelo título da janela, mas não todos: não use com banco aberto.\n\n\
         Quer continuar?";
     message(None, text, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES
@@ -506,6 +533,7 @@ unsafe fn control(parent: HWND, class: PCWSTR, text: &str, style: u32, id: i32, 
 }
 
 const FIELD: [f32; 4] = [20.0, 442.0, 314.0, 46.0];
+const RULES_FIELD: [f32; 4] = [20.0, 408.0, 420.0, 44.0];
 
 unsafe fn build(panel: HWND, entry: HWND, scale: f32) {
     let tab = WS_TABSTOP.0;
@@ -523,16 +551,33 @@ unsafe fn build(panel: HWND, entry: HWND, scale: f32) {
         let input = control(panel, w!("EDIT"), "", tab | ES_AUTOHSCROLL as u32, INPUT, [FIELD[0] + 18.0, FIELD[1] + 12.0, FIELD[2] - 36.0, 22.0], normal);
         SendMessageW(input, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(w!("Escreva o que você quer fazer").as_ptr() as isize)));
         button("Enviar", SEND, [342.0, 440.0, 98.0, 50.0]);
-        button("Falar (Ctrl+Alt+V)", TALK, [20.0, 500.0, 206.0, 50.0]);
+        button("Microfone (Ctrl+Alt+V)", TALK, [20.0, 500.0, 206.0, 50.0]);
         button("Parar (Esc Esc)", STOP_BUTTON, [234.0, 500.0, 206.0, 50.0]);
 
-        control(panel, w!("STATIC"), "Plano usado", 0, PLAN_TITLE, [20.0, 74.0, 420.0, 24.0], bold);
-        for (i, name) in ["Claude rápido", "Claude caprichado", "ChatGPT"].into_iter().enumerate() {
-            button(name, PLANS[i], [20.0, 102.0 + 64.0 * i as f32, 420.0, 58.0]);
+        control(panel, w!("STATIC"), "Plano usado", 0, PLAN_TITLE, [20.0, 72.0, 420.0, 22.0], bold);
+        for (i, name) in ["Claude rápido", "Claude melhor", "ChatGPT"].into_iter().enumerate() {
+            button(name, PLANS[i], [17.0 + 142.0 * i as f32, 94.0, 142.0, 46.0]);
         }
-        button("Modo cuidadoso", CAREFUL, [20.0, 306.0, 420.0, 56.0]);
-        button("Responder com voz", SPEAK, [20.0, 368.0, 420.0, 56.0]);
-        control(panel, w!("STATIC"), "Os textos da janela da frente vão para o plano escolhido. A voz fica neste computador. Não use com banco aberto.", 0, PRIVACY, [20.0, 440.0, 420.0, 44.0], small);
+        button("Microfone", MIC, [20.0, 146.0, 420.0, 50.0]);
+        button("Modo cuidadoso", CAREFUL, [20.0, 198.0, 420.0, 50.0]);
+        button("Responder com voz", SPEAK, [20.0, 250.0, 420.0, 50.0]);
+        control(panel, w!("STATIC"), "Velocidade das ações", 0, SPEED_TITLE, [20.0, 310.0, 420.0, 22.0], bold);
+        for (i, name) in ["Devagar", "Normal", "Rápido"].into_iter().enumerate() {
+            button(name, SPEEDS[i], [17.0 + 142.0 * i as f32, 332.0, 142.0, 46.0]);
+        }
+        control(panel, w!("STATIC"), "Instruções próprias", 0, RULES_TITLE, [20.0, 386.0, 420.0, 22.0], bold);
+        let rules = control(
+            panel,
+            w!("EDIT"),
+            &std::fs::read_to_string(data_folder().join("instrucoes.txt")).unwrap_or_default(),
+            tab | ES_AUTOHSCROLL as u32,
+            RULES,
+            [RULES_FIELD[0] + 18.0, RULES_FIELD[1] + 11.0, RULES_FIELD[2] - 36.0, 22.0],
+            normal,
+        );
+        SendMessageW(rules, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(w!("Ex.: use sempre o Chrome").as_ptr() as isize)));
+        SendMessageW(rules, windows::Win32::UI::Controls::EM_LIMITTEXT, Some(WPARAM(500)), None);
+        control(panel, w!("STATIC"), "O que você fala e os textos da janela da frente vão em texto para o plano escolhido. Não use com banco aberto.", 0, PRIVACY, [20.0, 460.0, 420.0, 38.0], small);
         button("Fechar o assistente", QUIT, [20.0, 500.0, 420.0, 50.0]);
 
         control(panel, w!("STATIC"), "", 0, GRANTS_NOTE, [20.0, 74.0, 420.0, 42.0], small);
@@ -583,7 +628,11 @@ fn paint_theme() {
 
 fn show_tab(tab: usize) {
     with(|state| state.tab = tab);
-    let groups: [&[i32]; 3] = [&[LOG, INPUT, SEND, TALK, STOP_BUTTON], &[PLAN_TITLE, PLANS[0], PLANS[1], PLANS[2], CAREFUL, SPEAK, PRIVACY, QUIT], &[GRANTS_NOTE, GRANTS, REMOVE, CLEAR]];
+    let groups: [&[i32]; 3] = [
+        &[LOG, INPUT, SEND, TALK, STOP_BUTTON],
+        &[PLAN_TITLE, PLANS[0], PLANS[1], PLANS[2], MIC, CAREFUL, SPEAK, SPEED_TITLE, SPEEDS[0], SPEEDS[1], SPEEDS[2], RULES_TITLE, RULES, PRIVACY, QUIT],
+        &[GRANTS_NOTE, GRANTS, REMOVE, CLEAR],
+    ];
     for (i, group) in groups.into_iter().enumerate() {
         for id in group {
             if let Some(control) = item(*id) {
@@ -665,7 +714,7 @@ fn remove_grants(all: bool) {
 
 fn draw_button(info: &DRAWITEMSTRUCT) {
     let id = info.CtlID as i32;
-    let Some((theme, scale, tab, plan, careful, speak)) = with(|s| (s.theme, s.scale, s.tab, s.plan, s.careful, s.speak)) else { return };
+    let Some((theme, scale, tab, plan, careful, speak, speed, mic)) = with(|s| (s.theme, s.scale, s.tab, s.plan, s.careful, s.speak, s.speed, s.mic.is_some())) else { return };
     let Some(c) = Canvas::on(info.hDC, scale) else { return };
     let mut buffer = [0_u16; 100];
     // SAFETY: reads the text of our own control.
@@ -676,9 +725,12 @@ fn draw_button(info: &DRAWITEMSTRUCT) {
     let (face, note, on) = if let Some(i) = index(&TABS) {
         (Face::Tab, "", Some(i == tab))
     } else if let Some(i) = index(&PLANS) {
-        (Face::Choice, ["Para pedidos do dia a dia", "Para pedidos com muitos passos", "Pelo Codex"][i], Some(i == plan))
+        (Face::Pill, "", Some(i == plan))
+    } else if let Some(i) = index(&SPEEDS) {
+        (Face::Pill, "", Some(i == speed))
     } else {
         match id {
+            MIC => (Face::Switch, "Fica ouvindo e entende enquanto você fala", Some(mic)),
             CAREFUL => (Face::Switch, "Pede permissão antes de cada passo", Some(careful)),
             SPEAK => (Face::Switch, "Lê a resposta em voz alta", Some(speak)),
             SEND | TALK => (Face::Strong, "", None),
@@ -717,11 +769,26 @@ fn draw_grant(info: &DRAWITEMSTRUCT) {
 }
 
 fn save() {
-    let Some((folder, text)) = with(|s| (s.folder.clone(), format!("aceito=1\ncerebro={}\ncuidadoso={}\nfala={}\nbarra={},{}\n", s.plan, u8::from(s.careful), u8::from(s.speak), s.home.0, s.home.1)))
-    else {
+    let Some((folder, text)) = with(|s| {
+        let flag = u8::from;
+        let mut text =
+            format!("aceito=1\ncerebro={}\ncuidadoso={}\nvoz={}\nmicrofone={}\nvelocidade={}\nbarra={},{}\n", s.plan, flag(s.careful), flag(s.speak), flag(s.want_mic), s.speed, s.home.0, s.home.1);
+        if setting(&s.folder, "aviso_microfone").as_deref() == Some("1") {
+            text.push_str("aviso_microfone=1\n");
+        }
+        (s.folder.clone(), text)
+    }) else {
         return;
     };
     let _ = std::fs::write(folder.join("preferencias.txt"), text);
+    let _ = std::fs::write(folder.join("instrucoes.txt"), text_of(RULES));
+}
+
+fn text_of(id: i32) -> String {
+    let mut buffer = [0_u16; 2_000];
+    // SAFETY: reads our own control.
+    let length = item(id).map_or(0, |control| unsafe { GetWindowTextW(control, &mut buffer) }) as usize;
+    String::from_utf16_lossy(&buffer[..length]).trim().to_string()
 }
 
 fn set_status(text: &str) {
@@ -771,9 +838,18 @@ fn set_mode(mode: Mode, words: &str) {
 
 fn stop() {
     STOP.raise();
+    after_stop();
+}
+
+fn after_stop() {
     close_card(Answer::No);
     hide_lesson();
-    let _ = with(|state| state.voice.send(String::new()));
+    with(|state| {
+        let _ = state.voice.send(String::new());
+        if let Ok(mut news) = state.news.lock() {
+            news.clear();
+        }
+    });
     set_status("Parado.");
     set_mode(Mode::Ended, "Parei");
 }
@@ -786,43 +862,49 @@ fn is_busy() -> bool {
     busy
 }
 
-fn submit(order: Order) {
+fn submit(text: String, heard: bool) {
     if is_busy() {
         return;
     }
     hide_lesson();
-    let listening = matches!(order, Order::Listen);
+    let instructions = text_of(RULES).chars().take(500).collect();
     with(|state| {
-        if let Order::Text(text) = &order {
-            state.last = text.clone();
-        }
+        state.last = text.clone();
         let kind = [Kind::ClaudeFast, Kind::ClaudeBest, Kind::ChatGpt][state.plan];
-        state.busy = state.errands.send(Errand { order, started: STOP.now(), kind, careful: state.careful }).is_ok();
-        // Our own voice should not enter the microphone.
+        state.busy = state.errands.send(Errand { text, heard, started: STOP.now(), kind, careful: state.careful, instructions }).is_ok();
         let _ = state.voice.send(String::new());
         state.answer_until = Some(Instant::now());
     });
-    set_mode(if listening { Mode::Listening } else { Mode::Working }, if listening { "Pode falar" } else { "Trabalhando" });
+    set_mode(Mode::Working, "Trabalhando");
 }
 
 fn send_from(id: i32) {
-    let Some(input) = item(id) else { return };
-    let mut buffer = [0_u16; 2_000];
-    // SAFETY: reads our own control.
-    let length = unsafe { GetWindowTextW(input, &mut buffer) } as usize;
-    let text = String::from_utf16_lossy(&buffer[..length]).trim().to_string();
-    if text.is_empty() || is_busy() {
+    let (Some(input), text) = (item(id), text_of(id)) else { return };
+    let Some((busy, downloading, entry)) = with(|state| (state.busy, state.words.starts_with("Baixando"), state.entry)) else { return };
+    if text.is_empty() || (busy && downloading) {
         return;
     }
-    // SAFETY: as above.
+    // SAFETY: our own controls.
     unsafe {
         let _ = SetWindowTextW(input, w!(""));
-        if let Some(entry) = with(|state| state.entry).filter(|_| id == ENTRY) {
+        if id == ENTRY {
             let _ = ShowWindow(entry, SW_HIDE);
         }
     }
     log(&format!("Você: {text}"));
-    submit(Order::Text(text));
+    // While a task runs, a new request changes it.
+    if busy { add_news(text) } else { submit(text, false) }
+}
+
+fn add_news(text: String) {
+    if local::parse(&text) == Some(Command::Stop) {
+        return stop();
+    }
+    with(|state| {
+        if let Ok(mut news) = state.news.lock() {
+            news.push(text);
+        }
+    });
 }
 
 fn talk() {
@@ -835,39 +917,164 @@ fn talk() {
         }
         return card_key(VK_TAB.0);
     }
-    if is_busy() {
+    let on = with(|state| state.mic.is_some()) == Some(true);
+    set_mic(!on);
+}
+
+/// Opens or closes the microphone, and remembers the choice.
+fn set_mic(on: bool) {
+    let Some((panel, folder)) = with(|state| {
+        if let Some(mic) = state.mic.take() {
+            mic.store(false, Ordering::Relaxed);
+        }
+        state.want_mic = on;
+        state.caption = None;
+        (state.panel, state.folder.clone())
+    }) else {
         return;
-    }
-    let Some((panel, folder)) = with(|state| (state.panel, state.folder.clone())) else { return };
-    let ears = ears(&folder);
-    if !ears.program.is_file() {
-        return say("O reconhecimento de voz não foi instalado. Instale o programa de novo.");
-    }
-    if ears.ready() {
-        return submit(Order::Listen);
-    }
-    let text = "Para entender sua voz neste computador, preciso baixar uma vez o modelo de voz (190 MB), do site huggingface.co.\n\nBaixar agora?";
+    };
     // SAFETY: asks our own window.
     let owner = Some(panel).filter(|panel| unsafe { IsWindowVisible(*panel) }.as_bool());
-    if message(owner, text, MB_YESNO | MB_ICONQUESTION) != IDYES {
-        return;
+    if on && !start_mic(owner, &folder) {
+        with(|state| state.want_mic = false);
     }
-    let (sender, receiver) = channel();
+    save();
+    with(|state| {
+        if state.mode == Mode::Idle {
+            state.words = if state.mic.is_some() { "Ligando o microfone" } else { "Fale ou escreva" }.into();
+        }
+    });
+    name_switches();
+    repaint(MIC);
+    redraw_bar();
+}
+
+/// `false` when it will not open.
+fn start_mic(owner: Option<HWND>, folder: &Path) -> bool {
+    let (program, model) = voice_files(folder);
+    if !program.is_file() {
+        say("O reconhecimento de voz não foi instalado. Instale o programa de novo.");
+        return false;
+    }
+    if setting(folder, "aviso_microfone").as_deref() != Some("1") {
+        let text = "O microfone vai ficar ligado enquanto o botão da barra estiver laranja.\n\n\
+            • O som é entendido neste computador e não é gravado.\n\
+            • O texto do que ele entender vai para o Claude ou o ChatGPT, inclusive conversa de quem estiver por perto e som de vídeo. Isso também gasta o limite do seu plano.\n\
+            • Para desligar, clique no botão laranja da barra ou use Ctrl+Alt+V.\n\n\
+            Quer deixar o microfone ligado?";
+        if message(owner, text, MB_YESNO | MB_ICONQUESTION) != IDYES {
+            return false;
+        }
+        let file = folder.join("preferencias.txt");
+        let before = std::fs::read_to_string(&file).unwrap_or_default();
+        let _ = std::fs::write(file, format!("{before}\naviso_microfone=1\n"));
+    }
+    if !voice::ready(&program, &model) {
+        return download(owner, model);
+    }
+    let on = Arc::new(AtomicBool::new(true));
+    let Some(tell) = with(|state| {
+        state.mic = Some(on.clone());
+        state.tell.clone()
+    }) else {
+        return false;
+    };
+    let mine = on.clone();
+    voice::open_microphone(program, model, on, move |event| {
+        // What a closed microphone still had to say does not count.
+        if mine.load(Ordering::Relaxed) {
+            let _ = tell.send(ToWindow::Hear(event));
+        }
+    });
+    true
+}
+
+fn download(owner: Option<HWND>, model: PathBuf) -> bool {
+    if is_busy() {
+        return false;
+    }
+    let text = "Para entender sua voz neste computador, preciso baixar uma vez o modelo de voz (190 MB), do site huggingface.co.\n\nBaixar agora?";
+    if message(owner, text, MB_YESNO | MB_ICONQUESTION) != IDYES {
+        return false;
+    }
     let started = STOP.now();
-    with(|state| state.busy = true);
+    let Some(tell) = with(|state| {
+        state.busy = true;
+        state.tell.clone()
+    }) else {
+        return false;
+    };
     set_mode(Mode::Working, "Baixando o modelo de voz");
     std::thread::spawn(move || {
         let progress = |percent| {
-            let _ = sender.send(ToWindow::Status(format!("Baixando o modelo de voz, {percent}%")));
+            let _ = tell.send(ToWindow::Status(format!("Baixando o modelo de voz, {percent}%")));
         };
-        let result = voice::download(&ears.model, progress, &|| STOP.now() != started);
-        let _ = sender.send(ToWindow::Say(match result {
-            Ok(()) => "Modelo de voz pronto. Clique no microfone e fale.".into(),
-            Err(error) => format!("Não deu certo: {error}."),
-        }));
-        let _ = sender.send(ToWindow::Busy(false));
+        let result = voice::download(&model, progress, &|| STOP.now() != started);
+        let _ = tell.send(ToWindow::Busy(false));
+        let _ = tell.send(match result {
+            Ok(()) => ToWindow::VoiceReady,
+            Err(error) => ToWindow::Say(format!("Não deu certo: {error}.")),
+        });
     });
-    DOWNLOAD.with(|cell| *cell.borrow_mut() = Some(receiver));
+    true
+}
+
+/// "Não" closes the card. Nothing said allows: that takes a hand.
+fn refuses(text: &str) -> bool {
+    matches!(normalize(text).as_str(), "nao" | "nao pode" | "nao quero" | "nao faca" | "nao faz" | "nao permito" | "nega" | "negar") || local::parse(text) == Some(Command::Stop)
+}
+
+fn hear(event: Hear) {
+    let Some((busy, card)) = with(|state| (state.busy, state.card.is_some())) else { return };
+    let stops = |text: &str| local::parse(text) == Some(Command::Stop);
+    let caption = |text: &str, time: u64| {
+        with(|state| state.caption = Some((text.into(), Instant::now() + Duration::from_millis(time))));
+    };
+    match event {
+        Hear::Open => {
+            with(|state| {
+                if state.mode == Mode::Idle {
+                    state.words = "Pode falar".into();
+                }
+            });
+        }
+        Hear::Words(text, true) if card && refuses(&text) => close_card(Answer::No),
+        Hear::Words(text, true) if busy && stops(&text) => {
+            log(&format!("Você (voz): {text}"));
+            stop();
+        }
+        Hear::Words(text, _) => caption(&text, 4_000),
+        Hear::Sentence(text) => {
+            caption(&text, 1_500);
+            if card && refuses(&text) {
+                return close_card(Answer::No);
+            }
+            if card && matches!(normalize(&text).as_str(), "sim" | "pode" | "pode sim" | "permitir" | "permito" | "ok" | "permitir sempre" | "autorizo" | "pode fazer") {
+                return say("Para permitir, clique no cartão. Por voz eu só aceito \"não\".");
+            }
+            if !local::worth(&text) || (stops(&text) && !busy) {
+                return;
+            }
+            log(&format!("Você (voz): {text}"));
+            if busy { add_news(text) } else { submit(text, true) }
+        }
+        Hear::Nothing => {
+            with(|state| state.caption = None);
+        }
+        Hear::Failed(error) => {
+            with(|state| {
+                if let Some(mic) = state.mic.take() {
+                    mic.store(false, Ordering::Relaxed);
+                }
+                if state.mode == Mode::Idle {
+                    state.words = "Fale ou escreva".into();
+                }
+            });
+            say(&format!("Desliguei o microfone: {error}."));
+            name_switches();
+            repaint(MIC);
+        }
+    }
 }
 
 fn say(text: &str) {
@@ -885,7 +1092,7 @@ fn say(text: &str) {
         let y = if under + h - edge > work.bottom { bar.1 - (8.0 * scale) as i32 - h + edge } else { under };
         drawing.canvas.present(window, bar.0 - w / 2, y);
         raise(window);
-        with(|state| state.answer_until = Some(Instant::now() + Duration::from_millis(3_500 + 60 * short.chars().count() as u64)));
+        with(|state| state.answer_until = Some(Instant::now() + Duration::from_millis(4_500 + 70 * short.chars().count() as u64)));
     }
 }
 
@@ -902,21 +1109,28 @@ fn bar_place(state: &State) -> (i32, i32) {
 }
 
 fn draw_bar() {
-    let Some((bar, mode, words, level, phase, theme, scale, place, changed)) = with(|s| {
-        let moves = matches!(s.mode, Mode::Listening | Mode::Working) && !s.calm;
+    let Some((bar, mode, words, live, phase, theme, scale, place, changed)) = with(|s| {
+        if s.caption.as_ref().is_some_and(|(_, until)| Instant::now() > *until) {
+            s.caption = None;
+        }
+        let moves = s.mode == Mode::Working && !s.calm;
         let phase = if moves { s.born.elapsed().as_secs_f32() } else { 0.0 };
-        let now = (s.mode, s.words.clone(), if moves { (phase * 30.0) as u32 } else { u32::from(s.away) });
+        // What is being said replaces the status for a moment.
+        let live = look::Voice { on: s.mic.is_some(), level: if s.mic.is_some() && !s.calm { s.level } else { 0.0 }, words: s.caption.is_some() };
+        let words = s.caption.as_ref().map_or(&s.words, |(text, _)| text).clone();
+        let beat = if moves { (phase * 30.0) as u32 } else { (live.level * 24.0) as u32 * 2 + u32::from(s.away) };
+        let now = (s.mode, words.clone(), beat, live.on);
         let changed = s.drawn.as_ref() != Some(&now);
-        let named = s.drawn.as_ref().is_none_or(|before| before.1 != s.words);
+        let named = !live.words && s.drawn.as_ref().is_none_or(|before| before.1 != words);
         s.drawn = Some(now);
-        (s.bar, s.mode, s.words.clone(), s.level, phase, s.theme, s.scale, bar_place(s), (changed, named))
+        (s.bar, s.mode, words, live, phase, s.theme, s.scale, bar_place(s), (changed, named))
     }) else {
         return;
     };
     if !changed.0 {
         return;
     }
-    let Some(drawing) = look::bar(mode, &words, level, phase, theme, scale) else { return };
+    let Some(drawing) = look::bar(mode, &words, live, phase, theme, scale) else { return };
     let edge = (EDGE * scale) as i32;
     drawing.canvas.present(bar, place.0 - (drawing.width * scale) as i32 / 2, place.1 - edge);
     let corner = (place.0 - (drawing.width * scale) as i32 / 2, place.1 - edge, (drawing.width * scale) as i32);
@@ -962,16 +1176,15 @@ fn press_bar(window: HWND, l: LPARAM) {
         }
     }
     match part {
-        Some(Part::Talk) if with(|state| state.busy) == Some(true) => {}
         Some(Part::Talk) => talk(),
         Some(Part::Stop) => stop(),
         Some(Part::More) => open_panel(if with(|state| state.tab) == Some(2) { 2 } else { 0 }),
         Some(Part::DoIt) => {
             let last = with(|state| state.last.clone()).unwrap_or_default();
             log("Você: faz para mim");
-            submit(Order::Text(format!("Agora faça você, sem só mostrar: {last}")));
+            submit(format!("Agora faça você, sem só mostrar: {last}"), false);
         }
-        Some(Part::Words) if with(|state| matches!(state.mode, Mode::Idle | Mode::Ended | Mode::Showing)) == Some(true) => open_entry(),
+        Some(Part::Words) if with(|state| state.mode != Mode::Waiting) == Some(true) => open_entry(),
         _ => {}
     }
 }
@@ -1249,6 +1462,10 @@ fn step_aside(place: &Rect) {
 
 // ---- Events ------------------------------------------------------------------
 
+fn idle_words(state: &State) -> String {
+    if state.mic.is_some() { "Pode falar" } else { "Fale ou escreva" }.into()
+}
+
 fn tick() {
     // SAFETY: only reads which window is in front and who owns it.
     unsafe {
@@ -1279,24 +1496,19 @@ fn tick() {
     let now = STOP.now();
     if SEEN.swap(now, Ordering::Relaxed) != now {
         // A stop that came from Esc or from the mouse.
-        close_card(Answer::No);
-        hide_lesson();
-        let _ = with(|state| state.voice.send(String::new()));
-        set_status("Parado.");
-        set_mode(Mode::Ended, "Parei");
+        after_stop();
     }
-    let mut events: Vec<ToWindow> = with(|state| state.events.try_iter().collect()).unwrap_or_default();
-    events.extend(DOWNLOAD.with(|cell| cell.borrow().as_ref().map(|receiver| receiver.try_iter().collect::<Vec<_>>()).unwrap_or_default()));
+    let events: Vec<ToWindow> = with(|state| state.events.try_iter().collect()).unwrap_or_default();
     events.into_iter().for_each(handle);
 
     let gone = with(|state| {
         let past = |time: &Option<Instant>| time.is_some_and(|time| Instant::now() >= time);
         if past(&state.back_to_idle) && !state.busy {
-            (state.mode, state.words, state.back_to_idle, state.away) = (Mode::Idle, HINT.into(), None, false);
+            (state.mode, state.words, state.back_to_idle, state.away) = (Mode::Idle, idle_words(state), None, false);
         }
         let lesson = past(&state.lesson_until);
         if lesson && state.mode == Mode::Showing {
-            (state.mode, state.words, state.away) = (Mode::Idle, HINT.into(), false);
+            (state.mode, state.words, state.away) = (Mode::Idle, idle_words(state), false);
         }
         let target = voice::LEVEL.load(Ordering::Relaxed) as f32 / 100.0;
         state.level += (target - state.level) * 0.4;
@@ -1321,20 +1533,22 @@ fn tick() {
 
 fn handle(event: ToWindow) {
     match event {
-        ToWindow::Listening => set_mode(Mode::Listening, "Pode falar"),
+        ToWindow::Hear(event) => hear(event),
+        ToWindow::VoiceReady => {
+            say("Modelo de voz pronto. Pode falar.");
+            set_mic(true);
+        }
+        ToWindow::Hand => {
+            set_status("Você está no controle. Continuo quando você parar.");
+            set_mode(Mode::Working, "Você está no controle");
+        }
         ToWindow::Status(text) => {
             set_status(&text);
             let mode = with(|state| state.mode).unwrap_or(Mode::Working);
             // The drawing on the screen and the card say more than the status.
             if !matches!(mode, Mode::Showing | Mode::Waiting | Mode::Ended) {
-                let mode = if mode == Mode::Listening && !text.starts_with("Entendendo") { Mode::Listening } else { Mode::Working };
-                set_mode(mode, text.trim_end_matches('…'));
+                set_mode(Mode::Working, text.trim_end_matches('…'));
             }
-        }
-        ToWindow::Heard(text) => {
-            log(&format!("Você (voz): {text}"));
-            with(|state| state.last = text.clone());
-            set_mode(Mode::Working, &text);
         }
         ToWindow::Say(text) => say(&text),
         ToWindow::Busy(busy) => {
@@ -1344,6 +1558,11 @@ fn handle(event: ToWindow) {
                 fill_grants();
                 match with(|state| state.mode) {
                     Some(Mode::Showing | Mode::Ended) => {}
+                    // The microphone is open: ready at once for the next request.
+                    _ if with(|state| state.mic.is_some()) == Some(true) => {
+                        set_mode(Mode::Idle, "Pode falar");
+                        with(|state| state.away = false);
+                    }
                     _ => set_mode(Mode::Ended, "Pronto"),
                 }
             }
@@ -1371,7 +1590,7 @@ fn command(id: i32, note: u32) {
         // Two quick clicks are two clicks.
         _ if note != BN_CLICKED && note != BN_DOUBLECLICKED => {}
         SEND => send_from(INPUT),
-        TALK => talk(),
+        TALK | MIC => talk(),
         STOP_BUTTON => stop(),
         CAREFUL | SPEAK => {
             with(|state| {
@@ -1391,6 +1610,11 @@ fn command(id: i32, note: u32) {
                 with(|state| state.plan = plan);
                 PLANS.into_iter().for_each(repaint);
                 save();
+            } else if let Some(speed) = SPEEDS.iter().position(|other| *other == id) {
+                with(|state| state.speed = speed);
+                hands::SPEED.store(speed as i32, Ordering::Relaxed);
+                SPEEDS.into_iter().for_each(repaint);
+                save();
             }
         }
     }
@@ -1398,8 +1622,8 @@ fn command(id: i32, note: u32) {
 
 /// The names carry the state, for who listens to the screen.
 fn name_switches() {
-    let Some((careful, speak)) = with(|state| (state.careful, state.speak)) else { return };
-    for (id, name, on) in [(CAREFUL, "Modo cuidadoso", careful), (SPEAK, "Responder com voz", speak)] {
+    let Some((careful, speak, mic)) = with(|state| (state.careful, state.speak, state.mic.is_some())) else { return };
+    for (id, name, on) in [(MIC, "Microfone sempre ligado", mic), (CAREFUL, "Modo cuidadoso", careful), (SPEAK, "Responder com voz", speak)] {
         if let Some(control) = item(id) {
             // SAFETY: our own control.
             let _ = unsafe { SetWindowTextW(control, &HSTRING::from(format!("{name}: {}", if on { "ligado" } else { "desligado" }))) };
@@ -1410,6 +1634,11 @@ fn name_switches() {
 fn quit() {
     stop();
     save();
+    if let Some(mic) = with(|state| state.mic.take()).flatten() {
+        mic.store(false, Ordering::Relaxed);
+        // Time to close the device and the program that listens.
+        std::thread::sleep(Duration::from_millis(150));
+    }
     if let Some(panel) = with(|state| state.panel) {
         // SAFETY: our own window.
         let _ = unsafe { DestroyWindow(panel) };
@@ -1444,7 +1673,7 @@ fn dye(dc: WPARAM, control: LPARAM) -> LRESULT {
     unsafe {
         let dc = HDC(dc.0 as *mut c_void);
         let id = GetDlgCtrlID(HWND(control.0 as *mut c_void));
-        let inside = matches!(id, INPUT | GRANTS | ENTRY);
+        let inside = matches!(id, INPUT | GRANTS | ENTRY | RULES);
         SetTextColor(dc, color(if matches!(id, STATUS | PRIVACY | GRANTS_NOTE) { theme.soft } else { theme.text }));
         SetBkColor(dc, color(if inside { theme.field } else { theme.ground }));
         LRESULT(if inside { field.0 } else { ground.0 } as isize)
@@ -1536,8 +1765,8 @@ unsafe extern "system" fn panel_window(window: HWND, message: u32, w: WPARAM, l:
                 let _ = GetClientRect(window, &raw mut r);
                 FillRect(dc, &raw const r, ground);
             }
-            if let Some(c) = Canvas::on(dc, scale).filter(|_| tab == 0) {
-                let [x, y, w, h] = FIELD;
+            if let Some(c) = Canvas::on(dc, scale).filter(|_| tab < 2) {
+                let [x, y, w, h] = if tab == 0 { FIELD } else { RULES_FIELD };
                 c.round(area(x, y, w, h), 23.0, theme.line);
                 c.round(area(x, y, w, h).grow(-1.0), 22.0, theme.field);
             }

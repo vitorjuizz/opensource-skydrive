@@ -13,7 +13,6 @@ const WHITE: u32 = 0xFFFF_FFFF;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Idle,
-    Listening,
     Working,
     Waiting,
     Showing,
@@ -52,25 +51,45 @@ pub struct Theme {
 pub const LIGHT: Theme = Theme { ground: 0xFFF6_F8FA, field: WHITE, text: 0xFF17_1B21, soft: 0xFF56_606C, line: 0xFFDC_E2E8, bar: 0xF7FF_FFFF, key: 0xFFE9_EDF0 };
 pub const DARK: Theme = Theme { ground: 0xFF17_1B21, field: 0xFF24_2A32, text: 0xFFF4_F5F7, soft: 0xFFB4_BCC7, line: 0xFF36_3D46, bar: 0xF712_161B, key: 0xFF2B_323C };
 
-fn wave(c: &Canvas, x: f32, y: f32, mode: Mode, level: f32, phase: f32) {
+/// The microphone, as the bar shows it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Voice {
+    pub on: bool,
+    pub level: f32,
+    /// The words are being said now: the end of them matters.
+    pub words: bool,
+}
+
+fn wave(c: &Canvas, x: f32, y: f32, working: bool, level: f32, phase: f32) {
     for (i, tall) in [10.0, 17.0, 25.0, 17.0, 10.0].into_iter().enumerate() {
-        let moving = match mode {
-            Mode::Listening => 0.38 + level * 0.75 * (0.75 + 0.25 * (phase * 9.0 + i as f32 * 1.3).sin()),
-            Mode::Working => 0.62 + 0.28 * (phase * 5.0 - i as f32 * 0.9).sin(),
-            _ => 0.7,
-        };
-        let h = (tall * moving).clamp(5.0, 28.0);
+        let rest = if working { 0.55 + 0.22 * (phase * 5.0 - i as f32 * 0.9).sin() } else { 0.45 };
+        let h = (tall * (rest + level * 0.8)).clamp(5.0, 30.0);
         c.round(area(x - 14.0 + i as f32 * 6.0, y - h / 2.0, 4.0, h), 2.0, INK);
     }
 }
 
-pub fn bar(mode: Mode, words: &str, level: f32, phase: f32, theme: Theme, scale: f32) -> Option<Look> {
+fn microphone(c: &Canvas, x: f32, y: f32, color: u32) {
+    c.round(area(x - 4.5, y - 11.0, 9.0, 14.0), 4.5, color);
+    c.curve(&[[x - 8.0, y - 1.0, x - 8.0, y + 9.0, x + 8.0, y + 9.0, x + 8.0, y - 1.0]], 2.2, color);
+    c.lines(&[(x, y + 5.5), (x, y + 11.0)], 2.2, color);
+}
+
+pub fn bar(mode: Mode, words: &str, voice: Voice, phase: f32, theme: Theme, scale: f32) -> Option<Look> {
     let kind = style(15.0, true);
     let ruler = Canvas::new(1.0, 1.0, scale)?;
-    let text = ruler.measure(words, 900.0, kind).0.clamp(40.0, 380.0) + 4.0;
+    let most = if voice.words { 460.0 } else { 380.0 };
+    let mut words = words.to_string();
+    if voice.words {
+        while ruler.measure(&words, 4_000.0, kind).0 > most {
+            let Some((_, rest)) = words.trim_start_matches("… ").split_once(' ') else { break };
+            words = format!("… {rest}");
+        }
+    }
+    let words = words.as_str();
+    let text = ruler.measure(words, 900.0, kind).0.clamp(40.0, most) + 4.0;
     let act = "Faz para mim";
     let end = match mode {
-        Mode::Listening | Mode::Working | Mode::Waiting => 44.0,
+        Mode::Working | Mode::Waiting => 44.0,
         Mode::Showing => ruler.measure(act, 300.0, kind).0 + 36.0 + 40.0,
         Mode::Idle | Mode::Ended => 40.0,
     };
@@ -79,14 +98,21 @@ pub fn bar(mode: Mode, words: &str, level: f32, phase: f32, theme: Theme, scale:
     let c = Canvas::new(width, height, scale)?;
     c.round(inside, 28.0, theme.bar);
     let talk = area(inside.x + 6.0, inside.y + 6.0, 44.0, 44.0);
-    c.disc(talk.x + 22.0, talk.y + 22.0, 22.0, ORANGE);
-    wave(&c, talk.x + 22.0, talk.y + 22.0, mode, level, phase);
+    // Orange only while the microphone is open.
+    let (x, y) = (talk.x + 22.0, talk.y + 22.0);
+    if voice.on {
+        c.disc(x, y, 22.0, ORANGE);
+        wave(&c, x, y, mode == Mode::Working, voice.level, phase);
+    } else {
+        c.disc(x, y, 22.0, theme.key);
+        microphone(&c, x, y, theme.text);
+    }
     let label = area(talk.x + 56.0, inside.y, text, 56.0);
     c.text(words, label, kind, theme.text);
     let mut parts = vec![(Part::Talk, talk), (Part::Words, label)];
     let mut x = label.x + text + 10.0;
     match mode {
-        Mode::Listening | Mode::Working | Mode::Waiting => {
+        Mode::Working | Mode::Waiting => {
             let (ground, mark) = if theme == DARK { (theme.key, WHITE) } else { (NIGHT, WHITE) };
             c.disc(x + 22.0, inside.y + 28.0, 22.0, ground);
             c.round(area(x + 15.0, inside.y + 21.0, 14.0, 14.0), 4.0, mark);
@@ -131,8 +157,8 @@ pub fn pointer(scale: f32, big: f32) -> Option<Look> {
 }
 
 pub fn answer(words: &str, scale: f32) -> Option<Look> {
-    let kind = style(15.0, false).wrap();
-    let (w, h) = Canvas::new(1.0, 1.0, scale)?.measure(words, 400.0, kind);
+    let kind = style(17.0, false).wrap();
+    let (w, h) = Canvas::new(1.0, 1.0, scale)?.measure(words, 480.0, kind);
     let inside = area(EDGE, EDGE, w + 40.0, h.min(260.0) + 26.0);
     let (width, height) = (inside.w + 2.0 * EDGE, inside.h + 2.0 * EDGE);
     let c = Canvas::new(width, height, scale)?;
@@ -247,7 +273,7 @@ pub struct ButtonText<'a> {
 pub enum Face {
     Plain,
     Strong,
-    Choice,
+    Pill,
     Switch,
     Tab,
 }
@@ -256,7 +282,7 @@ pub enum Face {
 pub fn button(c: &Canvas, a: Area, face: Face, text: &ButtonText, theme: Theme) {
     let on = text.on == Some(true);
     c.round(a, 0.1, theme.ground);
-    let radius = if matches!(face, Face::Choice | Face::Switch) { 14.0 } else { a.h / 2.0 };
+    let radius = if matches!(face, Face::Switch) { 14.0 } else { a.h / 2.0 };
     if text.focus {
         c.round(a, radius, theme.text);
         c.round(a.grow(-2.0), radius, theme.ground);
@@ -266,18 +292,14 @@ pub fn button(c: &Canvas, a: Area, face: Face, text: &ButtonText, theme: Theme) 
         Face::Strong => c.round(inner, radius, ORANGE),
         Face::Plain => c.round(inner, radius, theme.key),
         Face::Tab if on => c.round(inner, radius, theme.text),
-        Face::Choice => {
-            c.round(inner, radius, if on { DEEP } else { theme.line });
-            c.round(inner.grow(if on { -2.0 } else { -1.0 }), radius - 2.0, theme.field);
-        }
+        Face::Pill => c.round(inner, radius, if on { theme.text } else { theme.key }),
         Face::Tab | Face::Switch => {}
     }
     match face {
-        Face::Choice | Face::Switch => {
-            let left = if face == Face::Choice { 16.0 } else { 0.0 };
-            let room = a.w - left - if face == Face::Switch { 64.0 } else { 16.0 };
-            c.text(text.name, area(a.x + left, a.y + 6.0, room, 22.0), style(15.0, true), theme.text);
-            c.text(text.note, area(a.x + left, a.y + 27.0, room, 20.0), style(13.0, false), theme.soft);
+        Face::Switch => {
+            let (left, room) = (0.0, a.w - 64.0);
+            c.text(text.name, area(a.x + left, a.y + 4.0, room, 22.0), style(15.0, true), theme.text);
+            c.text(text.note, area(a.x + left, a.y + 25.0, room, 20.0), style(13.0, false), theme.soft);
             if face == Face::Switch {
                 let rail = area(a.x + a.w - 52.0, a.y + a.h / 2.0 - 14.0, 48.0, 28.0);
                 c.round(rail, 14.0, if on { 0xFFC2_5E00 } else { 0xFF7A_8592 });
@@ -287,7 +309,7 @@ pub fn button(c: &Canvas, a: Area, face: Face, text: &ButtonText, theme: Theme) 
         _ => {
             let ink = match face {
                 Face::Strong => INK,
-                Face::Tab if on => theme.ground,
+                Face::Tab | Face::Pill if on => theme.ground,
                 _ => theme.text,
             };
             c.text(text.name, a, style(15.0, true).center(), ink);

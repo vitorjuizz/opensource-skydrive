@@ -10,7 +10,7 @@ fn main() {
         std::thread::sleep(std::time::Duration::from_millis(500));
         println!("começou");
         let result = hands::type_text(STOP.now(), &"abc ".repeat(400), || true);
-        println!("{result:?}");
+        println!("{result:?} depois: {:?}", hands::yielded(STOP.now().min(0)));
         std::process::exit(0);
     });
     assert!(hands::install_hooks());

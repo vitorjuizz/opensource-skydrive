@@ -22,6 +22,9 @@ cmake -S "$engine" -B "$out/engine" -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_P
   "-DCMAKE_CXX_STANDARD_LIBRARIES=-ladvapi32 -lkernel32 -luser32" > "$out/cmake.log"
 cmake --build "$out/engine" -j"$(nproc)" > "$out/engine.log" 2>&1 || { grep -m5 -i error "$out/engine.log"; exit 1; }
 
+$host-g++-posix -O2 -std=c++17 -mconsole -I"$engine/include" -I"$engine/ggml/include" "$here/ouvido.cpp" -o "$out/engine/bin/ouvido.exe" \
+  $(find "$out/engine" -name 'libwhisper.dll.a' -o -name 'libggml.dll.a' -o -name 'ggml.dll.a' -o -name 'ggml-base.dll.a' -o -name 'libggml-base.dll.a')
+
 cd "$here/.."
 cargo build --release --locked --target x86_64-pc-windows-gnu --bins --examples
 built=${CARGO_TARGET_DIR:-target}/x86_64-pc-windows-gnu/release
@@ -30,7 +33,7 @@ files=$out/arquivos
 rm -rf "$files" && mkdir -p "$files/voz" "$out/testes/examples"
 cp "$built/assistente.exe" "$files/"
 cp "$built/examples/claude_falso.exe" "$out/testes/examples/"
-cp "$out"/engine/bin/{whisper-cli.exe,libwhisper.dll,ggml.dll,ggml-base.dll} "$out"/engine/bin/ggml-cpu-*.dll "$files/voz/"
+cp "$out"/engine/bin/{ouvido.exe,libwhisper.dll,ggml.dll,ggml-base.dll} "$out"/engine/bin/ggml-cpu-*.dll "$files/voz/"
 for name in libstdc++-6.dll libgcc_s_seh-1.dll libwinpthread-1.dll; do
   cp "$($host-g++-posix -print-file-name=$name)" "$files/voz/"
 done

@@ -30,6 +30,8 @@ pub type Apps = Arc<Mutex<Vec<(String, String)>>>;
 /// What the window of this app does while a step runs.
 pub trait Stage {
     fn mark(&self, place: &Rect);
+    /// The person is using the mouse or the keyboard.
+    fn person_took(&self);
     /// Circles the target and explains.
     fn show(&self, place: &Rect, text: &str);
     /// Our window covers the target: it moves to another corner.
@@ -232,6 +234,11 @@ impl Desktop for Computer {
 
     fn show(&mut self, place: &Rect, text: &str) {
         self.stage.show(place, text);
+    }
+
+    fn yielded(&mut self) -> Option<bool> {
+        let _ = hands::taken().then(|| self.stage.person_took());
+        hands::yielded(self.started)
     }
 
     fn settle(&mut self, opened: bool) {

@@ -5,7 +5,7 @@ fn main() {}
 #[cfg(windows)]
 fn main() {
     use assistente::draw::{self, area};
-    use assistente::look::{self, CardText, DARK, LIGHT, Look, Mode, Part};
+    use assistente::look::{self, CardText, DARK, LIGHT, Look, Mode, Part, Voice};
     assert!(draw::start());
     let folder = std::path::PathBuf::from(std::env::args().nth(1).unwrap());
     let save = |name: &str, look: &Look| {
@@ -14,14 +14,15 @@ fn main() {
         std::fs::write(folder.join(format!("{name}-{w}x{h}.bgra")), data).unwrap();
     };
     for (theme, tone) in [(LIGHT, "claro"), (DARK, "escuro")] {
-        for (mode, words) in [
-            (Mode::Idle, "Fale ou escreva"),
-            (Mode::Listening, "Ouvindo você"),
-            (Mode::Working, "Clicar em \"Enviar\" em Nova mensagem, com um nome de janela bem comprido"),
-            (Mode::Waiting, "Esperando você"),
-            (Mode::Showing, "Mostrando o caminho"),
+        let live = Voice { on: true, level: 0.6, words: false };
+        for (name, mode, words, voice) in [
+            ("desligado", Mode::Idle, "Fale ou escreva", Voice::default()),
+            ("ligado", Mode::Idle, "Pode falar", Voice { level: 0.05, ..live }),
+            ("ouvindo", Mode::Idle, "abre o Bloco de Notas e escreve a lista da feira com banana, tomate, coentro e também", Voice { words: true, ..live }),
+            ("agindo", Mode::Working, "Clicar em \"Enviar\" em Nova mensagem, com um nome de janela bem comprido", live),
+            ("mostrando", Mode::Showing, "Mostrando o caminho", Voice { level: 0.0, ..live }),
         ] {
-            save(&format!("barra-{tone}-{mode:?}"), &look::bar(mode, words, 0.7, 0.3, theme, 1.5).unwrap());
+            save(&format!("barra-{tone}-{name}"), &look::bar(mode, words, voice, 0.3, theme, 1.5).unwrap());
         }
     }
     save("ponteiro", &look::pointer(1.5, 0.4).unwrap());

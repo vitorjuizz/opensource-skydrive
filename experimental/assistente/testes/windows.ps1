@@ -11,7 +11,7 @@ Copy-Item "$Tools/examples/claude_falso.exe" "$bin/claude.exe"
 $diary = Join-Path $bin 'perguntas.txt'
 $data = Join-Path $env:LOCALAPPDATA 'OSSK Assistente'
 [void](New-Item -ItemType Directory -Force $data)
-[IO.File]::WriteAllText("$data/preferencias.txt", "aceito=1`ncerebro=0`ncuidadoso=0`nfala=0`n")
+[IO.File]::WriteAllText("$data/preferencias.txt", "aceito=1`ncerebro=0`ncuidadoso=0`nvoz=0`nmicrofone=0`naviso_microfone=1`n")
 Add-Type @'
 using System; using System.Text; using System.Runtime.InteropServices;
 public static class W {

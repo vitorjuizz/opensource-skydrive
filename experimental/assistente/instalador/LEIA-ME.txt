@@ -8,8 +8,11 @@ ANTES DE USAR
 2. Abra o Assistente OSSK e clique em Falar. Na primeira vez ele baixa o modelo de voz (190 MB).
 
 COMO USAR
-- A barra fica no alto da tela. Clique no microfone e fale, ou clique no texto e escreva.
-- Ctrl+Alt+V fala sem sair do programa aberto.
+- A barra fica no alto da tela. Botão laranja: o microfone está ligado, é só falar.
+  O texto aparece na barra enquanto você fala, e a resposta aparece embaixo dela.
+- Clique no botão laranja, ou use Ctrl+Alt+V, para desligar e ligar o microfone.
+- Pode falar enquanto ele trabalha: "não, o outro", "agora salva". Ele muda o que está fazendo.
+- Prefere escrever? Clique no texto da barra.
 - Exemplos: "abrir o Bloco de Notas", "clique em Arquivo", "escreva uma lista de compras",
   "onde fica o filtro da planilha?". Nas perguntas ele mostra na tela, sem clicar.
 - Arraste a barra para mudar de lugar. Os três pontos abrem conversa, ajustes e permissões.
@@ -24,7 +27,8 @@ PERMISSÕES
 
 PARA PARAR
 - Esc duas vezes, em qualquer lugar.
-- Mexer no mouse ou apertar uma tecla enquanto ele age.
+- Fale "para".
+- Se você mexer no mouse ou no teclado, ele espera você terminar e continua.
 - O botão Parar da barra.
 
 O QUE ELE NÃO FAZ
@@ -34,7 +38,8 @@ O QUE ELE NÃO FAZ
   desenhos e alguns programas não informam nada.
 
 PRIVACIDADE
-- A voz vira texto neste computador.
+- O som vira texto neste computador e não é gravado. O texto do que ele entender, inclusive de
+  quem estiver por perto, vai para o Claude ou para o ChatGPT e gasta o limite do plano.
 - Os textos da janela da frente vão para o Claude ou para o ChatGPT quando você faz um pedido.
   Feche o que for particular. Não use com banco aberto.
 - O assistente não tem servidor próprio e não guarda a conversa.

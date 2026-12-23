@@ -11,6 +11,12 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub static STOP: StopSignal = StopSignal::new();
 /// True only while input is being sent.
 static ACTING: AtomicBool = AtomicBool::new(false);
+/// The person touched something during a step: the step ends, the task does not.
+static TAKEN: AtomicBool = AtomicBool::new(false);
+/// Moment of the last touch, in the clock of Windows.
+static TOUCH: AtomicU64 = AtomicU64::new(0);
+/// 0 slow, 1 normal, 2 fast.
+pub static SPEED: AtomicI32 = AtomicI32::new(1);
 static MOVED: AtomicI32 = AtomicI32::new(0);
 static LAST_X: AtomicI32 = AtomicI32::new(0);
 static LAST_Y: AtomicI32 = AtomicI32::new(0);
@@ -50,8 +56,9 @@ unsafe extern "system" fn keyboard(code: i32, message: WPARAM, data: LPARAM) -> 
                     *press = Some(Instant::now());
                 }
             }
+            TOUCH.store(key.time.into(), Ordering::Relaxed);
             if ACTING.load(Ordering::Relaxed) {
-                STOP.raise();
+                TAKEN.store(true, Ordering::Relaxed);
             }
         }
     }
@@ -72,8 +79,9 @@ unsafe extern "system" fn mouse(code: i32, message: WPARAM, data: LPARAM) -> LRE
                     *click = Some((Instant::now(), x, y));
                 }
             }
+            TOUCH.store(event.time.into(), Ordering::Relaxed);
             if ACTING.load(Ordering::Relaxed) && (kind != WM_MOUSEMOVE || MOVED.fetch_add(moved.min(200), Ordering::Relaxed) + moved.min(200) > TAKEOVER) {
-                STOP.raise();
+                TAKEN.store(true, Ordering::Relaxed);
             }
         } else {
             LAST_X.store(event.pt.x, Ordering::Relaxed);
@@ -105,16 +113,20 @@ impl Acting {
             std::thread::sleep(Duration::from_millis(15));
         }
         MOVED.store(0, Ordering::Relaxed);
+        TAKEN.store(false, Ordering::Relaxed);
         ACTING.store(true, Ordering::SeqCst);
         let acting = Self(started);
         acting.check()?;
         Ok(acting)
     }
     fn check(&self) -> Result<(), String> {
-        if STOP.now() == self.0 { Ok(()) } else { Err("parado".into()) }
+        if STOP.now() != self.0 {
+            return Err("parado".into());
+        }
+        if TAKEN.load(Ordering::Relaxed) { Err("a pessoa assumiu".into()) } else { Ok(()) }
     }
     fn wait(&self, ms: u64) -> Result<(), String> {
-        std::thread::sleep(Duration::from_millis(ms));
+        std::thread::sleep(Duration::from_millis(pace(ms)));
         self.check()
     }
 }
@@ -122,6 +134,36 @@ impl Drop for Acting {
     fn drop(&mut self) {
         ACTING.store(false, Ordering::SeqCst);
     }
+}
+
+/// A pause in the speed that the person chose.
+pub fn pace(ms: u64) -> u64 {
+    match SPEED.load(Ordering::Relaxed) {
+        0 => ms * 5 / 2,
+        2 => ms / 3,
+        _ => ms,
+    }
+}
+
+pub fn taken() -> bool {
+    TAKEN.load(Ordering::Relaxed)
+}
+
+/// See `agent::Desktop::yielded`.
+pub fn yielded(started: u64) -> Option<bool> {
+    if !TAKEN.swap(false, Ordering::Relaxed) {
+        return None;
+    }
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while Instant::now() < deadline && STOP.now() == started {
+        // SAFETY: only reads the clock that the hooks use.
+        let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
+        if now.wrapping_sub(TOUCH.load(Ordering::Relaxed) as u32) > 1_500 {
+            return Some(true);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Some(false)
 }
 
 fn send(inputs: &[INPUT]) -> Result<(), String> {
@@ -207,7 +249,7 @@ pub fn type_text(started: u64, text: &str, mut focused: impl FnMut() -> bool) ->
             }
             send(&inputs)?;
         }
-        std::thread::sleep(Duration::from_millis(6));
+        std::thread::sleep(Duration::from_millis(pace(6)));
     }
     acting.wait(60)
 }

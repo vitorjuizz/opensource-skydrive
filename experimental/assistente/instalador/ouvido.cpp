@@ -1,0 +1,67 @@
+// Keeps the voice model loaded and turns sound into Portuguese text, with no
+// network and no file. Input: count of samples (4 bytes) and samples of 16 bits,
+// 16 kHz, mono. Output: one line of text for each request.
+#include "ggml-backend.h"
+#include "whisper.h"
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <fcntl.h>
+#include <io.h>
+#include <string>
+#include <vector>
+
+static void quiet(ggml_log_level, const char *, void *) {}
+
+int main(int argc, char ** argv) {
+    if (argc != 3) return 2;
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+    whisper_log_set(quiet, nullptr);
+    ggml_log_set(quiet, nullptr);
+    ggml_backend_load_all();
+    auto context_params = whisper_context_default_params();
+    context_params.use_gpu = false;
+    whisper_context * context = whisper_init_from_file_with_params(argv[1], context_params);
+    if (!context) return 3;
+    std::puts("pronto");
+    std::fflush(stdout);
+
+    std::uint32_t count = 0;
+    std::vector<std::int16_t> samples;
+    std::vector<float> sound;
+    while (std::fread(&count, 4, 1, stdin) == 1) {
+        if (count > 30u * 16000u) return 4;
+        samples.resize(count);
+        if (std::fread(samples.data(), 2, count, stdin) != count) break;
+        // The engine refuses less than one second.
+        sound.assign(std::max<std::size_t>(count, 17600), 0.0f);
+        for (std::size_t i = 0; i < count; i++) sound[i] = samples[i] / 32768.0f;
+
+        auto params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+        params.n_threads = std::clamp(std::atoi(argv[2]), 1, 16);
+        params.language = "pt";
+        params.no_context = true;
+        params.no_timestamps = true;
+        params.single_segment = true;
+        params.suppress_nst = true;
+        params.temperature_inc = 0.0f;
+        params.greedy.best_of = 1;
+        params.max_tokens = 120;
+        params.print_progress = params.print_realtime = params.print_timestamps = params.print_special = false;
+        // The engine always looks at 30 s. Looking at less is faster.
+        params.audio_ctx = std::clamp(static_cast<int>(sound.size() / 320) + 128, 384, 1500);
+        std::string text;
+        if (whisper_full(context, params, sound.data(), static_cast<int>(sound.size())) == 0) {
+            for (int i = 0; i < whisper_full_n_segments(context); i++) {
+                if (whisper_full_get_segment_no_speech_prob(context, i) < 0.75f) text += whisper_full_get_segment_text(context, i);
+            }
+        }
+        std::replace_if(text.begin(), text.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');
+        std::puts(text.c_str());
+        std::fflush(stdout);
+    }
+    whisper_free(context);
+    return 0;
+}

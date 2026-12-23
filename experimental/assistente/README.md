@@ -16,10 +16,19 @@ O modelo só propõe. O código em `src/guard.rs` decide:
 | "Permitir sempre" registrado para aquele passo | faz sem perguntar |
 | cartão respondido por outro programa, por voz ou depois de 30 s | não |
 
-- Esc duas vezes para tudo. Enquanto ele age, mexer no mouse ou apertar uma tecla também para.
+- Esc duas vezes para tudo. Se a pessoa mexer no mouse ou apertar uma tecla, o passo é interrompido; o assistente espera ela parar por 1,5 s, lê a tela de novo e continua. Depois de 45 s de espera, encerra o pedido.
 - A cada passo o alvo é lido de novo e precisa ter o mesmo papel, o mesmo nome e estar visível.
 - Texto da tela vai ao modelo como dado. Mesmo que o modelo obedeça a uma página maliciosa, as barreiras acima continuam.
 - Claude Code só é aceito com login do plano, sem ferramentas e sem MCP; o Codex, com login do ChatGPT, em sandbox de leitura e sem ferramentas. Chave de API é recusada.
+
+## Microfone sempre ligado
+
+O modelo de voz fica carregado em `ouvido.exe`, um processo local sem rede. O texto aparece na barra enquanto a pessoa fala, e a frase vai para o modelo do plano depois de 0,8 s de silêncio. Falar durante uma tarefa muda o pedido em andamento.
+
+- Botão laranja quer dizer microfone aberto. Desligado, o dispositivo é fechado e o sinal do Windows some.
+- O som não é gravado. O texto entendido vai para o provedor, inclusive conversa por perto e som de vídeo. A primeira ligação explica isso e pede confirmação.
+- Frase que não é pedido para o computador deve ser ignorada. Quem decide é o modelo, então pode errar; as barreiras acima continuam.
+- Por voz dá para negar um cartão e parar. Permitir, nunca.
 
 ## Permitir sempre
 
@@ -44,4 +53,4 @@ Limite: um site pode copiar o título de outro. Quem registra "Enviar" para um t
 
 `instalador/montar.sh <pasta>` monta o instalador no Linux. O workflow `assistente experimental` instala em um Windows real, usa um substituto do modelo, confere clique, digitação, menu, navegador, recusas, cartão e parada, transcreve áudio em português e desinstala.
 
-Ainda sem teste: microfone físico, conta real do Claude e do ChatGPT, vários monitores e escalas de tela.
+Ainda sem teste automático: microfone físico, pausa pelo mouse em Windows real (só em simulador), conta real do Claude e do ChatGPT, vários monitores e escalas de tela.

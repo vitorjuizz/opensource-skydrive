@@ -1,9 +1,11 @@
-//! Downloads the real model and transcribes two sentences with the installed
-//! engine. Needs OSSK_VOZ, the folder of whisper-cli.exe, and OSSK_AMOSTRAS, "testes".
+//! Downloads the real model and follows invented sentences as if they came from
+//! the open microphone. Needs OSSK_VOZ, the folder of ouvido.exe, and
+//! OSSK_AMOSTRAS, "testes".
 #![cfg(windows)]
-use assistente::voice::{self, Ears};
+use assistente::voice::{self, Ears, Hear, Recognizer, Step, Stream};
 use std::path::PathBuf;
-use std::time::Instant;
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
 
 fn samples(name: &str) -> Vec<i16> {
     let data = std::fs::read(PathBuf::from(std::env::var_os("OSSK_AMOSTRAS").unwrap()).join(name)).unwrap();
@@ -13,26 +15,53 @@ fn samples(name: &str) -> Vec<i16> {
 
 #[test]
 #[ignore = "downloads 190 MB"]
-fn downloads_and_understands_portuguese() {
-    let ears = Ears { program: PathBuf::from(std::env::var_os("OSSK_VOZ").unwrap()).join("whisper-cli.exe"), model: std::env::temp_dir().join("ossk voz do Vítor").join(voice::MODEL_NAME) };
-    if !ears.model.is_file() {
-        voice::download(&ears.model, |_| {}, &|| false).unwrap();
+fn follows_portuguese_in_real_time() {
+    let program = PathBuf::from(std::env::var_os("OSSK_VOZ").unwrap()).join("ouvido.exe");
+    let model = std::env::temp_dir().join("ossk voz do Vítor").join(voice::MODEL_NAME);
+    if !model.is_file() {
+        voice::download(&model, |_| {}, &|| false).unwrap();
     }
-    assert!(ears.ready());
-    for (file, words) in [("abrir.wav", ["abri", "notas"]), ("clicar.wav", ["cli", "arquivo"])] {
-        let sound = samples(file);
-        // The same cut that the microphone uses.
-        let mut sentence = voice::Sentence::new();
-        for block in sound.chunks(1_600) {
-            if sentence.push(block) == voice::Heard::Complete {
-                break;
+    assert!(voice::ready(&program, &model));
+    let started = Instant::now();
+    let mut ears = Ears::open(&program, &model).unwrap();
+    println!("model loaded in {:?}", started.elapsed());
+    for seconds in [1, 3, 8] {
+        let sound: Vec<i16> = samples("longo.wav").into_iter().take(seconds * 16_000).collect();
+        let started = Instant::now();
+        let text = ears.transcribe(&sound).unwrap();
+        println!("{seconds} s of sound in {:?}: {text}", started.elapsed());
+    }
+    assert_eq!(ears.transcribe(&vec![0; 32_000]).unwrap(), "");
+
+    let (tell, heard) = channel();
+    let begin = Instant::now();
+    let mut recognizer = Recognizer::start(ears, move |event| {
+        let _ = tell.send((begin.elapsed(), event));
+    });
+    let mut stream = Stream::default();
+    let mut ends = Vec::new();
+    let mut clock = Instant::now();
+    for file in ["abrir.wav", "clicar.wav", "longo.wav"] {
+        for block in samples(file).chunks_exact(1_600) {
+            clock += Duration::from_millis(100);
+            std::thread::sleep(clock.saturating_duration_since(Instant::now()));
+            let step = stream.push(block);
+            recognizer.follow(step, &stream);
+            if step == Step::Ended {
+                ends.push(begin.elapsed());
             }
         }
-        assert!(sentence.started(), "{file}");
-        let started = Instant::now();
-        let text = ears.transcribe(&sentence.samples).unwrap();
-        println!("{file}: {} samples \"{text}\" in {:?}", sentence.samples.len(), started.elapsed());
-        assert!(words.iter().all(|word| text.to_lowercase().contains(word)), "{text}");
     }
-    assert_eq!(ears.transcribe(&[0; 16_000]).unwrap(), "");
+    std::thread::sleep(Duration::from_secs(6));
+    let events: Vec<_> = heard.try_iter().collect();
+    for (at, event) in &events {
+        println!("{:>6.2} s  {event:?}", at.as_secs_f32());
+    }
+    let sentences: Vec<_> = events.iter().filter_map(|(at, event)| if let Hear::Sentence(text) = event { Some((*at, text.to_lowercase())) } else { None }).collect();
+    println!("sentences ended at {ends:?}");
+    let all = sentences.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join(" ");
+    for word in ["abri", "notas", "arquivo", "banana", "tomate"] {
+        assert!(all.contains(word), "{word}: {all}");
+    }
+    assert!(events.iter().filter(|(_, event)| matches!(event, Hear::Words(..))).count() >= 4);
 }

@@ -44,6 +44,13 @@ pub fn parse(text: &str) -> Option<Command> {
     }
 }
 
+/// In the open microphone a loose word is noise, unless it is a command.
+pub fn worth(text: &str) -> bool {
+    let clean = normalize(text);
+    let words = clean.split(' ').filter(|word| !matches!(*word, "" | "ah" | "eh" | "hum" | "hm" | "uh" | "oh" | "ne" | "ta" | "ok" | "tipo" | "entao")).count();
+    words >= 2 || parse(text).is_some()
+}
+
 /// The only control with exactly this name. Two or none: let the model decide.
 pub fn find(observation: &Observation, name: &str) -> Option<usize> {
     let mut found = observation.elements.iter().enumerate().filter(|(_, e)| e.role != "Text" && normalize(&e.name) == name);

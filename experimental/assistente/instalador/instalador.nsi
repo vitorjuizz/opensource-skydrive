@@ -37,6 +37,7 @@ BrandingText "Experimental, sem assinatura digital"
 Section
   !insertmacro CloseRunning
   SetOutPath "$INSTDIR\voz"
+  Delete "$INSTDIR\voz\whisper-cli.exe"
   File "${FILES}\voz\*"
   SetOutPath "$INSTDIR"
   File "${FILES}\assistente.exe" "${FILES}\LICENCAS.txt" "${FILES}\LEIA-ME.txt"
@@ -44,7 +45,7 @@ Section
   CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\assistente.exe"
   CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\assistente.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "${NAME} (experimental)"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.2.0"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.3.0"
   WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\assistente.exe"
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\desinstalar.exe"'

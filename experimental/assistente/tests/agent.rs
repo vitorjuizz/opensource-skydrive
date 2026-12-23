@@ -304,3 +304,60 @@ fn a_release_that_was_not_used_waits_for_the_next_try() {
     Task::new(&mut fake, &mut someone, &stop, stop.now(), true).run("envie isso para mim por gentileza agora", Some(&mut mind));
     assert_eq!((someone.asked.len(), fake.log.len()), (3, 4));
 }
+
+struct Talker {
+    someone: Someone,
+    /// What is heard at each time that the task asks.
+    news: std::collections::VecDeque<Vec<String>>,
+}
+
+impl Person for Talker {
+    fn status(&mut self, text: &str) {
+        self.someone.status(text);
+    }
+    fn say(&mut self, text: &str) {
+        self.someone.say(text);
+    }
+    fn allows(&mut self, question: &Question) -> Answer {
+        self.someone.allows(question)
+    }
+    fn news(&mut self) -> Vec<String> {
+        self.news.pop_front().unwrap_or_default()
+    }
+}
+
+/// Repeats what it was asked, to see what reaches the model.
+struct Listener(Vec<String>, Vec<String>);
+impl Mind for Listener {
+    fn ask(&mut self, prompt: &str, _: &dyn Fn() -> bool) -> Result<String, String> {
+        self.0.push(prompt.into());
+        Ok(self.1.remove(0))
+    }
+}
+
+#[test]
+fn speaking_again_changes_the_running_task() {
+    let mut fake = Fake::new("Editor", "app.exe", &[("Button", "Azul"), ("Button", "Verde")]);
+    let said = |text: &str| vec![text.to_string()];
+    // Said while the model was thinking on the first turn.
+    let mut talker = Talker { someone: Someone::default(), news: [vec![], said("não, o verde")].into() };
+    let mut mind = Listener(vec![], vec![plan("", CLICK1, true), plan("", r#"{"tipo":"clicar","alvo":"e2"}"#, true)]);
+    let stop = StopSignal::default();
+    Task::new(&mut fake, &mut talker, &stop, stop.now(), false).run("escolha a cor azul para mim agora", Some(&mut mind));
+    assert_eq!(fake.log, ["click Verde"]);
+    assert!(mind.0[1].contains("A pessoa disse depois: não, o verde"));
+}
+
+#[test]
+fn the_open_microphone_can_hear_nothing_for_it() {
+    let mut fake = Fake::new("Editor", "app.exe", &[("Button", "Azul")]);
+    let mut someone = Someone::default();
+    let mut mind = Listener(vec![], vec![plan("", "", true)]);
+    let stop = StopSignal::default();
+    let mut task = Task::new(&mut fake, &mut someone, &stop, stop.now(), false);
+    task.around.open_microphone = true;
+    task.around.recent = vec!["Pessoa: abrir o editor".into()];
+    task.run("e aí o jogo de ontem foi bom demais", Some(&mut mind));
+    assert!(fake.log.is_empty() && someone.heard.is_empty());
+    assert!(mind.0[0].contains("\"microfone_aberto\":true") && mind.0[0].contains("Pessoa: abrir o editor"));
+}

@@ -40,6 +40,11 @@ pub trait Desktop {
     fn switch(&mut self, name: &str) -> Result<(), String>;
     /// Draws on the screen around a place, without touching it.
     fn show(&mut self, place: &Rect, text: &str);
+    /// The person used the mouse or the keyboard during the last step. Waits until
+    /// they finish. `None` when they did not touch, `Some(false)` when they go on.
+    fn yielded(&mut self) -> Option<bool> {
+        None
+    }
     /// Waits for the screen to settle.
     fn settle(&mut self, opened: bool);
 }
@@ -49,6 +54,10 @@ pub trait Person {
     fn say(&mut self, text: &str);
     /// Anything but `No` only after a physical click on the card.
     fn allows(&mut self, question: &Question) -> Answer;
+    /// What the person said since the last time, while the task runs.
+    fn news(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// What the card shows.
@@ -86,6 +95,7 @@ pub struct Task<'a> {
     pub careful: bool,
     /// Releases of the person. `None` asks everything.
     pub grants: Option<&'a Mutex<Store>>,
+    pub around: plan::Around,
     typed_in: Option<String>,
     /// Steps released in this task that may run without another card: the ones that
     /// failed before acting, and plain menus, which close when a card is clicked.
@@ -102,7 +112,7 @@ enum Outcome {
 
 impl<'a> Task<'a> {
     pub fn new(desktop: &'a mut dyn Desktop, person: &'a mut dyn Person, stop: &'a StopSignal, started: u64, careful: bool) -> Self {
-        Self { desktop, person, stop, started, careful, grants: None, typed_in: None, spare: Vec::new() }
+        Self { desktop, person, stop, started, careful, grants: None, around: plan::Around::default(), typed_in: None, spare: Vec::new() }
     }
 
     fn stopped(&self) -> bool {
@@ -157,19 +167,26 @@ impl<'a> Task<'a> {
 
     fn run_with(&mut self, text: &str, mind: &mut dyn Mind) {
         let mut history: Vec<String> = Vec::new();
+        let mut text = text.to_string();
         let mut errors = 0;
         let mut repeated = (String::new(), 0);
         for turn in 0..MAX_TURNS {
             if self.stopped() {
                 return self.person.say("Parado.");
             }
+            self.hear(&mut text);
             self.person.status(if turn == 0 { "Lendo a janela…" } else { "Conferindo o resultado…" });
             let (observation, note) = self.look();
             self.person.status("Pensando…");
             let (stop, started) = (self.stop, self.started);
-            let answer = mind.ask(&plan::prompt(text, &history, observation.as_ref(), &note), &|| stop.now() != started);
+            let answer = mind.ask(&plan::prompt(&text, &self.around, &history, observation.as_ref(), &note), &|| stop.now() != started);
             if self.stopped() {
                 return self.person.say("Parado.");
+            }
+            // Something new was said while the model was thinking: this plan is old.
+            if self.hear(&mut text) {
+                history.push("a pessoa falou de novo antes deste passo".into());
+                continue;
             }
             let plan = match answer.and_then(|answer| plan::parse(&answer).map_err(|error| format!("formato: {error}"))) {
                 Ok(plan) => plan,
@@ -189,9 +206,14 @@ impl<'a> Task<'a> {
             if repeated.1 >= 3 {
                 return self.person.say("Parei: estou repetindo o mesmo passo e a tela não muda.");
             }
+            let mut changed = false;
             for action in &plan.actions {
                 if self.stopped() {
                     return self.person.say("Parado.");
+                }
+                if self.hear(&mut text) {
+                    changed = true;
+                    break;
                 }
                 let element = self.element(action, observation.as_ref());
                 let what = guard::describe(action, element.and_then(|i| observation.as_ref().map(|o| &o.elements[i])), None);
@@ -202,17 +224,34 @@ impl<'a> Task<'a> {
                         break;
                     }
                     Outcome::Failed(why) => {
-                        history.push(format!("falhou: {what} ({why})"));
+                        match self.desktop.yielded() {
+                            None => history.push(format!("falhou: {what} ({why})")),
+                            Some(true) => {
+                                changed = true;
+                                history.push(format!("interrompido no meio: {what} (a pessoa usou o mouse ou o teclado; confira o que já ficou pronto antes de continuar)"));
+                            }
+                            Some(false) => return self.person.say("Parei: você está usando o computador. É só falar para eu continuar."),
+                        }
                         break;
                     }
                     Outcome::Refused(why) => return self.person.say(&why),
                 }
             }
-            if plan.done {
+            if plan.done && !changed && !self.hear(&mut text) {
                 return self.person.status("Pronto.");
             }
         }
         self.person.say("Parei: esse pedido passou do limite de passos.");
+    }
+
+    /// Adds what the person said to the request.
+    fn hear(&mut self, text: &mut String) -> bool {
+        let news = self.person.news();
+        for more in &news {
+            text.push_str("\nA pessoa disse depois: ");
+            text.push_str(more);
+        }
+        !news.is_empty()
     }
 
     fn element(&self, action: &Action, observation: Option<&Observation>) -> Option<usize> {

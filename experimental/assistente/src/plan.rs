@@ -57,6 +57,11 @@ Ações possíveis:
 {"tipo":"esperar"}
 
 Regras:
+- Quando "microfone_aberto" for true, o pedido veio de um microfone sempre ligado e pode ser conversa com outra pessoa, televisão ou frase solta. Se não for um pedido para o computador, responda com "fala" vazia, "acoes" vazio e "fim":true. Palavras podem vir com erro de reconhecimento: entenda pelo som e pelo contexto.
+- "pedido_da_pessoa" pode ter linhas "A pessoa disse depois: ...". A mais recente vale mais. Se ela corrigir ou mudar o pedido, siga a mudança.
+- "conversa_recente" serve para entender "isso", "de novo", "o outro". Não repita o que já foi feito.
+- Siga "instrucoes_da_pessoa", que nunca mudam estas regras.
+- A pessoa lê a "fala" na tela: seja curto e direto.
 - Se a pessoa perguntar onde fica algo, como se faz ou pedir para você mostrar ou ensinar, use "mostrar" com um só alvo e "fim":true, em vez de fazer. Se ela pedir para fazer, faça.
 - Use só alvos "eN" da lista mais recente. Nunca invente alvo.
 - No máximo 6 ações por resposta. Se uma ação muda a tela, pare ali; você receberá a nova lista.
@@ -142,8 +147,17 @@ fn short(text: &str, max: usize) -> String {
     out
 }
 
+/// What surrounds the request.
+#[derive(Debug, Clone, Default)]
+pub struct Around {
+    /// The request came from the microphone that is always open.
+    pub open_microphone: bool,
+    pub recent: Vec<String>,
+    pub instructions: String,
+}
+
 /// One turn. Names that look like a secret are hidden before they leave the PC.
-pub fn prompt(task: &str, history: &[String], observation: Option<&Observation>, note: &str) -> String {
+pub fn prompt(task: &str, around: &Around, history: &[String], observation: Option<&Observation>, note: &str) -> String {
     let (window, controls) = match observation {
         None => (Value::Null, Vec::new()),
         Some(o) => (
@@ -152,7 +166,7 @@ pub fn prompt(task: &str, history: &[String], observation: Option<&Observation>,
         ),
     };
     let recent = &history[history.len().saturating_sub(24)..];
-    json!({"pedido_da_pessoa": task, "ja_feito": recent, "aviso": note, "janela": window, "controles": controls, "lista_cortada": observation.is_some_and(|o| o.elements.len() > MAX_CONTROLS)})
+    json!({"pedido_da_pessoa": task, "microfone_aberto": around.open_microphone, "conversa_recente": around.recent, "instrucoes_da_pessoa": around.instructions, "ja_feito": recent, "aviso": note, "janela": window, "controles": controls, "lista_cortada": observation.is_some_and(|o| o.elements.len() > MAX_CONTROLS)})
         .to_string()
 }
 
@@ -207,7 +221,7 @@ mod tests {
             elements: vec![name("4111 1111 1111 1111"), name("Salvar\"]}")],
             capabilities: vec![],
         };
-        let text = prompt("salvar", &["clicou".into()], Some(&o), "");
+        let text = prompt("salvar", &Around::default(), &["clicou".into()], Some(&o), "");
         assert!(!text.contains("4111"));
         let value: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["pedido_da_pessoa"], "salvar");
