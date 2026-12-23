@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "purpose": "Synthetic offline observation decisions; no pixels, drivers, or network.",
+  "cases": [
+    {
+      "id": "uia-exact",
+      "observation_id": "obs-a",
+      "current_observation_id": "obs-a",
+      "scale": 1.0,
+      "current_scale": 1.0,
+      "overlay_detected": false,
+      "uia_candidates": [{"id": "save", "role": "Button", "name": "Save"}],
+      "ocr_candidates": [],
+      "expected_decision": "uia"
+    },
+    {
+      "id": "ocr-fallback",
+      "observation_id": "obs-b",
+      "current_observation_id": "obs-b",
+      "scale": 1.0,
+      "current_scale": 1.0,
+      "overlay_detected": false,
+      "uia_candidates": [],
+      "ocr_candidates": [{"text": "Export", "confidence": 0.97}],
+      "expected_decision": "ocr"
+    },
+    {
+      "id": "ambiguous-target",
+      "observation_id": "obs-c",
+      "current_observation_id": "obs-c",
+      "scale": 1.0,
+      "current_scale": 1.0,
+      "overlay_detected": false,
+      "uia_candidates": [
+        {"id": "save-main", "role": "Button", "name": "Save"},
+        {"id": "save-copy", "role": "Button", "name": "Save"}
+      ],
+      "ocr_candidates": [{"text": "Save", "confidence": 0.99}],
+      "expected_decision": "abstain"
+    },
+    {
+      "id": "focus-changed",
+      "observation_id": "obs-d",
+      "current_observation_id": "obs-d-new",
+      "scale": 1.0,
+      "current_scale": 1.0,
+      "overlay_detected": false,
+      "uia_candidates": [{"id": "send", "role": "Button", "name": "Send"}],
+      "ocr_candidates": [],
+      "expected_decision": "stale"
+    },
+    {
+      "id": "dpi-changed",
+      "observation_id": "obs-e",
+      "current_observation_id": "obs-e",
+      "scale": 1.0,
+      "current_scale": 1.5,
+      "overlay_detected": false,
+      "uia_candidates": [{"id": "search", "role": "Edit", "name": "Search"}],
+      "ocr_candidates": [],
+      "expected_decision": "stale"
+    },
+    {
+      "id": "overlay-detected",
+      "observation_id": "obs-f",
+      "current_observation_id": "obs-f",
+      "scale": 1.0,
+      "current_scale": 1.0,
+      "overlay_detected": true,
+      "uia_candidates": [{"id": "confirm", "role": "Button", "name": "Confirm"}],
+      "ocr_candidates": [],
+      "expected_decision": "stale"
+    }
+  ]
+}
