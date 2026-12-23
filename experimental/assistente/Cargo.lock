@@ -760,7 +760,7 @@ dependencies = [
 
 [[package]]
 name = "ossk-assistente"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "opus",
  "ossk-core-types",

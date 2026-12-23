@@ -88,6 +88,10 @@ pub fn scope(action: &Action, element: Option<&AccessibleElement>, window: Optio
     match action {
         Action::Click { double, .. } => {
             let element = element?;
+            // Each message has its own text: what is released is to click on messages.
+            if guard::is_passage(&element.role, &element.name) {
+                return make(&["texto", &program, &title, if *double { "2" } else { "1" }], format!("Clicar em mensagens e textos longos{at}"));
+            }
             let (kind, verb) = if *double { ("clicar2", "Clicar duas vezes em") } else { ("clicar", "Clicar em") };
             make(&[kind, &program, &title, &element.role, &name], format!("{verb} {}{at}", called(element)))
         }
@@ -296,6 +300,17 @@ mod tests {
         assert!(!with(&paste("https://a.com/b").unwrap()).allows(&paste("um texto").unwrap()));
         assert_eq!(paste("4111 1111 1111 1111"), None);
         assert_eq!(click("Enviar", "x", ""), None);
+    }
+
+    #[test]
+    fn messages_are_released_once_and_buttons_are_not() {
+        let step = |role: &str, name: &str| scope(&Action::Click { target: "e1".into(), double: false }, Some(&element(role, name)), Some(&window("WhatsApp", "app.exe")), None);
+        let one = "Compromissos de segunda-feira, 4 de janeiro de 2027: 9h reunião, 11h pagar o boleto do guincho 18:47";
+        let two = "Amanhã preciso comprar os pneus do caminhão antes da viagem para Feira de Santana 18:50";
+        let store = with(&step("CheckBox", one).unwrap());
+        assert!(store.allows(&step("Text", two).unwrap()));
+        assert!(!store.allows(&step("Button", "Apagar").unwrap()));
+        assert_eq!(step("Button", one), None);
     }
 
     #[test]

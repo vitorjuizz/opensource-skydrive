@@ -833,7 +833,7 @@ impl<'a> Task<'a> {
     fn allowed(&mut self, action: &Action, element: Option<&ossk_core_types::AccessibleElement>, window: Option<&WindowRef>, what: &str) -> Result<bool, Option<String>> {
         let verdict = guard::judge(action, element, window, self.typed_in.as_deref());
         let why = match &verdict {
-            Verdict::Never(why) => return Err(Some(format!("Não faço isso: {why}."))),
+            Verdict::Never(why) => return Err(Some(format!("Não faço isso: {why}. O passo era: {}.", what.chars().take(120).collect::<String>()))),
             Verdict::Ask(why) => *why,
             Verdict::Go if self.careful && !matches!(action, Action::Wait | Action::Show { .. }) => "modo cuidadoso ligado",
             Verdict::Go => return Ok(false),

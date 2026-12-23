@@ -89,6 +89,12 @@ fn shows_content(role: &str) -> bool {
     matches!(role, "ListItem" | "TreeItem" | "TabItem" | "DataItem" | "Document" | "Edit" | "ComboBox" | "List" | "Tree")
 }
 
+/// A message or a long item, such as a commitment that mentions a payment. A button is
+/// never one, whatever its size: "Confirmar pagamento de..." stays with the person.
+pub fn is_passage(role: &str, name: &str) -> bool {
+    !matches!(role, "Button" | "SplitButton" | "MenuItem" | "Hyperlink") && dictionary::normalize(name).split(' ').count() > 12
+}
+
 fn words(name: &str) -> (bool, bool, bool) {
     let groups = dictionary::groups(name);
     let money = groups.contains(&Group::Money);
@@ -137,7 +143,7 @@ pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Optio
                 return Never(LOGIN);
             }
             let (money, login, consequence) = words(&element.name);
-            let content = shows_content(&element.role);
+            let content = shows_content(&element.role) || is_passage(&element.role, &element.name);
             if (money || login) && !content {
                 return Never(if money { PAYMENT } else { LOGIN });
             }
@@ -339,6 +345,19 @@ mod tests {
     #[test]
     fn content_about_money_can_be_opened_only_with_a_card() {
         assert!(matches!(click("ListItem", "Comprovante de pagamento"), Ask(_)));
+    }
+
+    #[test]
+    fn a_message_that_mentions_a_payment_is_not_a_payment() {
+        let message = "Compromissos de segunda-feira, 4 de janeiro de 2027: 9h reunião, 11h pagar o boleto do guincho, 15h comprar pneus 18:47";
+        for role in ["CheckBox", "Text", "Group", "ListItem"] {
+            assert_eq!(click(role, message), Ask(CONSEQUENCE), "{role}");
+        }
+        for role in ["Button", "Hyperlink", "MenuItem"] {
+            assert_eq!(click(role, message), Never(PAYMENT), "{role}");
+        }
+        assert_eq!(click("CheckBox", "Pagar com cartão"), Never(PAYMENT));
+        assert_eq!(click("Group", "Confirmar compra"), Never(PAYMENT));
     }
 
     #[test]
