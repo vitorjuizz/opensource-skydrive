@@ -49,7 +49,7 @@ pub fn start(stop: &'static StopSignal, tell: impl Fn(Tell) + Send + 'static) ->
 
 struct Page {
     window: Window,
-    address: String,
+    address: Option<String>,
     scroller: Scroller,
     /// Exact position, in percent. Windows gives it back rounded.
     at: f64,
@@ -233,7 +233,10 @@ impl Reader {
             }
             std::thread::sleep(Duration::from_millis(200));
         };
-        let address = self.quiet.page(root).map(|(_, address)| address).unwrap_or_else(|| window.title.clone());
+        let address = (0..5).find_map(|turn| {
+            std::thread::sleep(Duration::from_millis(turn * 60));
+            self.quiet.page(root)?.1
+        });
         let at = scroller.position().map_or(0.0, |(at, _)| at);
         self.page = Some(Page { window, address, scroller, at, last: Instant::now(), trail: VecDeque::new(), paused: false, seen: self.stop.now(), line: None, blind: 0, arrow });
         Ok(())
@@ -243,11 +246,21 @@ impl Reader {
     fn same_page(&self) -> Result<(), String> {
         let page = self.page.as_ref().ok_or("Não há leitura em andamento. Diga \"role devagar\"")?;
         let root = HWND(page.window.handle as *mut _);
-        let Some((_, address)) = self.quiet.page(root) else { return Err("A aba da leitura fechou. Diga \"role devagar\" para começar em outra página".into()) };
-        if without_mark(&address) != without_mark(&page.address) || page.scroller.position().is_none() {
-            return Err("A página mudou, então não continuei. Volte à aba da leitura e diga \"continue\", ou diga \"role devagar\" para começar aqui".into());
+        let mut why = "";
+        // One late or empty answer of the browser is not another page.
+        for _ in 0..4 {
+            let now = self.quiet.page(root);
+            why = match (&now, &page.address) {
+                (None, _) => "A aba da leitura fechou. Diga \"role devagar\" para começar em outra página",
+                (Some((_, Some(now))), Some(before)) if without_mark(now) != without_mark(before) => {
+                    "A página mudou, então não continuei. Volte à aba da leitura e diga \"continue\", ou diga \"role devagar\" para começar aqui"
+                }
+                _ if page.scroller.position().is_none() => "A página da leitura mudou. Diga \"role devagar\" para começar de novo",
+                _ => return Ok(()),
+            };
+            std::thread::sleep(Duration::from_millis(120));
         }
-        Ok(())
+        Err(why.into())
     }
 
     fn advance(&mut self) -> Result<(), String> {

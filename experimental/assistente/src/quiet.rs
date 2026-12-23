@@ -180,16 +180,17 @@ impl Quiet {
         }
     }
 
-    /// Pages have the address as the value of the document.
-    pub fn page(&self, window: HWND) -> Option<(IUIAutomationElement, String)> {
+    /// The document of the page and its address, that Chrome gives as the value. The
+    /// address is missing while the page is still telling itself.
+    pub fn page(&self, window: HWND) -> Option<(IUIAutomationElement, Option<String>)> {
         let document = variant(VT_I4.0, |inner| inner.lVal = UIA_DocumentControlTypeId.0);
         // SAFETY: only reads.
-        unsafe {
+        let element = unsafe {
             let condition = self.client.CreatePropertyCondition(UIA_ControlTypePropertyId, &document).ok()?;
-            let element = self.root(window).ok()?.FindFirst(TreeScope_Descendants, &condition).ok()?;
-            let address = self.value(&element).filter(|text| !text.is_empty()).or_else(|| element.CurrentName().ok().map(|name| String::from_utf16_lossy(&name)))?;
-            Some((element, address))
-        }
+            self.root(window).ok()?.FindFirst(TreeScope_Descendants, &condition).ok()?
+        };
+        let address = self.value(&element).filter(|text| !text.is_empty());
+        Some((element, address))
     }
 
     pub fn value(&self, element: &IUIAutomationElement) -> Option<String> {
