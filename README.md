@@ -1,0 +1,45 @@
+# OpenSource SkyDrive — mapa e base de produto
+
+Projeto de pesquisa e especificação para um agente de desktop open source inspirado **em funcionalidades observáveis** do Skydive. Não reutiliza código, marca, interface, telemetria ou protocolos proprietários.
+
+## Decisão de arquitetura
+
+**Núcleo recomendado:** Rust, daemon local, MCP/CLI e clientes nativos por plataforma. O melhor ponto de partida conceitual é a combinação de DeskDive (multiplataforma, guardrails e binário leve), OpenSkydive (MCP, CLI, visão e confirmação) e iCode Dive (integração com agentes de código).
+
+```text
+UI nativa + HUD ─┐
+CLI / MCP ───────┼─> daemon local ─> política de segurança ─> captura / OCR / UIA / mouse / teclado
+Voz em tempo real┘         │                   │
+                          roteador de modelos  └─> auditoria local, replay e confirmação física
+```
+
+## Escopo alvo — 90% da experiência
+
+1. Conversa por voz e texto enquanto observa a tela.
+2. Captura de janela/tela, OCR e descrição visual estruturada.
+3. Ações: mover, clicar, arrastar, digitar, atalhos e rolagem.
+4. HUD clicável, ponteiro/realce, feedback de execução e botão Stop.
+5. Pausa instantânea por mouse/teclado humano; `Esc Esc` para parar.
+6. Confirmação local e intransponível para envio, compra, exclusão, login e alteração sensível.
+7. MCP, CLI, integração Codex/Claude Code/OpenCode e API local autenticada.
+8. Modelo remoto opcional e modo 100% local (Ollama/VLM + STT local).
+9. Sessões retomáveis, log local controlável, gravação opt-in e verificação pós-ação.
+10. Windows, macOS e Linux; mobile como aprovador de ações, não como requisito do MVP.
+
+## O que não entra
+
+- Uso do nome, identidade visual ou código do Skydive/ChatGPT.
+- Execução invisível, bypass de permissões, coleta em segundo plano ou aprovação remota automática.
+- Automação de login, pagamentos, exclusões ou envio sem confirmação local explícita.
+
+## Repositórios de referência
+
+Consulte [MAPA.md](MAPA.md) para a matriz completa de 34 projetos, fontes, licenças a verificar e componentes úteis. Consulte [REPERTORIO.md](REPERTORIO.md) para o estudo dos agentes proprietários, padrões de produto e decisões consolidadas.
+
+Consulte [ESPECIFICACAO-ENGENHARIA.md](ESPECIFICACAO-ENGENHARIA.md) para os contratos, estados, arquitetura, backends por SO e ordem de construção.
+
+Consulte [DOSSIER-OPEN-SOURCE.md](DOSSIER-OPEN-SOURCE.md) para a engenharia reversa dos principais repositórios e a fila de auditoria dos demais.
+
+## Próxima implementação
+
+Consulte [ARQUITETURA.md](ARQUITETURA.md) e comece pelo Marco 0: contrato de ações, daemon e política fail-closed.
