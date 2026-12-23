@@ -28,6 +28,7 @@ jobs:
       - run: cargo +1.85.1 clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo +1.85.1 test --workspace --locked
       - run: python scripts/validate_schemas.py
+      - run: python scripts/run_offline_benchmarks.py
       - run: cargo +1.85.1 run --locked -p ossk-cli -- self-check
 
   dependency-audit:
