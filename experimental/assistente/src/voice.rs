@@ -270,6 +270,25 @@ struct Shared {
     better: (u64, u32),
     /// Last sentence already delivered.
     done: u64,
+    /// Sentences that ended and were not delivered yet.
+    waiting: Vec<u64>,
+}
+
+impl Shared {
+    /// Whether this sentence may be delivered now by the light model. It never passes
+    /// ahead of an earlier one, which would be lost; an order to stop does, on purpose.
+    fn passes(&mut self, sentence: u64, stop: bool) -> bool {
+        if self.done >= sentence || (!stop && self.waiting.iter().any(|other| *other < sentence)) {
+            return false;
+        }
+        self.finish(sentence);
+        true
+    }
+
+    fn finish(&mut self, sentence: u64) {
+        self.done = sentence;
+        self.waiting.retain(|other| *other > sentence);
+    }
 }
 
 /// Takes the sound of the stream and gives the text, in order. The light model
@@ -277,6 +296,7 @@ struct Shared {
 /// the other sentences.
 pub struct Recognizer {
     lines: [Line; 2],
+    shared: Arc<Mutex<Shared>>,
     sentence: u64,
 }
 
@@ -290,13 +310,13 @@ impl Recognizer {
                 say(Hear::Failed(error));
             }
         });
-        let line = lines[1].clone();
+        let (line, state) = (lines[1].clone(), shared.clone());
         std::thread::spawn(move || {
-            if let Err(error) = deliver(careful, &line, &shared, &tell) {
+            if let Err(error) = deliver(careful, &line, &state, &tell) {
                 tell(Hear::Failed(error));
             }
         });
-        Self { lines, sentence: 0 }
+        Self { lines, shared, sentence: 0 }
     }
 
     /// Called after each block, by who reads the microphone. Never waits.
@@ -306,6 +326,11 @@ impl Recognizer {
         }
         if !matches!(step, Step::Due | Step::Paused | Step::Ended) {
             return;
+        }
+        if step == Step::Ended {
+            if let Ok(mut state) = self.shared.lock() {
+                state.waiting.push(self.sentence);
+            }
         }
         for (careful, line) in self.lines.iter().enumerate() {
             let careful = careful == 1;
@@ -335,8 +360,8 @@ fn show(mut ears: Ears, line: &Line, shared: &Mutex<Shared>, tell: &impl Fn(Hear
             // A whole and simple command does not wait for the other model.
             let Some((sentence, speech, text)) = command.take() else { continue };
             let Ok(mut state) = shared.lock() else { return Ok(()) };
-            if (sentence, speech) == (piece.sentence, piece.speech) && state.done < sentence {
-                state.done = sentence;
+            let stop = crate::local::parse(&text) == Some(crate::local::Command::Stop);
+            if (sentence, speech) == (piece.sentence, piece.speech) && state.passes(sentence, stop) {
                 tell(Hear::Sentence(text));
             }
             continue;
@@ -375,7 +400,7 @@ fn deliver(mut ears: Ears, line: &Line, shared: &Mutex<Shared>, tell: &impl Fn(H
         }
         state.better = (piece.sentence, piece.speech);
         if piece.step == Step::Ended {
-            state.done = piece.sentence;
+            state.finish(piece.sentence);
         }
         match (piece.step == Step::Ended, text.is_empty()) {
             (true, true) => tell(Hear::Nothing),
@@ -605,6 +630,18 @@ mod tests {
         play(&mut s, 60, 40);
         let ends = play(&mut s, 4_000, 300).iter().filter(|step| **step == Step::Ended).count();
         assert!(ends >= 1 && s.samples.len() <= LONGEST);
+    }
+
+    #[test]
+    fn a_short_command_does_not_erase_the_sentence_before_it() {
+        let mut state = Shared { waiting: vec![1, 2], ..Shared::default() };
+        assert!(!state.passes(2, false), "sentence 1 is still being understood");
+        state.finish(1);
+        assert!(state.passes(2, false));
+        assert!(!state.passes(2, false), "only once");
+        state.waiting = vec![3, 4];
+        assert!(state.passes(4, true), "an order to stop does not wait");
+        assert!(state.waiting.is_empty() && state.done == 4);
     }
 
     #[test]

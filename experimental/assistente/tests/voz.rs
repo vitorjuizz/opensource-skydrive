@@ -49,8 +49,9 @@ fn follows_portuguese_in_real_time() {
     let mut stream = Stream::default();
     let mut ends = Vec::new();
     let mut clock = Instant::now();
-    for file in ["abrir.wav", "clicar.wav", "longo.wav", "parar.wav"] {
-        for block in samples(file).chunks_exact(1_600) {
+    for file in ["abrir.wav", "longo.wav", "clicar.wav", "", "parar.wav"] {
+        let sound = if file.is_empty() { vec![0; 12 * 16_000] } else { samples(file) };
+        for block in sound.chunks_exact(1_600) {
             clock += Duration::from_millis(100);
             std::thread::sleep(clock.saturating_duration_since(Instant::now()));
             let step = stream.push(block);
@@ -68,8 +69,11 @@ fn follows_portuguese_in_real_time() {
     let sentences: Vec<_> = events.iter().filter_map(|(at, event)| if let Hear::Sentence(text) = event { Some((*at, text.to_lowercase())) } else { None }).collect();
     println!("sentences ended at {ends:?}");
     let all = sentences.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join(" ");
-    for word in ["abr", "notas", "arquivo", "banana", "tomate", "para tudo"] {
-        assert!(all.contains(word), "{word}: {all}");
+    // In the order they were said: the short command does not pass the long sentence.
+    let mut rest = all.as_str();
+    for word in ["abr", "notas", "tomate", "arquivo", "para tudo"] {
+        let at = rest.find(word).unwrap_or_else(|| panic!("{word}: {all}"));
+        rest = &rest[at + word.len()..];
     }
     assert!(events.iter().filter(|(_, event)| matches!(event, Hear::Words(..))).count() >= 4);
 }
