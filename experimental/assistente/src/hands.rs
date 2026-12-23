@@ -143,8 +143,8 @@ impl Drop for Acting {
 pub fn pace(ms: u64) -> u64 {
     match SPEED.load(Ordering::Relaxed) {
         0 => ms * 5 / 2,
-        2 => ms / 3,
-        _ => ms,
+        2 => ms / 4,
+        _ => ms / 2,
     }
 }
 
@@ -280,7 +280,9 @@ pub fn type_text(started: u64, text: &str, mut focused: impl FnMut() -> bool) ->
             }
             send(&inputs)?;
         }
-        std::thread::sleep(Duration::from_millis(pace(6)));
+        if index % 4 == 3 || character == '\n' {
+            std::thread::sleep(Duration::from_millis(pace(12)));
+        }
     }
     acting.wait(60)
 }

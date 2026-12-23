@@ -72,13 +72,13 @@ impl Talk {
         let command = matches!(local::parse(&text), Some(Command::Stop | Command::Scroll { .. } | Command::Key(_)));
         let ended = text.ends_with(['.', '!', '?']);
         let (quiet_enough, still_enough) = if command {
-            (450, 250)
+            (350, 200)
         } else if local::unfinished(&text) {
-            (2_600, 900)
+            (2_300, 800)
         } else if ended {
-            (650, 350)
+            (500, 300)
         } else {
-            (900, 550)
+            (750, 450)
         };
         if quiet >= quiet_enough && still >= still_enough {
             *self = Self::default();

@@ -260,6 +260,34 @@ pub fn find_loose(name: &str, windows: &[Window]) -> Found<Window> {
     }))
 }
 
+/// "Notícia | g1 - Google Chrome" has three.
+pub fn parts(title: &str) -> Vec<String> {
+    [" – ", " — ", " | ", " · "].iter().fold(title.to_string(), |title, mark| title.replace(mark, " - ")).split(" - ").map(Into::into).collect()
+}
+
+/// The window that the request names, by its program or a short part of its title. The
+/// first name of the sentence is where the work begins.
+pub fn mentioned(text: &str, windows: &[Window], profiles: &[Profile]) -> Option<Window> {
+    let text = format!(" {} ", sound(text));
+    let at = |name: &str| {
+        let name = sound(name);
+        (name.len() >= 4).then(|| text.find(&format!(" {name} "))).flatten()
+    };
+    let first = |window: &Window| {
+        let titles = parts(&window.title);
+        let titles = titles.iter().map(String::as_str).filter(|part| part.split_whitespace().count() <= 2);
+        let known = PROGRAMS.iter().filter(|(file, _)| *file == window.process).map(|(_, name)| *name);
+        let words = window.process.trim_end_matches(".exe").split([' ', '_', '-', '.']);
+        let profile = profiles.iter().find(|p| Some(p.folder.replace(' ', "")) == window.profile.as_ref().map(|folder| folder.replace(' ', "")));
+        let names = profile.into_iter().flat_map(|p| std::iter::once(p.name.as_str()).chain(p.also.iter().map(String::as_str)));
+        titles.chain(known).chain(words).chain(names).filter_map(at).min()
+    };
+    let found: Vec<(usize, &Window)> = windows.iter().filter_map(|window| Some((first(window)?, window))).collect();
+    let begin = found.iter().map(|(at, _)| *at).min()?;
+    let list: Vec<Window> = found.into_iter().filter(|(at, _)| *at == begin).map(|(_, window)| window.clone()).collect();
+    if let [one] = &list[..] { Some(one.clone()) } else { seen(&list).cloned() }
+}
+
 /// The only one that the person can see now.
 pub fn seen(list: &[Window]) -> Option<&Window> {
     let mut seen = list.iter().filter(|window| !window.covered && !window.minimized);
@@ -377,6 +405,22 @@ mod tests {
         let bar = [place(170, 10, 44, 18), place(720, 8, 120, 24), place(1_080, 10, 60, 18), place(1_270, 10, 160, 18)];
         let text = [place(420, 100, 310, 20), place(420, 130, 300, 20)];
         assert_eq!(join_lines(bar.iter().chain(&text).cloned().collect(), &area), text);
+    }
+
+    #[test]
+    fn the_request_says_where_to_begin() {
+        let list = profiles(r#"{"profile":{"info_cache":{"Default":{"name":"Vértice"},"Profile 1":{"name":"VITOR"}}}}"#);
+        let windows = [
+            window(1, "chrome.exe", "Lula anuncia Camilo Santana | G1 - Google Chrome", Some("Default")),
+            window(2, "gestao repassa.exe", "WhatsApp | Gestão", None),
+            window(3, "notepad.exe", "LEIA-ME - Bloco de Notas", None),
+        ];
+        let begin = |text: &str| mentioned(text, &windows, &list).map(|w| w.handle);
+        assert_eq!(begin("apague as duas últimas mensagens do WhatsApp"), Some(2));
+        assert_eq!(begin("copie o link do Chrome e cole no WhatsApp"), Some(1));
+        assert_eq!(begin("no programa Gestão, abra o grupo Rascunho"), Some(2));
+        assert_eq!(begin("resuma o bloco de notas"), Some(3));
+        assert_eq!(begin("resuma o que está escrito para mim"), None);
     }
 
     #[test]

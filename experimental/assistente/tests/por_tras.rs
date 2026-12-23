@@ -280,6 +280,36 @@ fn the_model_pastes_without_seeing_what_was_copied() {
 }
 
 #[test]
+fn one_trip_to_the_model_is_enough_for_a_whole_request() {
+    let mut room = Room { chat: true, ..room() };
+    room.windows[0] = window(1, "gestao repassa.exe", "WhatsApp | Gestão", None);
+    let mut person = Someone { answers: vec![Answer::Once], ..Someone::default() };
+    let mut mind = Script(vec![r#"{"fala":"","acoes":[{"tipo":"janela","nome":"perfil Trabalho"},{"tipo":"copiar_link"},{"tipo":"janela","nome":"WhatsApp"},{"tipo":"colar"}],"fim":true}"#], vec![]);
+    let stop = StopSignal::default();
+    let mut task = Task::new(&mut room, &mut person, &stop, 0, false);
+    task.run("pegue o link da notícia do Chrome e deixe pronto no WhatsApp, por favor", Some(&mut mind));
+    assert_eq!(task.calls, 1);
+    assert_eq!(room.log.join("|"), "MOUSE em 1|TECLADO em 1: https://exemplo.com.br/2");
+}
+
+#[test]
+fn a_step_that_fails_or_an_old_target_goes_back_to_the_model() {
+    for (first, calls) in [
+        (r#"{"fala":"","acoes":[{"tipo":"clicar","alvo":"e1"}],"fim":true}"#, 2),
+        (r#"{"fala":"","acoes":[{"tipo":"janela","nome":"perfil Trabalho"},{"tipo":"clicar","alvo":"e1"}],"fim":true}"#, 2),
+        (r#"{"fala":"","acoes":[{"tipo":"esperar"}],"fim":true}"#, 1),
+    ] {
+        let mut room = Room { fails: true, ..room() };
+        let mut person = Someone::default();
+        let mut mind = Script(vec![first, r#"{"fala":"Não deu.","acoes":[],"fim":true}"#], vec![]);
+        let stop = StopSignal::default();
+        let mut task = Task::new(&mut room, &mut person, &stop, 0, false);
+        task.run("resolva isso aqui para mim agora", Some(&mut mind));
+        assert_eq!(task.calls, calls, "{first}");
+    }
+}
+
+#[test]
 fn the_texts_of_a_window_go_to_the_model_only_after_a_yes() {
     for (answer, sent) in [(Answer::No, false), (Answer::Always, true)] {
         let (mut room, mut person) = (room(), Someone { answers: vec![answer], ..Someone::default() });

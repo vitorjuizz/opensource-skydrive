@@ -66,19 +66,19 @@ Há dois jeitos de ouvir.
 
 ## Copiar e colar
 
-"Copie o link da página" lê o endereço da aba, sem teclado. "Cole o link" mostra um cartão com o conteúdo e o lugar, e só depois escreve. Colar não envia. O conteúdo copiado nunca vai para a IA: ela sabe apenas se é um link ou um texto. Senha, cartão, documento e o que um gerenciador de senhas marcou como secreto não são colados. "Permitir sempre" existe só para links. Ctrl+V continua proibido, porque colaria sem mostrar o quê.
+"Copie o link da página" lê o endereço da aba, sem teclado. "Cole o link" mostra um cartão com o conteúdo e o lugar, e só depois escreve. Colar não envia. O conteúdo copiado nunca vai para a IA: ela sabe apenas se é um link ou um texto. Senha, cartão, documento e o que um gerenciador de senhas marcou como secreto não são colados. Ctrl+V continua proibido, porque colaria sem mostrar o quê.
 
 ## Permitir sempre
 
-O cartão oferece "Permitir sempre" e diz até onde a autorização vai. Ela vale para o mesmo tipo de ação, no mesmo controle e no mesmo programa. Em navegadores, em botões genéricos como "OK" e no Enter, vale só para o mesmo título de janela.
+O cartão oferece "Permitir sempre" e diz até onde a autorização vai. Ela vale para o mesmo tipo de ação, no mesmo controle e no mesmo programa. Em navegadores vale para o mesmo site, reconhecido pelo fim do título. Em botões genéricos como "OK", botões sem nome e no Enter, vale só para o mesmo título de janela.
 
 - Só um clique físico registra. Nem o modelo, nem a voz, nem outro programa registram.
-- Excluir, instalar, desinstalar, limpar, terminais, botões sem nome e textos com comando pedem permissão todas as vezes.
+- Todo cartão tem essa opção, por decisão do dono do programa: também excluir, instalar, terminais, botões sem nome e colar texto. Depois de registrado, o passo não pergunta mais, mesmo quando não dá para desfazer.
 - Pagamento, senha e janelas de banco reconhecidas continuam recusados, mesmo com registro.
 - A lista fica em `%LOCALAPPDATA%\OSSK Assistente\permissoes.dat`, cifrada pelo Windows para a conta da pessoa, com data e número de usos. Arquivo danificado vale como lista vazia.
 - O painel mostra e remove cada autorização.
 
-Limite: um site pode copiar o título de outro. Quem registra "Enviar" para um título no navegador aceita esse risco.
+Limites: um site pode copiar o título de outro. E um registro de apagar, enviar ou escrever em terminal vale também quando o modelo entende o pedido errado ou é enganado por um texto da tela; só "para" e Esc duas vezes interrompem.
 
 ## Limites conhecidos
 

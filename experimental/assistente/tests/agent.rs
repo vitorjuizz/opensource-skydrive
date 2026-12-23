@@ -262,17 +262,17 @@ fn always_is_asked_once_and_only_for_that_step() {
 }
 
 #[test]
-fn deleting_and_paying_cannot_become_automatic() {
+fn deleting_can_become_automatic_and_paying_cannot() {
     let grants = std::sync::Mutex::new(Store::default());
     let mut someone = Someone { always: true, ..Someone::default() };
     for _ in 0..2 {
         let mut fake = Fake::new("Fotos", "app.exe", &[("Button", "Excluir")]);
         run_with(&grants, &mut fake, &mut someone, &plan("", CLICK1, true), false);
     }
-    assert_eq!(someone.offered, [None, None]);
+    assert_eq!((someone.offered.len(), grants.lock().unwrap().list().len()), (1, 1));
     let mut fake = Fake::new("Loja", "msedge.exe", &[("Button", "Pagar")]);
     run_with(&grants, &mut fake, &mut someone, &plan("", CLICK1, true), false);
-    assert!(fake.log.is_empty() && someone.asked.len() == 2 && grants.lock().unwrap().list().is_empty());
+    assert!(fake.log.is_empty() && someone.asked.len() == 1 && grants.lock().unwrap().list().len() == 1);
 }
 
 #[test]

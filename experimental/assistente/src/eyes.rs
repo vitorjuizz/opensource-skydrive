@@ -48,6 +48,8 @@ pub struct Computer {
     started: u64,
     stage: Box<dyn Stage>,
     quiet: Option<Quiet>,
+    /// Windows that already answered once.
+    read: Vec<String>,
     /// What was open before the last opening, and what came after it.
     before: Vec<isize>,
     fresh: Option<Window>,
@@ -85,7 +87,7 @@ impl Computer {
                 let _ = client.SetTransactionTimeout(1_000);
             }
         }
-        Ok(Self { driver: WindowsDriver::new().map_err(explain)?, client, apps, started: 0, stage, quiet: Quiet::new().ok(), before: Vec::new(), fresh: None })
+        Ok(Self { driver: WindowsDriver::new().map_err(explain)?, client, apps, started: 0, stage, quiet: Quiet::new().ok(), read: Vec::new(), before: Vec::new(), fresh: None })
     }
 
     pub fn begin(&mut self, started: u64) {
@@ -149,13 +151,21 @@ impl Desktop for Computer {
                     desk::wake(&hidden);
                 }
             }
-            std::thread::sleep(Duration::from_millis(300));
+            // A window that was already read is not starting: a small one is just small.
+            let browser = BROWSERS.contains(&window.process.to_lowercase().as_str());
+            if !browser && self.read.contains(&window.id) && result.as_ref().is_ok_and(|o| !o.elements.is_empty()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(if turn < 2 { 120 } else { 350 }));
             let again = self.driver.observe(&window.id);
             if again.is_ok() || result.is_err() {
                 result = again;
             }
         }
         let mut observation = result.map_err(explain)?;
+        if !self.read.contains(&window.id) {
+            self.read.push(window.id.clone());
+        }
         if observation.window.process != window.process {
             return Err("a janela agora é de outro programa".into());
         }
@@ -352,6 +362,17 @@ impl Desktop for Computer {
         crate::clip::read()
     }
 
+    fn copy_link(&mut self, observation: &Observation, index: usize) -> Result<(), String> {
+        let wanted = observation.elements.get(index).ok_or("alvo desconhecido")?;
+        let written = wanted.name.split_whitespace().map(|word| word.trim_matches(['(', ')', '<', '>', '"', ',', '.'])).find(|word| guard::is_link(word)).map(Into::into);
+        let inside = || {
+            let quiet = self.quiet.as_ref()?;
+            let live = quiet.find(handle(&observation.window.id)?, &wanted.id).ok()?;
+            quiet.value(&live).filter(|address| guard::is_link(address))
+        };
+        crate::clip::write(&written.or_else(inside).ok_or("esse controle não tem um link")?)
+    }
+
     fn copy_address(&mut self, window: &WindowRef) -> Result<(), String> {
         let (root, quiet) = (handle(&window.id).ok_or("a janela fechou")?, self.quiet.as_ref().ok_or("sem acessibilidade")?);
         for _ in 0..8 {
@@ -403,7 +424,7 @@ impl Desktop for Computer {
 
     fn settle(&mut self, opened: bool) {
         if !opened {
-            return std::thread::sleep(Duration::from_millis(hands::pace(300)));
+            return std::thread::sleep(Duration::from_millis(hands::pace(320)));
         }
         let front = FRONT.load(Ordering::Relaxed);
         let deadline = Instant::now() + Duration::from_secs(7);
@@ -421,7 +442,7 @@ impl Desktop for Computer {
             }
             std::thread::sleep(Duration::from_millis(60));
         }
-        std::thread::sleep(Duration::from_millis(350));
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 

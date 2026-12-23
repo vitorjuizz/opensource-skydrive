@@ -87,6 +87,10 @@ pub trait Desktop {
     fn copy_address(&mut self, _: &WindowRef) -> Result<(), String> {
         Err("não consegui ler o endereço da página".into())
     }
+    /// Copies the link that a control shows or has.
+    fn copy_link(&mut self, _: &Observation, _: usize) -> Result<(), String> {
+        Err("não consegui ler esse link".into())
+    }
     fn knows_app(&mut self, _: &str) -> bool {
         true
     }
@@ -308,6 +312,10 @@ impl<'a> Task<'a> {
             }
         }
         let Some(mind) = mind else { return self.person.say("Para esse pedido preciso do ChatGPT (Codex) ou do Claude Code instalado e com o login do seu plano.") };
+        if self.target.is_none() && self.desktop.shares() {
+            let (windows, profiles) = (self.desktop.windows(), self.desktop.profiles());
+            self.target = places::mentioned(text, &windows, &profiles);
+        }
         self.run_with(text, mind);
     }
 
@@ -624,7 +632,7 @@ impl<'a> Task<'a> {
                     }
                 }
                 let observation = self.look().0;
-                match self.step(&Action::CopyLink, observation.as_ref()) {
+                match self.step(&Action::CopyLink(None), observation.as_ref()) {
                     Outcome::Failed(why) if !self.stopped() => Ok(Local::Refused(format!("Não copiei: {why}."))),
                     Outcome::Done | Outcome::Changed => done("Copiei o link da página."),
                     other => Ok(self.local(other)),
@@ -726,7 +734,9 @@ impl<'a> Task<'a> {
                 return self.person.say("Parei: estou repetindo o mesmo passo e a tela não muda.");
             }
             let mut changed = false;
-            for action in &plan.actions {
+            // Whether everything of this plan was done, in order.
+            let mut whole = true;
+            for (index, action) in plan.actions.iter().enumerate() {
                 self.rest();
                 if self.stopped() {
                     return self.person.say("Parado.");
@@ -735,15 +745,41 @@ impl<'a> Task<'a> {
                     changed = true;
                     break;
                 }
+                let aimed = match action {
+                    Action::Paste { target, text } if target.is_empty() => {
+                        let field = observation.as_ref().and_then(local::paste_field);
+                        let Some(field) = field else {
+                            history.push("falhou: colar sem alvo (não há um só campo de mensagem; diga o alvo)".into());
+                            whole = false;
+                            break;
+                        };
+                        Some(Action::Paste { target: format!("e{}", field + 1), text: text.clone() })
+                    }
+                    _ => None,
+                };
+                let action = aimed.as_ref().unwrap_or(action);
                 let element = self.element(action, observation.as_ref());
                 let what = guard::describe(action, element.and_then(|i| observation.as_ref().map(|o| &o.elements[i])), None);
                 match self.step(action, observation.as_ref()) {
                     Outcome::Done => history.push(format!("feito: {what}")),
                     Outcome::Changed => {
                         history.push(format!("feito: {what}"));
-                        break;
+                        let Some(next) = plan.actions.get(index + 1) else { break };
+                        // What does not point at the old list can go on without the model.
+                        let free = match next {
+                            Action::Paste { target, .. } => target.is_empty(),
+                            Action::CopyLink(target) => target.is_none(),
+                            Action::SwitchWindow(_) | Action::Bring(_) | Action::MoveTo { .. } | Action::OpenSite(_) => true,
+                            _ => false,
+                        };
+                        if !free {
+                            whole = false;
+                            break;
+                        }
+                        observation = self.look().0;
                     }
                     Outcome::Failed(why) => {
+                        whole = false;
                         match self.desktop.yielded() {
                             None => history.push(format!("falhou: {what} ({why})")),
                             Some(true) => {
@@ -757,7 +793,7 @@ impl<'a> Task<'a> {
                     Outcome::Refused(why) => return self.person.say(&why),
                 }
             }
-            if plan.done && !changed && !self.hear(&mut text) {
+            if plan.done && whole && !changed && !self.hear(&mut text) {
                 return self.person.status("Pronto.");
             }
         }
@@ -786,7 +822,9 @@ impl<'a> Task<'a> {
 
     fn element(&self, action: &Action, observation: Option<&Observation>) -> Option<usize> {
         match action {
-            Action::Click { target, .. } | Action::Type { target, .. } | Action::Paste { target, .. } | Action::Show { target, .. } => plan::index_of(target, observation?.elements.len()),
+            Action::Click { target, .. } | Action::Type { target, .. } | Action::Paste { target, .. } | Action::CopyLink(Some(target)) | Action::Show { target, .. } => {
+                plan::index_of(target, observation?.elements.len())
+            }
             _ => None,
         }
     }
@@ -1027,7 +1065,8 @@ impl<'a> Task<'a> {
                 self.typed_in = None;
                 return Ok(seen.elements[index].role != "Edit");
             }
-            Action::CopyLink => {
+            Action::CopyLink(Some(_)) => self.desktop.copy_link(seen()?, index.ok_or("alvo desconhecido")?)?,
+            Action::CopyLink(None) => {
                 let window = &seen()?.window;
                 self.desktop.copy_address(window)?;
             }

@@ -118,7 +118,12 @@ pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Optio
     }
     let risky = risky_program(&window.process);
     match action {
-        Action::Scroll { .. } | Action::CopyLink => Go,
+        Action::Scroll { .. } | Action::CopyLink(None) => Go,
+        Action::CopyLink(Some(_)) => match element {
+            Some(element) if element.name == PROTECTED => Never(LOGIN),
+            Some(_) => Go,
+            None => Never("esse link não está na tela"),
+        },
         Action::Show { .. } => {
             if element.is_some() {
                 Go
@@ -225,11 +230,6 @@ pub fn is_chat(name: &str) -> bool {
     ["mensagem", "message", "comentario", "comment"].iter().any(|word| name.contains(word)) && !is_search(&name)
 }
 
-/// Whether a card with this reason may offer "Permitir sempre".
-pub fn may_be_kept(why: &str) -> bool {
-    matches!(why, CONSEQUENCE | LINES | ENTER | KEYS | PASTE_LINK)
-}
-
 pub fn clean(text: &str) -> String {
     let text: String =
         text.chars().map(|c| if c.is_control() { '⏎' } else { c }).filter(|c| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')).collect();
@@ -245,7 +245,8 @@ pub fn describe(action: &Action, element: Option<&AccessibleElement>, window: Op
         Action::Type { text, .. } => format!("Escrever \"{}\" no campo {what}{place}", clean(text)),
         Action::Paste { text, .. } if text.is_empty() => format!("Colar no campo {what}{place} o que está copiado"),
         Action::Paste { text, .. } => format!("Colar \"{}\" no campo {what}{place}", clean(text)),
-        Action::CopyLink => format!("Copiar o link da página{place}"),
+        Action::CopyLink(None) => format!("Copiar o link da página{place}"),
+        Action::CopyLink(Some(_)) => format!("Copiar o link de {what}{place}"),
         Action::Key(keys) => format!("Apertar {}{place}", clean(keys)),
         Action::Scroll { down, .. } => format!("Rolar para {}{place}", if *down { "baixo" } else { "cima" }),
         Action::OpenApp(name) => format!("Abrir o programa \"{}\"", clean(name)),
@@ -286,7 +287,6 @@ mod tests {
         let news = "https://g1.globo.com/politica/noticia/2026/12/23/lula-anuncia-senador-camilo-santana-como-novo-ministro-da-casa-civil-e-outros-ministros.ghtml";
         assert_eq!(paste("Digite uma mensagem", news), Verdict::Ask(PASTE_LINK));
         assert_eq!(paste("Digite uma mensagem", "um texto qualquer"), Verdict::Ask(PASTE));
-        assert!(may_be_kept(PASTE_LINK) && !may_be_kept(PASTE));
         for (name, text) in [("Senha", news), ("Número do cartão", news), ("Digite uma mensagem", "4111 1111 1111 1111"), ("Digite uma mensagem", "123456")] {
             assert!(matches!(paste(name, text), Verdict::Never(_)), "{name}");
         }

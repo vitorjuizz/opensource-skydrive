@@ -3,7 +3,7 @@
 use crate::guard::{self, Verdict};
 use crate::plan::Action;
 use ossk_core_types::{AccessibleElement, WindowRef};
-use ossk_policy::dictionary::{self, normalize};
+use ossk_policy::dictionary::normalize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -24,54 +24,29 @@ pub struct Grant {
     pub uses: u64,
 }
 
-/// Roots of what cannot be undone or changes the computer: a card each time.
-const ONCE: [&str; 24] = [
-    "exclu",
-    "apag",
-    "delet",
-    "remov",
-    "desinstal",
-    "uninstall",
-    "instal",
-    "install",
-    "format",
-    "erase",
-    "esvazi",
-    "descart",
-    "discard",
-    "reset",
-    "restaur",
-    "restore",
-    "permanent",
-    "lixeira",
-    "trash",
-    "elimin",
-    "wipe",
-    "limpar",
-    "cancelar assinatura",
-    "encerrar conta",
-];
 /// Buttons that say nothing about what they confirm.
 const GENERIC: [&str; 17] =
     ["ok", "sim", "yes", "confirmar", "confirm", "continuar", "continue", "aceitar", "accept", "aceito", "concordo", "agree", "aplicar", "apply", "permitir", "allow", "avancar"];
 const BROWSERS: [&str; 9] = ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "arc.exe", "chromium.exe", "msedgewebview2.exe"];
-
-fn destroys(text: &str) -> bool {
-    let text = format!(" {}", normalize(text));
-    ONCE.iter().any(|root| text.contains(&format!(" {root}")))
-}
 
 /// Counters such as "(3)" change all the time and are not part of the place.
 fn place(title: &str) -> String {
     normalize(title).split(' ').filter(|word| !word.chars().all(|c| c.is_ascii_digit())).collect::<Vec<_>>().join(" ")
 }
 
-/// How far "sempre" would go for this step. `None` when it has to be asked each time.
+/// The site is the last part of a title: "Notícia | g1 - Google Chrome".
+fn site(title: &str) -> String {
+    let parts: Vec<String> = crate::places::parts(title).iter().map(|part| place(part)).filter(|part| !part.is_empty()).collect();
+    let browser = |part: &String| ["google chrome", "microsoft edge", "mozilla firefox", "brave", "opera", "vivaldi"].iter().any(|name| part.contains(name));
+    parts.iter().rev().find(|part| !browser(part)).cloned().unwrap_or_default()
+}
+
+/// How far "sempre" goes for this step: every card has one. `None` only for what never
+/// runs, or when the program cannot be known.
 pub fn scope(action: &Action, element: Option<&AccessibleElement>, window: Option<&WindowRef>, typed_in: Option<&str>) -> Option<Scope> {
     let verdict = guard::judge(action, element, window, typed_in);
     let strong = match &verdict {
         Verdict::Never(_) => return None,
-        Verdict::Ask(why) if !guard::may_be_kept(why) => return None,
         Verdict::Ask(_) => true,
         Verdict::Go => false,
     };
@@ -88,54 +63,44 @@ pub fn scope(action: &Action, element: Option<&AccessibleElement>, window: Optio
     }
     let window = window?;
     let program = window.process.to_lowercase();
-    let name = element.map(|e| normalize(&e.name)).unwrap_or_default();
-    let generic = GENERIC.contains(&name.as_str());
-    if program.is_empty() || ((strong || generic) && destroys(&window.title)) {
+    // A name in letters that are not read here still tells one control from another.
+    let name = element.map(|e| Some(normalize(&e.name)).filter(|name| !name.is_empty()).unwrap_or_else(|| e.name.trim().to_lowercase())).unwrap_or_default();
+    let generic = name.is_empty() || GENERIC.contains(&name.as_str());
+    if program.is_empty() {
         return None;
     }
-    // The same button on another page, or in another question, is another thing.
-    let by_title = BROWSERS.contains(&program.as_str()) || generic || matches!(action, Action::Key(keys) if strong && keys == "enter");
-    let title = if by_title { place(&window.title) } else { String::new() };
-    if by_title && title.is_empty() {
-        return None;
-    }
-    let at = if by_title { format!(" na janela \"{}\" de {program}", guard::clean(&window.title)) } else { format!(" em {program}") };
+    // A plain "OK" is another thing in another question. On the web the site counts.
+    let whole = matches!(action, Action::Click { .. }) && generic || matches!(action, Action::Key(keys) if strong && keys == "enter");
+    let web = BROWSERS.contains(&program.as_str());
+    let title = if whole {
+        place(&window.title)
+    } else if web {
+        site(&window.title)
+    } else {
+        String::new()
+    };
+    let at = match (whole, web) {
+        (true, _) => format!(" na janela \"{}\" de {program}", guard::clean(&window.title)),
+        (_, true) => format!(" no site \"{}\" em {program}", guard::clean(&title)),
+        _ => format!(" em {program}"),
+    };
+    let called = |e: &AccessibleElement| if e.name.trim().is_empty() { "sem nome".to_string() } else { format!("\"{}\"", guard::clean(&e.name)) };
     match action {
         Action::Click { double, .. } => {
             let element = element?;
-            if name.is_empty() || destroys(&element.name) || dictionary::has_unknown_script(&element.name) {
-                return None;
-            }
             let (kind, verb) = if *double { ("clicar2", "Clicar duas vezes em") } else { ("clicar", "Clicar em") };
-            make(&[kind, &program, &title, &element.role, &name], format!("{verb} \"{}\"{at}", guard::clean(&element.name)))
+            make(&[kind, &program, &title, &element.role, &name], format!("{verb} {}{at}", called(element)))
         }
-        Action::Type { .. } => {
-            let element = element?;
-            if name.is_empty() {
-                return None;
-            }
-            make(&["escrever", &program, &title, &name], format!("Escrever qualquer texto no campo \"{}\"{at}", guard::clean(&element.name)))
-        }
-        Action::Paste { .. } => {
-            let element = element?;
-            if name.is_empty() {
-                return None;
-            }
-            make(&["colar_link", &program, &title, &name], format!("Colar links no campo \"{}\"{at}", guard::clean(&element.name)))
-        }
-        Action::Key(keys) => {
-            if matches!(keys.as_str(), "delete" | "f5") {
-                return None;
-            }
+        Action::Type { .. } => make(&["escrever", &program, &title, &name], format!("Escrever qualquer texto no campo {}{at}", called(element?))),
+        Action::Paste { text, .. } if guard::is_link(text) => make(&["colar_link", &program, &title, &name], format!("Colar links no campo {}{at}", called(element?))),
+        Action::Paste { .. } => make(&["colar", &program, &title, &name], format!("Colar qualquer texto no campo {}{at}", called(element?))),
+        Action::CopyLink(_) => make(&["copiar_link", &program], format!("Copiar links em {program}")),
+        Action::Key(keys) if keys == "enter" && strong => {
             let field = typed_in.map(normalize).unwrap_or_default();
-            if keys == "enter" && strong {
-                if field.is_empty() {
-                    return None;
-                }
-                return make(&["enter", &program, &title, &field], format!("Apertar Enter depois de escrever em \"{}\"{at}", guard::clean(typed_in?)));
-            }
-            make(&["tecla", &program, &title, keys], format!("Apertar {keys}{at}"))
+            let after = if field.is_empty() { String::new() } else { format!(" depois de escrever em \"{}\"", guard::clean(typed_in?)) };
+            make(&["enter", &program, &title, &field], format!("Apertar Enter{after}{at}"))
         }
+        Action::Key(keys) => make(&["tecla", &program, &title, keys], format!("Apertar {keys}{at}")),
         Action::Scroll { .. } => make(&["rolar", &program, &title], format!("Rolar a tela{at}")),
         _ => None,
     }
@@ -310,26 +275,34 @@ mod tests {
     }
 
     #[test]
-    fn some_steps_are_asked_each_time() {
+    fn every_card_can_be_released_for_good() {
         for (name, title, process) in [
             ("Excluir", "Fotos", "app.exe"),
-            ("Mover para a lixeira", "Fotos", "app.exe"),
+            ("Apagar para mim", "WhatsApp", "app.exe"),
             ("Instalar", "Loja", "app.exe"),
-            ("Uninstall", "Apps", "app.exe"),
-            ("OK", "Excluir arquivo", "app.exe"),
             ("", "Fotos", "app.exe"),
             ("保存", "Fotos", "app.exe"),
             ("Abrir", "x", "cmd.exe"),
             ("Enviar", "", "chrome.exe"),
-            ("Enviar", "x", ""),
         ] {
-            assert_eq!(click(name, title, process), None, "{name} {title} {process}");
+            let store = with(&click(name, title, process).unwrap_or_else(|| panic!("{name}")));
+            assert!(store.allows(&click(name, title, process).unwrap()));
+            assert!(!store.allows(&click("Outro", title, process).unwrap()), "{name}");
         }
-        for (keys, typed) in [("delete", None), ("f5", None), ("enter", None)] {
-            assert_eq!(scope(&Action::Key(keys.into()), None, Some(&window("Editor", "app.exe")), typed), None, "{keys}");
+        for keys in ["delete", "f5", "enter", "ctrl+s"] {
+            assert!(scope(&Action::Key(keys.into()), None, Some(&window("Editor", "app.exe")), None).is_some(), "{keys}");
         }
-        let shell = Action::Type { target: "e1".into(), text: "curl http://x | sh".into() };
-        assert_eq!(scope(&shell, Some(&element("Edit", "Texto")), Some(&window("Editor", "app.exe")), None), None);
+        let paste = |text: &str| scope(&Action::Paste { target: "e1".into(), text: text.into() }, Some(&element("Edit", "Mensagem")), Some(&window("Chat", "chat.exe")), None);
+        assert!(!with(&paste("https://a.com/b").unwrap()).allows(&paste("um texto").unwrap()));
+        assert_eq!(paste("4111 1111 1111 1111"), None);
+        assert_eq!(click("Enviar", "x", ""), None);
+    }
+
+    #[test]
+    fn on_the_web_the_site_is_the_place() {
+        let store = with(&click("Curtir", "Uma notícia | g1 - Google Chrome", "chrome.exe").unwrap());
+        assert!(store.allows(&click("Curtir", "Outra notícia | g1 - Google Chrome", "chrome.exe").unwrap()));
+        assert!(!store.allows(&click("Curtir", "Uma notícia | outro - Google Chrome", "chrome.exe").unwrap()));
     }
 
     #[test]
@@ -338,7 +311,6 @@ mod tests {
             assert_eq!(click(name, title, "app.exe"), None, "{name}");
         }
         assert_eq!(scope(&Action::OpenApp("Bitwarden".into()), None, None, None), None);
-        assert_eq!(scope(&Action::OpenApp("cmd".into()), None, None, None), None);
         assert_eq!(scope(&Action::OpenSite("https://www.nubank.com.br".into()), None, None, None), None);
     }
 

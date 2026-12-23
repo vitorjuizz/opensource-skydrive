@@ -366,10 +366,11 @@ fn measure(folder: &Path, asked: Instant, acted: Option<Instant>, calls: u32, st
     let file = folder.join("medidas.csv");
     let old = std::fs::read_to_string(&file).unwrap_or_default();
     let mut lines: Vec<&str> = old.lines().skip(1).collect();
-    let line = format!("{};{calls};{}", time.map_or(String::new(), |ms| ms.to_string()), if stopped { "parado" } else { "terminou" });
+    let total = asked.elapsed().as_millis();
+    let line = format!("{};{calls};{};{total}", time.map_or(String::new(), |ms| ms.to_string()), if stopped { "parado" } else { "terminou" });
     lines.push(&line);
     let kept = &lines[lines.len().saturating_sub(500)..];
-    let _ = std::fs::write(file, format!("ms_ate_agir;chamadas_ia;fim\n{}\n", kept.join("\n")));
+    let _ = std::fs::write(file, format!("ms_ate_agir;chamadas_ia;fim;ms_total\n{}\n", kept.join("\n")));
     if let Some(ms) = time {
         let model = match calls {
             0 => "sem IA".into(),
