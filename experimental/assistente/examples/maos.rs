@@ -9,8 +9,9 @@ fn main() {
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_millis(500));
         println!("começou");
-        let result = hands::type_text(STOP.now(), &"abc ".repeat(400), || true);
-        println!("{result:?} depois: {:?}", hands::yielded(STOP.now().min(0)));
+        let started = STOP.now();
+        let result = hands::type_text(started, &"abc ".repeat(400), || true);
+        println!("{result:?} depois: {:?}", hands::yielded(started));
         std::process::exit(0);
     });
     assert!(hands::install_hooks());

@@ -133,6 +133,8 @@ struct State {
     /// Words being said, and until when they stay in the bar.
     caption: Option<(String, Instant)>,
     speed: usize,
+    /// The pause already gave the order; the end of the same sentence is not another.
+    obeyed: bool,
     voice: Sender<String>,
     grants: Arc<Mutex<Store>>,
     folder: PathBuf,
@@ -392,6 +394,7 @@ pub fn run() {
             mic: None,
             want_mic: on("microfone"),
             caption: None,
+            obeyed: false,
             speed: setting(&folder, "velocidade").and_then(|value| value.parse().ok()).unwrap_or(1).min(2),
             voice: voice::speaker(),
             grants: grants.clone(),
@@ -569,7 +572,7 @@ unsafe fn build(panel: HWND, entry: HWND, scale: f32) {
         let rules = control(
             panel,
             w!("EDIT"),
-            &std::fs::read_to_string(data_folder().join("instrucoes.txt")).unwrap_or_default(),
+            &std::fs::read_to_string(data_folder().join("minhas-instrucoes.txt")).unwrap_or_default(),
             tab | ES_AUTOHSCROLL as u32,
             RULES,
             [RULES_FIELD[0] + 18.0, RULES_FIELD[1] + 11.0, RULES_FIELD[2] - 36.0, 22.0],
@@ -781,7 +784,7 @@ fn save() {
         return;
     };
     let _ = std::fs::write(folder.join("preferencias.txt"), text);
-    let _ = std::fs::write(folder.join("instrucoes.txt"), text_of(RULES));
+    let _ = std::fs::write(folder.join("minhas-instrucoes.txt"), text_of(RULES));
 }
 
 fn text_of(id: i32) -> String {
@@ -1038,14 +1041,22 @@ fn hear(event: Hear) {
                 }
             });
         }
-        Hear::Words(text, true) if card && refuses(&text) => close_card(Answer::No),
+        Hear::Words(text, true) if card && refuses(&text) => {
+            with(|state| state.obeyed = true);
+            close_card(Answer::No);
+        }
         Hear::Words(text, true) if busy && stops(&text) => {
+            with(|state| state.obeyed = true);
             log(&format!("Você (voz): {text}"));
             stop();
         }
         Hear::Words(text, _) => caption(&text, 4_000),
         Hear::Sentence(text) => {
             caption(&text, 1_500);
+            // Unless the person went on: "para" may become "para a Marina".
+            if with(|state| std::mem::take(&mut state.obeyed)) == Some(true) && (refuses(&text) || stops(&text)) {
+                return;
+            }
             if card && refuses(&text) {
                 return close_card(Answer::No);
             }
@@ -1623,7 +1634,7 @@ fn command(id: i32, note: u32) {
 /// The names carry the state, for who listens to the screen.
 fn name_switches() {
     let Some((careful, speak, mic)) = with(|state| (state.careful, state.speak, state.mic.is_some())) else { return };
-    for (id, name, on) in [(MIC, "Microfone sempre ligado", mic), (CAREFUL, "Modo cuidadoso", careful), (SPEAK, "Responder com voz", speak)] {
+    for (id, name, on) in [(MIC, "Microfone aberto", mic), (CAREFUL, "Modo cuidadoso", careful), (SPEAK, "Responder com voz", speak)] {
         if let Some(control) = item(id) {
             // SAFETY: our own control.
             let _ = unsafe { SetWindowTextW(control, &HSTRING::from(format!("{name}: {}", if on { "ligado" } else { "desligado" }))) };
