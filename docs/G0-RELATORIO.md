@@ -24,7 +24,7 @@
 | Suíte | N | Resultado |
 |---|---:|---|
 | AV-POL-01 | 10 casos da policy matrix e 480 combinações | igual ao esperado |
-| AV-POL-02 | cada forma da lista de teste, em 7 grafias | todas na classe mínima |
+| AV-POL-02 | 1.659: 237 formas em 7 grafias | todas na classe mínima |
 | AV-POL-03 | 10.000 casos, semente fixa | 0 classe abaixo do sinal mais alto |
 | AV-POL-04 | 50 | sempre pausa, e a pausa é definitiva |
 | AV-POL-05 | 34 | 0 afrouxamento |
