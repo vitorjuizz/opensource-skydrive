@@ -20,9 +20,9 @@ Voz em tempo real┘         │                   │
 3. Ações: mover, clicar, arrastar, digitar, atalhos e rolagem.
 4. HUD clicável, ponteiro/realce, feedback de execução e botão Stop.
 5. Pausa instantânea por mouse/teclado humano; `Esc Esc` para parar.
-6. Confirmação local e intransponível para envio, compra, exclusão, login e alteração sensível.
+6. Confirmação local e intransponível para envio, exclusão, instalação e alteração sensível. Pagamento fica fora do produto; senha é sempre digitada pelo usuário.
 7. MCP, CLI, integração Codex/Claude Code/OpenCode e API local autenticada.
-8. Modelo remoto opcional e modo 100% local (Ollama/VLM + STT local).
+8. Modelo remoto pelos planos de ChatGPT e Claude que o usuário já assina, sem API paga, e modo 100% local (Ollama/VLM + STT local).
 9. Sessões retomáveis, log local controlável, gravação opt-in e verificação pós-ação.
 10. Windows, macOS e Linux; mobile como aprovador de ações, não como requisito do MVP.
 
@@ -30,7 +30,8 @@ Voz em tempo real┘         │                   │
 
 - Uso do nome, identidade visual ou código do Skydive/ChatGPT.
 - Execução invisível, bypass de permissões, coleta em segundo plano ou aprovação remota automática.
-- Automação de login, pagamentos, exclusões ou envio sem confirmação local explícita.
+- Automação de login, exclusões ou envio sem confirmação local explícita.
+- Qualquer pagamento: nem como ação do agente, nem como cobrança do projeto, nem por API paga por uso. Consulte [PROVEDORES-E-PLANOS.md](PROVEDORES-E-PLANOS.md).
 
 ## Repositórios de referência
 
@@ -68,4 +69,5 @@ A implementação inicial está em [docs/FOUNDATION-TECHNICAL.md](docs/FOUNDATIO
 - [POLITICA-DE-DADOS.md](POLITICA-DE-DADOS.md): classes D0 a D3, retenção, redaction, logs e providers.
 - [PLANO-DE-AVALIACAO.md](PLANO-DE-AVALIACAO.md): suítes, métricas e critérios de reprovação.
 - [AUDITORIA-PRIORITARIOS.md](AUDITORIA-PRIORITARIOS.md): DeskDive, iCode Dive, OpenSkydive, NanoSkydive e Fast urPal.
+- [PROVEDORES-E-PLANOS.md](PROVEDORES-E-PLANOS.md): uso dos planos existentes de ChatGPT e Claude, sem pagamento novo.
 - [REGISTRO-DE-RISCOS.md](REGISTRO-DE-RISCOS.md): riscos com controle, teste e responsável; lacunas e gates.

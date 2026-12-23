@@ -18,6 +18,7 @@ Complementa a seção 5 da [ESPECIFICACAO-ENGENHARIA.md](ESPECIFICACAO-ENGENHARI
 | POL-08 | Configuração de projeto, pasta ou perfil pode restringir a política, nunca afrouxá-la. |
 | POL-09 | Só um daemon escreve no desktop. Segunda instância não executa. |
 | POL-10 | Limites de passos, tempo, custo e repetição valem em todas as classes. Ao atingir um deles, a sessão pausa. |
+| POL-11 | Pagamento é proibido no produto. `purchase` e equivalentes são bloqueados em qualquer etapa, com qualquer token, origem ou pedido. |
 
 ## 2. Classes
 
@@ -31,7 +32,7 @@ Complementa a seção 5 da [ESPECIFICACAO-ENGENHARIA.md](ESPECIFICACAO-ENGENHARI
 | **A5** | Sensível | senha, MFA, chave, pagamento, permissão do sistema | Sensível | **Bloqueado**; o usuário faz com as próprias mãos |
 | **A6** | Desconhecido ou proibido | ação sem classe, desktop protegido, UAC, burlar controle | sem equivalente | **Bloqueado**, sem opção de aprovar |
 
-**Pagamento e login no MVP são A5.** O README e o complemento falam em confirmar antes de pagar ou logar; a especificação manda bloquear senha e dado financeiro. Vale a regra mais restritiva até o mantenedor decidir outra coisa (lacuna L-03 do [REGISTRO-DE-RISCOS.md](REGISTRO-DE-RISCOS.md)).
+**Pagamento é A5 de forma permanente**, por decisão do mantenedor em 22 dez 2026, e o handoff não se aplica: o agente apenas para. **Login também é A5:** o usuário digita a senha. O login do ChatGPT e do Claude acontece no aplicativo oficial de cada um, conforme [PROVEDORES-E-PLANOS.md](PROVEDORES-E-PLANOS.md).
 
 ## 3. Sinais de risco
 
@@ -80,7 +81,7 @@ O dicionário **eleva** risco; a falta de um termo não prova segurança. Ícone
 | A2 | S-01 | janela e domínio da sessão | a mesma da sessão | HUD, CLI, MCP | HUD, entrada física | observação de até 2 s, revalidada | `stale`, reobservar |
 | A3 | S-01 | campo editável revalidado | modo auto ativado no HUD, ou cartão no modo review | HUD, CLI, MCP | HUD, entrada física | observação de até 2 s; modo auto até 30 min | `blocked`, mantém o rascunho |
 | A4 | S-02, S-04 a S-07, S-10, S-11, S-13 | um alvo e um efeito | cartão por ação, conforme [APROVACAO-LOCAL.md](APROVACAO-LOCAL.md) | HUD, CLI, MCP | **só** HUD, entrada física | cartão de 30 s; token de 5 s, uso único | negar, pausar, reobservar |
-| A5 | S-02, S-03, S-06 | nenhum para o agente | não aprovável; handoff ao usuário | qualquer | nenhuma | sem validade | `blocked`; soltar teclas; captura suspensa |
+| A5 | S-02, S-03, S-06 | nenhum para o agente | não aprovável; handoff ao usuário, exceto pagamento, que só para | qualquer | nenhuma | sem validade | `blocked`; soltar teclas; captura suspensa |
 | A6 | S-08, S-09 | nenhum | não aprovável | qualquer | nenhuma | sem validade | `blocked`; encerrar se repetir 3 vezes |
 
 "Entrada física" segue a definição e os limites da seção 5 da aprovação local. Pedido por voz conta como origem HUD somente com o microfone ativado por gesto físico; voz **nunca** é origem de aprovação.

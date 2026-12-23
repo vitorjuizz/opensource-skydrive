@@ -20,6 +20,8 @@
 | Integração | CLI, MCP, API loopback | JSON Schema, stdio MCP, HTTP só em 127.0.0.1 |
 | Segurança | classificação, confirm, abort | regras determinísticas antes do modelo |
 
+> **Decisão de 22 dez 2026:** os provedores remotos são o Claude Code e o Codex oficiais, com os planos que o usuário já tem. Adaptadores por API paga ficam fora do build padrão. Detalhes em [PROVEDORES-E-PLANOS.md](PROVEDORES-E-PLANOS.md).
+
 ## Contrato mínimo de ferramentas
 
 `observe`, `describe`, `focus_window`, `move_pointer`, `click`, `drag`, `type_text`, `key_combo`, `scroll`, `annotate`, `verify`, `checkpoint`, `stop`.

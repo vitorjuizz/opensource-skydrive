@@ -32,7 +32,7 @@ As definições de D0 a D3 são as do [MODELO-DE-AMEACA.md](MODELO-DE-AMEACA.md)
 | Clipboard | memória | até restaurar o conteúdo anterior | nenhuma |
 | Journal de metadados | disco, pasta do usuário | 30 dias | 0 a 90 dias |
 | Preferências | disco | até o usuário apagar | apagar a qualquer momento |
-| Credencial de provider | cofre do sistema | até o usuário remover | remover a qualquer momento |
+| Credencial de provider | só no aplicativo oficial do provider; o SkyDrive não guarda | não se aplica | sair da conta no aplicativo oficial |
 | Chave e token de aprovação | memória do daemon | processo e 5 s | nenhuma |
 
 - Gravação opt-in mostra indicador permanente e nunca é ligada por MCP, CLI, modelo ou arquivo de projeto.
@@ -60,7 +60,7 @@ Ordem obrigatória: capturar, **redigir em memória**, só então enviar ou grav
 | ID | Regra |
 |---|---|
 | DAD-08 | Segredo é proibido em prompt, contexto, ferramenta, screenshot persistido, journal, log, exportação, argumento de processo, issue e repositório. |
-| DAD-09 | Credencial de provider vive no cofre do sistema e é lida só pelo adaptador de rede. Modelo, HUD e MCP não têm acesso. |
+| DAD-09 | Credencial de provider pertence ao Claude Code ou ao Codex oficial. Daemon, HUD, MCP e modelo não a leem nem copiam. |
 | DAD-10 | Se o usuário colar um segredo no pedido, o envio é interrompido, o texto sai da memória e o HUD explica o motivo sem repetir o valor. |
 | DAD-11 | O agente não digita segredo, mesmo que o usuário peça. O caminho é o handoff. |
 | DAD-12 | Durante o handoff, a captura e o microfone ficam suspensos. |
@@ -72,7 +72,7 @@ O journal aceita apenas campos de uma **lista permitida**; campo desconhecido é
 ```text
 ts, session_id, action_id, correlation_id, policy_version, dictionary_version,
 app_id, window_ref, kind, class, signals[], origin, decision, reason_code,
-approval_ref, result, verification, latency_ms, provider_id, bytes_out, cost
+approval_ref, result, verification, latency_ms, provider_id, bytes_out, plan_usage
 ```
 
 | ID | Regra |
@@ -103,6 +103,8 @@ Todo adaptador declara: destino, modalidades, classes de dados aceitas, retenç�
 | DAD-21 | "Local" exige prova. Um servidor em loopback pode repassar pedidos à nuvem, então modelo marcado como remoto é recusado e o teste AV-PRI-02 observa também o processo do servidor. |
 | DAD-22 | Trocar de local para remoto encerra a sessão e abre outra, com novo consentimento. |
 | DAD-23 | Telemetria começa desligada e nunca inclui D2 ou D3. |
+
+No uso dos planos de ChatGPT e Claude, o envio parte do aplicativo oficial. Valem também as regras PLN-01 a PLN-10 de [PROVEDORES-E-PLANOS.md](PROVEDORES-E-PLANOS.md).
 
 ## 7. Dados de outras pessoas
 
