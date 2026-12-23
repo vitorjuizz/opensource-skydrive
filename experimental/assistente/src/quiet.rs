@@ -1,0 +1,194 @@
+//! Acts on a control through Windows accessibility: no mouse, no keyboard and no
+//! change of the window in use. The person goes on typing somewhere else.
+use ossk_core_types::Rect;
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, SAFEARRAY};
+use windows::Win32::System::Ole::{SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayUnaccessData};
+use windows::Win32::System::Variant::{VARIANT, VT_ARRAY, VT_BOOL, VT_I4};
+use windows::Win32::UI::Accessibility::*;
+use windows::core::BSTR;
+
+pub struct Quiet {
+    client: IUIAutomation2,
+}
+
+fn variant(kind: u16, fill: impl FnOnce(&mut windows::Win32::System::Variant::VARIANT_0_0_0)) -> VARIANT {
+    let mut value = VARIANT::default();
+    // SAFETY: the kind says which field of the union is the valid one.
+    unsafe {
+        let inner = &mut value.Anonymous.Anonymous;
+        inner.vt = windows::Win32::System::Variant::VARENUM(kind);
+        fill(&mut inner.Anonymous);
+    }
+    value
+}
+
+/// Numbers of an array that Windows gave to us, which is freed here.
+fn numbers(array: *mut SAFEARRAY) -> Vec<f64> {
+    if array.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: the array has numbers of 8 bytes, is only read while locked, and is
+    // freed once.
+    unsafe {
+        let (mut data, mut out) = (std::ptr::null_mut(), Vec::new());
+        if let (Ok(low), Ok(high)) = (SafeArrayGetLBound(array, 1), SafeArrayGetUBound(array, 1)) {
+            if high >= low && SafeArrayAccessData(array, &raw mut data).is_ok() {
+                out = std::slice::from_raw_parts(data.cast::<f64>(), (high - low + 1) as usize).to_vec();
+                let _ = SafeArrayUnaccessData(array);
+            }
+        }
+        let _ = SafeArrayDestroy(array);
+        out
+    }
+}
+
+/// Something that scrolls, and where it is.
+pub struct Scroller {
+    pub element: IUIAutomationElement,
+    pattern: IUIAutomationScrollPattern,
+    pub bounds: Rect,
+}
+
+impl Scroller {
+    /// 0 to 100, and how much of the content is seen, also in percent.
+    pub fn position(&self) -> Option<(f64, f64)> {
+        // SAFETY: only reads.
+        unsafe { Some((self.pattern.CurrentVerticalScrollPercent().ok().filter(|p| *p >= 0.0)?, self.pattern.CurrentVerticalViewSize().ok()?)) }
+    }
+
+    pub fn go(&self, percent: f64) -> Result<(), String> {
+        // SAFETY: scrolls the content, without input. -1 keeps the other direction.
+        unsafe { self.pattern.SetScrollPercent(-1.0, percent.clamp(0.0, 100.0)) }.map_err(|_| "a página não deixou rolar".into())
+    }
+
+    /// Pixels of content above and below what is seen.
+    pub fn hidden(&self) -> Option<f64> {
+        let (_, view) = self.position()?;
+        (view > 0.0 && view < 100.0).then(|| f64::from(self.bounds.height) * (100.0 - view) / view)
+    }
+}
+
+impl Quiet {
+    /// On the thread that will use it, with COM ready.
+    pub fn new() -> Result<Self, String> {
+        // SAFETY: prepares our own client.
+        unsafe {
+            let client: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).map_err(|_| "a acessibilidade do Windows não abriu")?;
+            let _ = client.SetConnectionTimeout(1_500);
+            let _ = client.SetTransactionTimeout(1_500);
+            // Our requests never move the focus.
+            let _ = client.SetAutoSetFocus(false);
+            Ok(Self { client })
+        }
+    }
+
+    fn root(&self, window: HWND) -> Result<IUIAutomationElement, String> {
+        // SAFETY: a handle that is no longer a window makes the call fail.
+        unsafe { self.client.ElementFromHandle(window) }.map_err(|_| "a janela fechou".into())
+    }
+
+    /// The live control behind an identifier of the driver ("uia-2a.1f").
+    pub fn find(&self, window: HWND, id: &str) -> Result<IUIAutomationElement, String> {
+        let parts: Vec<i32> = id.strip_prefix("uia-").ok_or("alvo sem identidade")?.split('.').map(|part| u32::from_str_radix(part, 16).map(|n| n as i32)).collect::<Result<_, _>>().map_err(|_| "alvo sem identidade")?;
+        // SAFETY: the array belongs to us until the condition is made, and is freed once.
+        unsafe {
+            let array = self.client.IntNativeArrayToSafeArray(&parts).map_err(|_| "alvo sem identidade")?;
+            let value = variant(VT_ARRAY.0 | VT_I4.0, |inner| inner.parray = array);
+            let condition = self.client.CreatePropertyCondition(UIA_RuntimeIdPropertyId, &value);
+            std::mem::forget(value);
+            let _ = SafeArrayDestroy(array);
+            self.root(window)?.FindFirst(TreeScope_Descendants, &condition.map_err(|_| "alvo sem identidade")?).map_err(|_| "a tela mudou".into())
+        }
+    }
+
+    pub fn bounds(element: &IUIAutomationElement) -> Option<Rect> {
+        // SAFETY: only reads.
+        let RECT { left, top, right, bottom } = unsafe { element.CurrentBoundingRectangle() }.ok()?;
+        (right > left && bottom > top).then(|| Rect { x: left, y: top, width: (right - left) as u32, height: (bottom - top) as u32 })
+    }
+
+    /// What a click would do, and by which way.
+    pub fn press(&self, element: &IUIAutomationElement) -> Result<&'static str, String> {
+        // SAFETY: asks the program to do the action of its own control.
+        unsafe {
+            if !element.CurrentIsEnabled().is_ok_and(|enabled| enabled.as_bool()) {
+                return Err("o botão está desativado".into());
+            }
+            let failed = |_| "o programa recusou o clique pela acessibilidade".to_string();
+            if let Ok(pattern) = element.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
+                return pattern.Select().map(|()| "selecionar").map_err(failed);
+            }
+            if let Ok(pattern) = element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
+                return pattern.Invoke().map(|()| "acionar").map_err(failed);
+            }
+            if let Ok(pattern) = element.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
+                return pattern.Toggle().map(|()| "alternar").map_err(failed);
+            }
+            if let Ok(pattern) = element.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
+                let open = pattern.CurrentExpandCollapseState().is_ok_and(|state| state == ExpandCollapseState_Expanded);
+                return if open { pattern.Collapse() } else { pattern.Expand() }.map(|()| "abrir").map_err(failed);
+            }
+        }
+        Err("esse controle não aceita clique sem o mouse".into())
+    }
+
+    /// Writes in a field and reads back.
+    pub fn write(&self, element: &IUIAutomationElement, text: &str) -> Result<(), String> {
+        // SAFETY: as in `press`.
+        unsafe {
+            let pattern = element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).map_err(|_| "esse campo não aceita texto sem o teclado")?;
+            if pattern.CurrentIsReadOnly().map_or(true, |only| only.as_bool()) {
+                return Err("esse campo não aceita texto sem o teclado".into());
+            }
+            pattern.SetValue(&BSTR::from(text)).map_err(|_| "o campo recusou o texto")?;
+            for _ in 0..10 {
+                if pattern.CurrentValue().is_ok_and(|value| String::from_utf16_lossy(&value).trim() == text.trim()) {
+                    return Ok(());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+        }
+        Err("o campo não ficou com o texto".into())
+    }
+
+    /// What scrolls down in this window, the largest first.
+    pub fn scrollers(&self, window: HWND) -> Result<Vec<Scroller>, String> {
+        let yes = variant(VT_BOOL.0, |inner| inner.boolVal = windows::Win32::Foundation::VARIANT_TRUE);
+        // SAFETY: only reads.
+        unsafe {
+            let condition = self.client.CreatePropertyCondition(UIA_ScrollVerticallyScrollablePropertyId, &yes).map_err(|_| "a acessibilidade falhou")?;
+            let list = self.root(window)?.FindAll(TreeScope_Subtree, &condition).map_err(|_| "não achei nada que role nessa janela")?;
+            let mut found: Vec<Scroller> = (0..list.Length().unwrap_or(0))
+                .filter_map(|index| {
+                    let element = list.GetElement(index).ok()?;
+                    let pattern = element.GetCurrentPatternAs(UIA_ScrollPatternId).ok()?;
+                    let bounds = Self::bounds(&element)?;
+                    Some(Scroller { element, pattern, bounds })
+                })
+                .collect();
+            found.sort_by_key(|scroller| std::cmp::Reverse(u64::from(scroller.bounds.width) * u64::from(scroller.bounds.height)));
+            Ok(found)
+        }
+    }
+
+    /// Lines of text seen inside a place, from top to bottom.
+    pub fn lines(&self, window: HWND, area: &Rect) -> Result<Vec<Rect>, String> {
+        let document = variant(VT_I4.0, |inner| inner.lVal = UIA_DocumentControlTypeId.0);
+        // SAFETY: only reads.
+        unsafe {
+            let condition = self.client.CreatePropertyCondition(UIA_ControlTypePropertyId, &document).map_err(|_| "a acessibilidade falhou")?;
+            let document = self.root(window)?.FindFirst(TreeScope_Descendants, &condition).map_err(|_| "essa janela não tem um artigo")?;
+            let text = document.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).map_err(|_| "essa página não informa as linhas")?;
+            let ranges = text.GetVisibleRanges().map_err(|_| "essa página não informa as linhas")?;
+            let mut lines: Vec<Rect> = Vec::new();
+            for index in 0..ranges.Length().unwrap_or(0) {
+                let Ok(range) = ranges.GetElement(index) else { continue };
+                for part in numbers(range.GetBoundingRectangles().unwrap_or(std::ptr::null_mut())).chunks_exact(4) {
+                    lines.push(Rect { x: part[0] as i32, y: part[1] as i32, width: part[2].max(0.0) as u32, height: part[3].max(0.0) as u32 });
+                }
+            }
+            Ok(crate::places::join_lines(lines, area))
+        }
+    }
+}

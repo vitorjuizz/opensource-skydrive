@@ -2,6 +2,8 @@ pub mod agent;
 pub mod brain;
 pub mod codex;
 #[cfg(windows)]
+pub mod desk;
+#[cfg(windows)]
 pub mod draw;
 #[cfg(windows)]
 pub mod eyes;
@@ -13,5 +15,8 @@ pub mod live;
 pub mod local;
 #[cfg(windows)]
 pub mod look;
+pub mod places;
 pub mod plan;
+#[cfg(windows)]
+pub mod quiet;
 pub mod voice;

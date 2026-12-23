@@ -1,0 +1,9 @@
+<!doctype html><html lang="pt-br"><head><meta charset="utf-8"><title>OSSK Leitura</title><style>
+body{margin:0;font:18px/1.6 sans-serif;height:100vh;display:flex;flex-direction:column}header{padding:10px;border-bottom:1px solid}
+main{flex:1;overflow:auto;padding:0 40px}</style></head><body>
+<header><button id="b" onclick="this.dataset.n=1+(+this.dataset.n||0);document.title='OSSK Leitura cliques '+this.dataset.n">Marcar</button>
+<label>Busca <input id="i" aria-label="Busca" oninput="document.body.dataset.t=this.value;document.title='OSSK Leitura texto '+this.value"></label>
+<a href="#fim" id="l">Ir ao fim</a></header>
+<main id="m" tabindex="0"><article id="a"><h1>Um artigo</h1></article><p id="fim">Fim</p></main>
+<script>for(let i=1;i<=120;i++){const p=document.createElement('p');p.textContent='Parágrafo '+i+'. '+'O rio desce devagar entre as pedras e a mata cobre as duas margens até a curva seguinte. '.repeat(3);a.append(p)}
+const m=document.getElementById('m');let t;m.onscroll=()=>{clearTimeout(t);t=setTimeout(()=>document.title='OSSK Leitura em '+Math.round(m.scrollTop),150)}</script></body></html>
