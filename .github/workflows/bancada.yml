@@ -20,4 +20,4 @@ jobs:
           for m in base small; do curl -sSfLO "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$m-q5_1.bin"; done
           T="$GITHUB_WORKSPACE/experimental/assistente/testes"
           g++ -O2 -std=c++17 -Iw/include -Iw/ggml/include "$T/bancada.cpp" -o bancada $(find b -name 'libwhisper.a') $(find b -name 'libggml.a') $(find b -name 'libggml-cpu.a') $(find b -name 'libggml-base.a') -lpthread -ldl
-          nproc; ./bancada ggml-base-q5_1.bin ggml-small-q5_1.bin "$T"/{abrir,clicar,longo,parar,conversa}.wav
+          nproc; ./bancada ggml-base-q5_1.bin ggml-small-q5_1.bin "$T"/{abrir,clicar,longo,parar,conversa,tmp_abrir2,tmp_clicar2,tmp_pesquisa,tmp_ruido}.wav
