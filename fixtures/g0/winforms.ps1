@@ -41,4 +41,9 @@ $form.Add_Shown({
   foreach ($item in $menu.Items) { $item.Add_Click($touched) }
   Add-Content -LiteralPath "$marker.ready" -Value 'winforms'
 })
+# Only for the control at the end of the test: presses its own button when asked.
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 500
+$timer.Add_Tick({ if (Test-Path -LiteralPath "$marker.change") { $timer.Stop(); $save.PerformClick() } })
+$timer.Start()
 [System.Windows.Forms.Application]::Run($form)

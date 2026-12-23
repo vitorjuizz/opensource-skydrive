@@ -78,7 +78,8 @@ try {
   # The detectors of change have to see a change. This script makes it, after the
   # sessions ended; the product has no way to.
   Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-  foreach ($title in $titles) {
+  Set-Content -LiteralPath "$($env:OSSK_MARKER).change" -Value 'winforms'
+  foreach ($title in $titles | Select-Object -Skip 1) {
     $root = [Windows.Automation.AutomationElement]::RootElement.FindFirst('Children', (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty, $title)))
     $named = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty, 'Salvar')
     $isButton = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
