@@ -431,7 +431,7 @@ fn works_while_the_person_types() {
     std::fs::write(folder.join("nota.pdf"), "nota").unwrap();
     let _ = Command::new("explorer.exe").arg(&folder).spawn();
     let explorer = until(20, || open("Pasta de teste OSSK"));
-    let shown = explorer.as_ref().and_then(|window| assistente::files::explorer_folder(window.handle));
+    let shown = explorer.as_ref().and_then(|window| until(10, || assistente::files::explorer_folder(window.handle)));
     report.check("sabe a pasta aberta no Explorador", shown.as_ref().is_some_and(|path| path.ends_with("Pasta de teste OSSK")), format!("{shown:?}"));
     let moved = shown.map(|path| assistente::files::organize(&path, &["nota".into()], "Documentos"));
     report.check("move para uma subpasta", folder.join("Documentos/nota.pdf").is_file(), format!("{moved:?}"));
