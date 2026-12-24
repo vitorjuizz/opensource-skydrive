@@ -66,7 +66,21 @@ pub fn scope(action: &Action, element: Option<&AccessibleElement>, window: Optio
         Action::Minimize(_) => return make(&["minimizar"], "Minimizar janelas".into()),
         Action::CloseTab(_) => return make(&["fechar_aba"], "Fechar abas do Chrome".into()),
         Action::OpenItem(name) => return make(&["icone", &normalize(name)], format!("Abrir \"{}\" da área de trabalho", guard::clean(name))),
-        Action::Wait | Action::Look | Action::Show { .. } | Action::Print | Action::ReadText(_) | Action::Note { .. } | Action::Check(_) | Action::Wipe => return None,
+        Action::Wait
+        | Action::Look
+        | Action::Show { .. }
+        | Action::Print(_)
+        | Action::Search { .. }
+        | Action::Sheet { .. }
+        | Action::Document(_)
+        | Action::Popup
+        | Action::Rule(_)
+        | Action::Tick { .. }
+        | Action::Repeat { .. }
+        | Action::ReadText(_)
+        | Action::Note { .. }
+        | Action::Check(_)
+        | Action::Wipe => return None,
         _ => {}
     }
     let window = window?;

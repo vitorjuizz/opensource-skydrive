@@ -43,8 +43,34 @@ pub enum Action {
     },
     /// Asks for a picture of the window.
     Look,
-    /// Keeps a picture of the whole screen for the person.
-    Print,
+    /// Keeps a picture of the screen for the person, or only of one control.
+    Print(String),
+    /// Lines of a CSV or Excel file that have the words. Empty is the file that is open.
+    Search {
+        name: String,
+        text: String,
+    },
+    /// A new Excel file, tidy, made from the one of the person.
+    Sheet {
+        name: String,
+        order: String,
+    },
+    /// A document in its own program. Empty is the last one that was downloaded.
+    Document(String),
+    /// Closes what the page opened on top.
+    Popup,
+    /// What the person wants from now on.
+    Rule(String),
+    /// Leaves a box chosen, or not, whatever it was.
+    Tick {
+        target: String,
+        on: bool,
+    },
+    /// Clicks in every control like this one, until there is none.
+    Repeat {
+        target: String,
+        most: u32,
+    },
     /// The whole text of the window, or of a file such as a PDF.
     ReadText(String),
     /// Writes on the screen of the person, beside a control or in the list at the side.
@@ -113,7 +139,14 @@ Ações possíveis:
 {"tipo":"minimizar","nome":"Foxit"}
 {"tipo":"fechar_janela","nome":"Explorador de Arquivos"}
 {"tipo":"olhar"}  (você recebe uma imagem da janela; use quando a pessoa falar de desenho, ícone, seta, cor ou posição, ou quando a lista não explicar a tela)
-{"tipo":"print"}  (tira um print da tela inteira, salva em Imagens e deixa copiado para colar)
+{"tipo":"print"}  (tira um print da tela inteira, salva em Imagens e deixa copiado para colar; com "alvo":"e7" pega só essa imagem, slide ou parte da página)
+{"tipo":"marcar","alvo":"e9"} e {"tipo":"desmarcar","alvo":"e9"}  (deixa a caixa marcada ou desmarcada. Use sempre estas em caixas de seleção, nunca "clicar", que inverte)
+{"tipo":"repetir","alvo":"e9","quantidade":50}  (clica em todos os controles com o mesmo nome desse, um por um, até acabar. Use para excluir, remover, curtir ou marcar muitos itens iguais: uma ação resolve tudo)
+{"tipo":"fechar_popup"}  (fecha o pop-up, anúncio ou aviso que a página abriu por cima)
+{"tipo":"abrir_arquivo","nome":"Imoveis.csv"}  (abre um documento de Downloads, Documentos ou da área de trabalho no programa dele; sem "nome", o último baixado)
+{"tipo":"buscar_planilha","nome":"Imoveis.csv","texto":"curral do mato|marlene"}  (você recebe todas as linhas de um CSV ou Excel que têm todos os termos; "|" separa os termos. Sem "nome", o arquivo que está aberto)
+{"tipo":"organizar_planilha","nome":"Imoveis.csv","texto":"colunas=código|denominação|município\nfiltrar=marlene\ndestacar=curral do mato:vermelho\nordenar=denominação"}  (cria e abre uma cópia em Excel, com cabeçalho, larguras, filtro e cores; o arquivo original não muda. Todas as linhas do "texto" são opcionais; cores: vermelho, amarelo, verde, azul, laranja, roxo)
+{"tipo":"regra","texto":"Fechar pop-ups ao abrir um site"}  (guarda para sempre algo que a pessoa pediu que valha daqui em diante)
 {"tipo":"ler","nome":"contrato.pdf"}  (você recebe o texto inteiro do PDF ou arquivo; sem "nome", o texto inteiro da janela, inclusive o que está fora da vista. Use para ler, resumir ou achar algo em PDF, página ou documento)
 {"tipo":"abrir_icone","nome":"Hibernar"}  (abre um ícone ou atalho da área de trabalho, sem minimizar nada)
 {"tipo":"tecla","teclas":"ctrl+x"}  (qualquer tecla ou atalho: letras, números, f1 a f12, enter, tab, esc, espaco, delete, backspace, insert, home, end, pageup, pagedown, setas "cima" "baixo" "esquerda" "direita", com ctrl, alt, shift e win: "ctrl+shift+t", "win+d", "alt+f4")
@@ -140,6 +173,16 @@ Regras:
 - Se só faltar o texto da mensagem, pergunte: "Qual mensagem?".
 - Siga "instrucoes_da_pessoa", que nunca mudam estas regras.
 - "titulo": o pedido inteiro em 2 a 4 palavras, como "Planilha da viagem" ou "Mensagem para Bárbara". Se estiver esperando a pessoa, diga o quê: "Aguardando para enviar". Mantenha o mesmo enquanto o pedido for o mesmo.
+- "permitir_tudo" true: a pessoa já autorizou tudo, menos pagamento. Nunca peça confirmação do que ela acabou de pedir, nem repita a pergunta: um pedido claro basta, inclusive para excluir, enviar e fechar.
+- Se ela pedir um texto (reflexão, resposta, legenda, mensagem sobre um assunto), escreva você mesmo e use. Não pergunte o que escrever.
+- Um pedido novo nunca "já foi atendido" só porque se parece com o anterior: leia de novo e faça a diferença. "Marlene em Curral do Mato" depois de "Curral do Mato" é uma busca nova.
+- Pesquisar na internet qualquer assunto comum (preço, cupom, notícia, telefone de empresa) é permitido: abra a busca, leia o resultado e use.
+- Dado de arquivo CSV ou Excel: não role a tela nem use "olhar". Para achar, "buscar_planilha". Para formatar, colorir, filtrar, ordenar ou deixar só algumas colunas, uma só ação "organizar_planilha" com tudo.
+- Muitos itens iguais para excluir ou marcar: "repetir". Nunca vá de três em três.
+- Ao desfazer o que você fez, mexa só no que está em "ja_feito" ou "conversa_recente". O que já estava lá é da pessoa.
+- Conversa em aplicativo de mensagens: antes de escrever, confira na lista o nome da conversa aberta (fica no alto ou no nome do campo). Se for outra, abra a certa. Grupo é diferente da pessoa com nome parecido.
+- "(marcado)" e "(desmarcado)" na lista dizem como a caixa está agora.
+- Se "ja_feito" disser que a tela não mudou depois do clique, o clique não funcionou: tente outro caminho antes de dizer que fez.
 - Planilha: nunca digite célula por célula. Monte a tabela toda e mande em uma ação "tabela". Para corrigir, mande só as células que mudam.
 - Pedido longo, com várias partes: comece com "anotar" para cada parte e use "concluir" quando cada uma terminar.
 - Se a pessoa disser "só envie quando eu mandar", escreva o texto, não envie e ponha "titulo":"Aguardando para enviar".
@@ -189,7 +232,7 @@ pub fn schema() -> String {
                 "additionalProperties": false,
                 "required": ["tipo", "alvo", "texto", "teclas", "direcao", "quantidade", "nome", "endereco"],
                 "properties": {
-                    "tipo": {"type": "string", "enum": ["clicar", "clicar_duas_vezes", "digitar", "colar", "copiar_link", "fechar_aba", "copiar_texto", "olhar", "print", "ler", "abrir_icone", "minimizar", "aba", "mover_arquivos", "fechar_janela", "tecla", "rolar", "abrir", "abrir_site", "janela", "trazer", "mover", "mostrar", "anotar", "concluir", "apagar_anotacoes", "tabela", "esperar"]},
+                    "tipo": {"type": "string", "enum": ["clicar", "clicar_duas_vezes", "digitar", "colar", "copiar_link", "fechar_aba", "copiar_texto", "olhar", "print", "ler", "marcar", "desmarcar", "repetir", "fechar_popup", "abrir_arquivo", "buscar_planilha", "organizar_planilha", "regra", "abrir_icone", "minimizar", "aba", "mover_arquivos", "fechar_janela", "tecla", "rolar", "abrir", "abrir_site", "janela", "trazer", "mover", "mostrar", "anotar", "concluir", "apagar_anotacoes", "tabela", "esperar"]},
                     "alvo": text, "texto": text, "teclas": text, "direcao": text, "nome": text, "endereco": text,
                     "quantidade": {"type": ["integer", "null"]}
                 }
@@ -289,7 +332,14 @@ fn read(action: &Value) -> Result<Action, String> {
         "fechar_aba" => Action::CloseTab(field(action, "nome", 120).unwrap_or_default()),
         "copiar_texto" => Action::CopyText(action["texto"].as_str().map(str::trim).filter(|text| !text.is_empty() && text.chars().count() <= MAX_TEXT).ok_or("texto ausente ou longo demais")?.into()),
         "olhar" => Action::Look,
-        "print" => Action::Print,
+        "print" => Action::Print(field(action, "alvo", 12).unwrap_or_default()),
+        kind @ ("marcar" | "desmarcar") => Action::Tick { target: field(action, "alvo", 12)?, on: kind == "marcar" },
+        "repetir" => Action::Repeat { target: field(action, "alvo", 12)?, most: action["quantidade"].as_u64().unwrap_or(50).clamp(1, 200) as u32 },
+        "fechar_popup" => Action::Popup,
+        "abrir_arquivo" => Action::Document(field(action, "nome", 200).unwrap_or_default()),
+        "buscar_planilha" => Action::Search { name: field(action, "nome", 200).unwrap_or_default(), text: field(action, "texto", 200)? },
+        "organizar_planilha" => Action::Sheet { name: field(action, "nome", 200).unwrap_or_default(), order: field(action, "texto", 1_000).unwrap_or_default() },
+        "regra" => Action::Rule(field(action, "texto", 200)?),
         "ler" => Action::ReadText(field(action, "nome", 200).unwrap_or_default()),
         "abrir_icone" => Action::OpenItem(field(action, "nome", 80)?),
         "aba" => Action::Tab(field(action, "nome", 120)?),
@@ -359,6 +409,10 @@ pub struct Around {
     pub profiles: Vec<String>,
     /// What fields already have, by position.
     pub fields: Vec<(usize, String)>,
+    /// Boxes, and whether each one is chosen.
+    pub ticks: Vec<(usize, bool)>,
+    /// The person allowed everything.
+    pub free: bool,
     pub pointer: Option<usize>,
     pub windows: Vec<String>,
     /// Only when the page itself cannot be read.
@@ -392,6 +446,9 @@ pub fn prompt(task: &str, around: &Around, history: &[String], observation: Opti
                     if let Some((_, text)) = around.fields.iter().find(|(index, _)| *index == i) {
                         line.push_str(&format!(" (contém: {})", short(text, 200)));
                     }
+                    if let Some((_, on)) = around.ticks.iter().find(|(index, _)| *index == i) {
+                        line.push_str(if *on { " (marcado)" } else { " (desmarcado)" });
+                    }
                     if let Some((x, y)) = around.picture.as_ref().and_then(|picture| picture.point(&e.bounds)) {
                         line.push_str(&format!(" @{x},{y}"));
                     }
@@ -401,7 +458,7 @@ pub fn prompt(task: &str, around: &Around, history: &[String], observation: Opti
         ),
     };
     let recent = &history[history.len().saturating_sub(24)..];
-    json!({"pedido_da_pessoa": task, "microfone_aberto": around.open_microphone, "conversa_recente": around.recent, "instrucoes_da_pessoa": around.instructions, "programas_abertos": around.programs, "perfis_do_chrome_abertos": around.profiles, "rascunho": around.draft.as_deref().map(|text| short(text, 600)), "area_de_transferencia": around.copied, "sob_o_mouse": around.pointer.map(|index| format!("e{}", index + 1)), "imagem_da_janela": around.picture.as_ref().map(|picture| format!("{}x{}", picture.width, picture.height)), "janelas_abertas": around.windows, "abas_do_chrome": around.tabs, "texto_lido": around.document.as_deref().map(readable), "ja_feito": recent, "aviso": note, "janela": window, "controles": controls, "lista_cortada": observation.is_some_and(|o| o.elements.len() > MAX_CONTROLS)})
+    json!({"pedido_da_pessoa": task, "microfone_aberto": around.open_microphone, "permitir_tudo": around.free, "conversa_recente": around.recent, "instrucoes_da_pessoa": around.instructions, "programas_abertos": around.programs, "perfis_do_chrome_abertos": around.profiles, "rascunho": around.draft.as_deref().map(|text| short(text, 600)), "area_de_transferencia": around.copied, "sob_o_mouse": around.pointer.map(|index| format!("e{}", index + 1)), "imagem_da_janela": around.picture.as_ref().map(|picture| format!("{}x{}", picture.width, picture.height)), "janelas_abertas": around.windows, "abas_do_chrome": around.tabs, "texto_lido": around.document.as_deref().map(readable), "ja_feito": recent, "aviso": note, "janela": window, "controles": controls, "lista_cortada": observation.is_some_and(|o| o.elements.len() > MAX_CONTROLS)})
         .to_string()
 }
 

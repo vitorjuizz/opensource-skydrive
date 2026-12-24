@@ -33,6 +33,12 @@ COMO USAR
 - "envie" manda a mensagem que ele deixou escrita. Ou combine: "toda vez que eu estalar os
   dedos, envie". Para cancelar: "pare de enviar quando eu estalar".
 - "liste na tela os passos", "marque onde fica cada botão". Para apagar: "limpe a tela".
+- "feche o pop-up", "feche todas as abas do Mercado Livre", "abra o arquivo que baixou".
+- Regras: "toda vez que abrir um site, feche os pop-ups". Depois: "quais são as regras",
+  "esqueça a regra dos pop-ups".
+- Planilha CSV ou Excel: "ache a Marlene do Curral do Mato na planilha", "deixe só código,
+  nome e município e pinte de vermelho o Curral do Mato". Ele cria uma cópia; a sua não muda.
+- "tire print só dessa imagem".
 - O que precisar de raciocínio vai para o seu plano: "resuma esta página",
   "onde fica o filtro da planilha?".
 - Passe o mouse na ilha: o X fecha e desliga o microfone; os três pontos abrem conversa,

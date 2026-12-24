@@ -103,6 +103,25 @@ O assistente guarda por 10 minutos a mensagem que escreveu e não enviou. "Envie
 
 `tabela` cola linhas e colunas de uma vez no Excel ou no Google Planilhas e devolve o que estava copiado. Fórmulas que chamam outro programa, um site ou outra planilha são recusadas.
 
+### Arquivo CSV ou Excel
+
+`sheet.rs` lê o arquivo direto do disco, sem rolar a tela. `buscar_planilha` devolve só as linhas com todos os termos. `organizar_planilha` grava uma cópia `.xlsx` ao lado do original, com colunas escolhidas, filtro, ordem e cores, e a abre. O original nunca é alterado e nenhuma fórmula é gravada. Lê a primeira aba.
+
+## Regras da pessoa
+
+"Toda vez que…", "sempre que…", "quando eu falar…" e "crie essa regra…" guardam a frase em `minhas-instrucoes.txt`, que vai com cada pedido à IA e aparece em Ajustes. "Quais são as regras?" lista e "esqueça a regra dos pop-ups" apaga. A IA só guarda uma regra quando a fala da pessoa pediu: texto de página não ensina. Com uma regra de fechar pop-ups, o programa procura o botão de fechar por até 6 s depois de abrir um site, sem IA.
+
+## Frase cortada
+
+Se a fala para em "no", "da", "sobre" ou em um verbo sozinho ("copie"), o programa espera a outra metade: 2,6 s, ou 1,3 s para o verbo sozinho. "Para" logo depois de "desça" não é ordem de parar.
+
+## Caixas, listas e clique sem efeito
+
+- `marcar` e `desmarcar` leem o estado da caixa antes: a que já está certa não é tocada.
+- `repetir` clica em todos os controles com o mesmo nome até acabar, com uma só chamada à IA. Para se a lista não diminuir. Cada clique passa pelas mesmas regras.
+- Se o último clique não mudou nada na janela, a IA é avisada e tenta de novo antes de dizer que fez.
+- Item de lista de página (conversa do WhatsApp) que ignora a acessibilidade recebe o clique por mensagem à página.
+
 ## Permitir tudo
 
 Um botão nos Ajustes desliga todos os cartões, por decisão do dono. Ligar exige um clique ou tecla de verdade; desligar funciona também por voz ("pare de permitir tudo"). A barra mostra "tudo liberado" enquanto estiver ligado. Nesse modo (`judge_free`), por decisão do dono em 24 dez 2026:

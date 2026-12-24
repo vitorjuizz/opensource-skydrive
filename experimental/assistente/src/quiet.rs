@@ -44,6 +44,25 @@ fn numbers(array: *mut SAFEARRAY) -> Vec<f64> {
     }
 }
 
+/// The same for numbers of 4 bytes.
+fn whole_numbers(array: *mut SAFEARRAY) -> Vec<i32> {
+    if array.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: as in `numbers`.
+    unsafe {
+        let (mut data, mut out) = (std::ptr::null_mut(), Vec::new());
+        if let (Ok(low), Ok(high)) = (SafeArrayGetLBound(array, 1), SafeArrayGetUBound(array, 1)) {
+            if high >= low && SafeArrayAccessData(array, &raw mut data).is_ok() {
+                out = std::slice::from_raw_parts(data.cast::<i32>(), (high - low + 1) as usize).to_vec();
+                let _ = SafeArrayUnaccessData(array);
+            }
+        }
+        let _ = SafeArrayDestroy(array);
+        out
+    }
+}
+
 /// The program may take long because it opened a question: that is not a failure,
 /// and doing it again would do it twice.
 fn done(result: windows::core::Result<()>) -> Result<(), Hand> {
@@ -221,7 +240,8 @@ impl Quiet {
     }
 
     /// Closes one tab of the strip of Chrome. `Ok(None)` when no tab has this name.
-    pub fn close_tab(&self, window: HWND, name: &str) -> Result<Option<String>, String> {
+    /// With `any`, a doubt between tabs closes the first one.
+    pub fn close_tab(&self, window: HWND, name: &str, any: bool) -> Result<Option<String>, String> {
         let kind = |id: i32| variant(VT_I4.0, |inner| inner.lVal = id);
         let all = |root: &IUIAutomationElement, id: i32| -> Vec<IUIAutomationElement> {
             // SAFETY: only reads.
@@ -251,6 +271,7 @@ impl Quiet {
             [] if !name.is_empty() && here() => tabs.iter().find(|tab| seen(tab)).ok_or("não achei a aba atual")?,
             [] => return Ok(None),
             [one] => one,
+            [first, ..] if any => first,
             _ if exact.len() == 1 => exact[0],
             _ => fits
                 .iter()
@@ -321,6 +342,34 @@ impl Quiet {
             }
         }
         (!best.is_empty()).then_some(best)
+    }
+
+    /// The boxes of a window, by the identity that the driver gives, and their state.
+    pub fn ticks(&self, window: HWND) -> Vec<(String, bool)> {
+        let mut found = Vec::new();
+        for kind in [UIA_CheckBoxControlTypeId, UIA_RadioButtonControlTypeId] {
+            let value = variant(VT_I4.0, |inner| inner.lVal = kind.0);
+            // SAFETY: only reads; the array of the identity is ours and is freed once.
+            unsafe {
+                let Ok(condition) = self.client.CreatePropertyCondition(UIA_ControlTypePropertyId, &value) else { continue };
+                let Ok(list) = self.root(window).and_then(|root| root.FindAll(TreeScope_Descendants, &condition).map_err(|_| String::new())) else { continue };
+                for index in 0..list.Length().unwrap_or(0).min(80) {
+                    let Ok(element) = list.GetElement(index) else { continue };
+                    let on = match element.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
+                        Ok(pattern) => pattern.CurrentToggleState().ok().map(|state| state == ToggleState_On),
+                        Err(_) => element
+                            .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+                            .ok()
+                            .and_then(|pattern| pattern.CurrentIsSelected().ok())
+                            .map(|on| on.as_bool()),
+                    };
+                    let (Some(on), Ok(array)) = (on, element.GetRuntimeId()) else { continue };
+                    let id = whole_numbers(array).into_iter().map(|part| format!("{:x}", part as u32)).collect::<Vec<_>>().join(".");
+                    found.push((format!("uia-{id}"), on));
+                }
+            }
+        }
+        found
     }
 
     pub fn value(&self, element: &IUIAutomationElement) -> Option<String> {

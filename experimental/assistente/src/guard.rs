@@ -187,6 +187,8 @@ pub fn judge_free(action: &Action, element: Option<&AccessibleElement>, window: 
             }
         }
         (Action::Click { .. } | Action::Type { .. } | Action::Paste { .. } | Action::Show { .. } | Action::CopyLink(Some(_)), None, _) => Never("esse controle não está na tela"),
+        // They become clicks, and each click is judged.
+        (Action::Tick { .. } | Action::Repeat { .. }, ..) => Never("esse passo é feito clique a clique"),
         _ => Go,
     }
 }
@@ -219,7 +221,12 @@ pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Optio
         | Action::Bring(_)
         | Action::MoveTo { .. }
         | Action::SwitchWindow(_)
-        | Action::Print
+        | Action::Print(_)
+        | Action::Search { .. }
+        | Action::Sheet { .. }
+        | Action::Document(_)
+        | Action::Popup
+        | Action::Rule(_)
         | Action::Check(_)
         | Action::Wipe
         | Action::ReadText(_) => {
@@ -255,6 +262,7 @@ pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Optio
                 Ask("escreve por cima do que estiver nas células")
             }
         }
+        Action::Tick { .. } | Action::Repeat { .. } => Never("esse passo é feito clique a clique"),
         Action::Scroll { .. } | Action::CopyLink(None) => Go,
         Action::CopyLink(Some(_)) => match element {
             Some(element) if element.name == PROTECTED => Never(LOGIN),
@@ -456,7 +464,16 @@ pub fn describe(action: &Action, element: Option<&AccessibleElement>, window: Op
         Action::Minimize(name) => format!("Minimizar \"{}\"", clean(name)),
         Action::CloseWindow { name, .. } => format!("Fechar a janela \"{}\"", clean(name)),
         Action::Look => "Olhar a janela".into(),
-        Action::Print => "Tirar um print da tela".into(),
+        Action::Print(_) if element.is_some() => format!("Tirar um print só de {what}"),
+        Action::Print(_) => "Tirar um print da tela".into(),
+        Action::Search { text, .. } => format!("Procurar na planilha: {}", clean(text)),
+        Action::Sheet { .. } => "Criar uma cópia organizada da planilha".into(),
+        Action::Document(name) if name.is_empty() => "Abrir o último arquivo baixado".into(),
+        Action::Document(name) => format!("Abrir o arquivo \"{}\"", clean(name)),
+        Action::Popup => "Fechar o pop-up".into(),
+        Action::Rule(text) => format!("Guardar a regra: {}", clean(text)),
+        Action::Tick { on, .. } => format!("{} {what}{place}", if *on { "Marcar" } else { "Desmarcar" }),
+        Action::Repeat { .. } => format!("Clicar em todos os {what}{place}"),
         Action::ReadText(name) if name.is_empty() => "Ler o texto inteiro da janela".into(),
         Action::ReadText(name) => format!("Ler o arquivo \"{}\"", clean(name)),
         Action::Note { text, .. } => format!("Anotar na tela: {}", clean(text)),

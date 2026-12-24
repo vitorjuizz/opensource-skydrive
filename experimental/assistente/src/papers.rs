@@ -6,16 +6,46 @@ use std::time::Duration;
 const KINDS: [&str; 6] = ["pdf", "txt", "csv", "md", "json", "log"];
 const LARGEST: u64 = 60_000_000;
 
+/// What a person opens to read or write. Nothing here runs.
+const DOCUMENTS: [&str; 30] = [
+    "pdf", "txt", "csv", "tsv", "md", "json", "log", "xlsx", "xls", "ods", "docx", "doc", "odt", "rtf", "pptx", "ppt", "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "mp3", "wav", "m4a", "mp4",
+    "mov", "mkv", "zip",
+];
+
+fn kind(path: &Path) -> String {
+    path.extension().and_then(|kind| kind.to_str()).unwrap_or_default().to_lowercase()
+}
+
+pub fn is_document(path: &Path) -> bool {
+    DOCUMENTS.contains(&kind(path).as_str())
+}
+
 /// The newest file that has the words of the name.
 pub fn find(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
-    let wanted = normalize(Path::new(name).file_stem()?.to_str()?);
+    find_among(name, folders, &KINDS)
+}
+
+pub fn find_any(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
+    find_among(name, folders, &DOCUMENTS)
+}
+
+/// The last document that arrived in the folder.
+pub fn newest(folder: &Path) -> Option<PathBuf> {
+    let time = |path: &PathBuf| path.metadata().and_then(|data| data.modified().map(|changed| data.created().map_or(changed, |made| made.max(changed)))).ok();
+    std::fs::read_dir(folder).ok()?.flatten().map(|entry| entry.path()).filter(|path| path.is_file() && is_document(path)).max_by_key(time)
+}
+
+pub fn find_among(name: &str, folders: &[PathBuf], kinds: &[&str]) -> Option<PathBuf> {
+    // "Imóveis 2921807" has no kind; "nota 1.2" is not one either.
+    let path = Path::new(name);
+    let known = DOCUMENTS.contains(&kind(path).as_str());
+    let wanted = normalize(if known { path.file_stem()?.to_str()? } else { name });
     let mut best: Option<(bool, std::time::SystemTime, PathBuf)> = None;
     let mut left = 20_000;
     for folder in folders {
         walk(folder, 3, &mut left, &mut |path| {
-            let kind = path.extension().and_then(|kind| kind.to_str()).unwrap_or_default().to_lowercase();
             let stem = normalize(path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default());
-            if wanted.is_empty() || !KINDS.contains(&kind.as_str()) || !format!(" {stem} ").contains(&format!(" {wanted} ")) {
+            if wanted.is_empty() || !kinds.contains(&kind(path).as_str()) || !format!(" {stem} ").contains(&format!(" {wanted} ")) {
                 return;
             }
             let time = path.metadata().and_then(|data| data.modified()).unwrap_or(std::time::UNIX_EPOCH);
@@ -96,6 +126,13 @@ mod tests {
         assert!(text.contains("350 reais"), "{text}");
         assert_eq!(find("guincho", std::slice::from_ref(&folder)), Some(found));
         assert!(find("outro", std::slice::from_ref(&folder)).is_none());
+        // The last document, never a program.
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(folder.join("Imoveis_2921807.csv"), "a;b").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(folder.join("jogo.exe"), "MZ").unwrap();
+        assert!(newest(&folder).unwrap().ends_with("Imoveis_2921807.csv"));
+        assert!(find_any("imoveis 2921807", std::slice::from_ref(&folder)).is_some() && find_any("jogo", std::slice::from_ref(&folder)).is_none());
         assert!(read(&folder.join("vazio.pdf")).unwrap_err().contains("imagem"));
         assert!(read(&folder.join("ruim.pdf")).is_err());
         std::fs::remove_dir_all(&folder).unwrap();

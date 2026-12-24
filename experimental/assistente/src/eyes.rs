@@ -412,25 +412,68 @@ impl Desktop for Computer {
         done
     }
 
-    fn print(&mut self) -> Result<String, String> {
+    fn print(&mut self, place: Option<&Rect>) -> Result<String, String> {
         let pictures = files::known().into_iter().find(|(name, _)| *name == "imagens").map(|(_, path)| path).ok_or("não achei a pasta Imagens")?;
         let folder = ["Capturas de tela", "Screenshots"].iter().map(|name| pictures.join(name)).find(|path| path.is_dir()).unwrap_or_else(|| pictures.join("Capturas de tela"));
         std::fs::create_dir_all(&folder).map_err(|_| "não consegui abrir a pasta Imagens")?;
         // SAFETY: only reads the clock.
         let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
         let name = format!("Print {:04}-{:02}-{:02} {:02}{:02}{:02}-{:03}.png", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds);
-        crate::sight::print(HWND(FRONT.load(Ordering::Relaxed) as *mut c_void), &folder.join(&name))?;
+        // The window may still be coming to the front.
+        if place.is_some() {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        crate::sight::print(HWND(FRONT.load(Ordering::Relaxed) as *mut c_void), &folder.join(&name), place)?;
         Ok(format!("Print copiado e salvo em Imagens: {name}. Para colar, diga \"cole aqui\" ou Ctrl+V."))
     }
 
-    fn read_text(&mut self, window: Option<&WindowRef>, name: &str) -> Result<String, String> {
-        let here = desk::windows().iter().filter(|w| w.process == "explorer.exe" && !w.minimized).find_map(|w| files::explorer_folder(w.handle));
-        let folders = || {
-            let mut list: Vec<PathBuf> =
-                here.clone().into_iter().chain(files::known().into_iter().filter(|(name, _)| matches!(*name, "downloads" | "documentos" | "area de trabalho")).map(|(_, path)| path)).collect();
-            list.dedup();
-            list
+    fn search(&mut self, window: Option<&WindowRef>, name: &str, words: &str) -> Result<String, String> {
+        Ok(crate::sheet::search(&crate::sheet::rows(&spreadsheet(window, name)?)?, words))
+    }
+
+    fn sheet(&mut self, window: Option<&WindowRef>, name: &str, order: &str) -> Result<String, String> {
+        let from = spreadsheet(window, name)?;
+        let (path, said) = crate::sheet::organize(&from, order)?;
+        self.remember();
+        launch(&path)?;
+        Ok(format!("Criei e abri {} ({said}). O original não mudou.", path.file_name().and_then(|name| name.to_str()).unwrap_or("a planilha")))
+    }
+
+    fn document(&mut self, name: &str) -> Result<String, String> {
+        let path = if name.is_empty() {
+            let downloads = files::known().into_iter().find(|(name, _)| *name == "downloads").map(|(_, path)| path).ok_or("não achei a pasta Downloads")?;
+            papers::newest(&downloads).ok_or("não há documento em Downloads")?
+        } else {
+            papers::find_any(name, &folders()).ok_or(format!("não achei o arquivo {name}"))?
         };
+        self.remember();
+        launch(&path)?;
+        Ok(path.file_name().and_then(|name| name.to_str()).unwrap_or(name).into())
+    }
+
+    fn ticks(&mut self, observation: &Observation) -> Vec<(usize, bool)> {
+        if !observation.elements.iter().any(|e| matches!(e.role.as_str(), "CheckBox" | "RadioButton")) {
+            return Vec::new();
+        }
+        let list = handle(&observation.window.id).and_then(|root| Some(self.quiet.as_ref()?.ticks(root))).unwrap_or_default();
+        observation.elements.iter().enumerate().filter_map(|(index, e)| Some((index, list.iter().find(|(id, _)| *id == e.id)?.1))).collect()
+    }
+
+    fn close_tabs(&mut self, window: &Window, name: &str) -> Result<usize, String> {
+        let quiet = self.quiet.as_ref().ok_or("sem acessibilidade")?;
+        let mut count = 0;
+        while count < 60 && hands::STOP.now() == self.started {
+            match quiet.close_tab(desk::hwnd(window), name, true) {
+                Ok(Some(_)) => count += 1,
+                Ok(None) => break,
+                Err(why) if count == 0 => return Err(why),
+                Err(_) => break,
+            }
+        }
+        Ok(count)
+    }
+
+    fn read_text(&mut self, window: Option<&WindowRef>, name: &str) -> Result<String, String> {
         if !name.is_empty() {
             return papers::read(&papers::find(name, &folders()).ok_or(format!("não achei {name} em Downloads, Documentos nem na área de trabalho"))?);
         }
@@ -547,6 +590,44 @@ impl Desktop for Computer {
         }
         match text {
             Some(text) => quiet.write(&live, text, guard::replaces(&wanted.role, &wanted.name, &quiet.value(&live).unwrap_or_default())),
+            // The lines of a page say that they were chosen and do nothing: only the mouse
+            // that the page sees opens a conversation.
+            None if matches!(wanted.role.as_str(), "ListItem" | "DataItem" | "TreeItem" | "Custom" | "Group") && mail::page(root).is_some() => {
+                let names = |o: &Observation| o.elements.iter().map(|e| (e.role.clone(), e.name.clone(), e.bounds.clone())).collect::<Vec<_>>();
+                let before = self.driver.observe(&observation.window.id).map(|o| names(&o)).unwrap_or_default();
+                let pressed = quiet.press(&live);
+                if matches!(pressed, Err(Hand::Failed(_))) {
+                    return pressed;
+                }
+                let changed = |driver: &WindowsDriver, time: u64| {
+                    let until = Instant::now() + Duration::from_millis(time);
+                    loop {
+                        if driver.observe(&observation.window.id).is_ok_and(|o| names(&o) != before) {
+                            return true;
+                        }
+                        if Instant::now() > until {
+                            return false;
+                        }
+                        std::thread::sleep(Duration::from_millis(60));
+                    }
+                };
+                if pressed.is_ok() && changed(&self.driver, 350) {
+                    return Ok(());
+                }
+                let page = mail::page(root).ok_or(needed("a página fechou"))?;
+                let (x, y) = Quiet::bounds(&live).map(|place| hands::center(&place)).ok_or(needed("não está à vista"))?;
+                // SAFETY: only reads which window is in front.
+                let front = unsafe { GetForegroundWindow() }.0 as isize;
+                let sent = mail::click(page, x, y);
+                let done = sent && changed(&self.driver, 700);
+                // SAFETY: as above.
+                if front != root.0 as isize && unsafe { GetForegroundWindow() }.0 as isize != front {
+                    if let Some(window) = desk::windows().into_iter().find(|w| w.handle == front && !w.minimized) {
+                        let _ = desk::bring(&window);
+                    }
+                }
+                if done { Ok(()) } else { Err(needed("a página ignorou o clique")) }
+            }
             None => quiet.press(&live),
         }
     }
@@ -671,7 +752,7 @@ impl Desktop for Computer {
     }
 
     fn close_tab(&mut self, window: &Window, name: &str) -> Result<Option<String>, String> {
-        self.quiet.as_ref().ok_or("sem acessibilidade")?.close_tab(desk::hwnd(window), name)
+        self.quiet.as_ref().ok_or("sem acessibilidade")?.close_tab(desk::hwnd(window), name, false)
     }
 
     fn written(&mut self, observation: &Observation, index: usize) -> Option<String> {
@@ -768,6 +849,36 @@ impl Desktop for Computer {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// Where the documents of a person are, the folder that is open first.
+fn folders() -> Vec<PathBuf> {
+    let here = desk::windows().iter().filter(|w| w.process == "explorer.exe" && !w.minimized).find_map(|w| files::explorer_folder(w.handle));
+    let mut list: Vec<PathBuf> =
+        here.into_iter().chain(files::known().into_iter().filter(|(name, _)| matches!(*name, "downloads" | "documentos" | "area de trabalho")).map(|(_, path)| path)).collect();
+    list.dedup();
+    list
+}
+
+/// The spreadsheet that was named, or the one that a window shows by its title.
+fn spreadsheet(window: Option<&WindowRef>, name: &str) -> Result<PathBuf, String> {
+    let find = |name: &str| papers::find_among(name, &folders(), &crate::sheet::KINDS);
+    if !name.is_empty() {
+        return find(name).ok_or(format!("não achei a planilha {name} em Downloads, Documentos nem na área de trabalho"));
+    }
+    let titles = window.map(|w| w.title.clone()).into_iter().chain(desk::windows().into_iter().map(|w| w.title));
+    titles
+        .filter(|title| [".csv", ".xls", "excel", "planilhas", "sheets", "calc"].iter().any(|word| title.to_lowercase().contains(word)))
+        .find_map(|title| find(title.split(" - ").next()?.trim_start_matches(['*', ' '])))
+        .ok_or("não sei qual é o arquivo da planilha; diga o nome dele".into())
+}
+
+/// Opens a document in the program that the person uses for it.
+fn launch(path: &std::path::Path) -> Result<(), String> {
+    if !papers::is_document(path) {
+        return Err("só abro documentos, não programas".into());
+    }
+    Command::new(system("explorer.exe")).arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ()).map_err(|_| "o Windows não abriu".into())
 }
 
 fn system(program: &str) -> PathBuf {

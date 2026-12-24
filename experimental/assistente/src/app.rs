@@ -116,6 +116,7 @@ enum ToWindow {
     Check(String),
     Wipe,
     Title(String),
+    Rule(String),
     /// A message is ready and was not sent.
     Drafted(bool),
 }
@@ -232,6 +233,10 @@ struct State {
     notes_until: Option<Instant>,
     /// A snap of the fingers sends the message that is ready.
     snap: bool,
+    /// The sentence stopped in the middle: it waits for the rest until then.
+    half: Option<(String, Instant)>,
+    /// "Desça", and when it was said: "para" may be the rest of it.
+    moved: Option<(String, Instant)>,
     drafted: bool,
     tour: Option<(usize, Instant)>,
     lesson_until: Option<Instant>,
@@ -292,6 +297,9 @@ impl Person for Someone {
     }
     fn title(&mut self, text: &str) {
         let _ = self.window.send(ToWindow::Title(text.into()));
+    }
+    fn rule(&mut self, text: &str) {
+        let _ = self.window.send(ToWindow::Rule(text.into()));
     }
     fn allows(&mut self, question: &Question) -> Answer {
         if ALLOW_ALL.load(Ordering::Relaxed) && !question.money {
@@ -619,6 +627,8 @@ pub fn run() {
             notes: Vec::new(),
             notes_until: None,
             snap: false,
+            half: None,
+            moved: None,
             drafted: false,
             tour: None,
             lesson_until: None,
@@ -789,7 +799,7 @@ unsafe fn build(panel: HWND, entry: HWND, scale: f32) {
             normal,
         );
         SendMessageW(rules, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(w!("Ex.: use sempre o Chrome").as_ptr() as isize)));
-        SendMessageW(rules, windows::Win32::UI::Controls::EM_LIMITTEXT, Some(WPARAM(500)), None);
+        SendMessageW(rules, windows::Win32::UI::Controls::EM_LIMITTEXT, Some(WPARAM(1_500)), None);
         control(panel, w!("STATIC"), "O que você pede e os textos da janela da frente vão para a IA que responder. Não use com banco aberto.", 0, PRIVACY, [20.0, 462.0, 420.0, 38.0], small);
         button("Fechar o assistente", QUIT, [20.0, 500.0, 420.0, 50.0]);
 
@@ -1041,6 +1051,8 @@ fn set_status(text: &str) {
 }
 
 fn log(text: &str) {
+    let hidden = local::masked(text);
+    let text = if text.starts_with("Você") { hidden.as_str() } else { text };
     if let Some(edit) = item(LOG) {
         // SAFETY: writes at the end of our own control.
         unsafe {
@@ -1111,6 +1123,53 @@ fn is_busy() -> bool {
 }
 
 /// Everything that is asked passes here. `true` when it is already solved.
+/// `false` when there is no more room.
+fn keep_rule(text: &str) -> bool {
+    let text = text.replace([';', '\n', '\r'], ",");
+    let old = text_of(RULES);
+    if old.split(';').any(|rule| normalize(rule) == normalize(&text)) {
+        return true;
+    }
+    let new = if old.trim().is_empty() { text } else { format!("{}; {text}", old.trim().trim_end_matches(';')) };
+    if new.chars().count() > 1_500 {
+        return false;
+    }
+    put_rules(&new);
+    true
+}
+
+fn put_rules(text: &str) {
+    if let Some(edit) = item(RULES) {
+        // SAFETY: our own control.
+        let _ = unsafe { SetWindowTextW(edit, &HSTRING::from(text)) };
+    }
+    save();
+}
+
+fn teach_rule(rule: local::Rule) {
+    let rules: Vec<String> = text_of(RULES).split(';').map(|rule| rule.trim().to_string()).filter(|rule| !rule.is_empty()).collect();
+    match rule {
+        local::Rule::Keep(text) => {
+            let short = local::title(&text);
+            say(&if keep_rule(&text) { format!("Regra guardada: {short}") } else { "As regras estão cheias. Apague alguma em Ajustes, Instruções próprias.".into() });
+        }
+        local::Rule::List if rules.is_empty() => say("Não há regras guardadas."),
+        local::Rule::List => say(&format!("Suas regras: {}.", rules.join("; "))),
+        local::Rule::Forget(words) => {
+            let left: Vec<String> = rules.iter().filter(|rule| !words.is_empty() && !places::resembles(&words, rule)).cloned().collect();
+            let gone = rules.len() - left.len();
+            if gone > 0 {
+                put_rules(&left.join("; "));
+            }
+            say(&match gone {
+                0 => "Não achei essa regra. Diga \"quais são as regras\".".to_string(),
+                1 => "Esqueci a regra.".into(),
+                many => format!("Esqueci {many} regras."),
+            });
+        }
+    }
+}
+
 fn route(text: &str) -> bool {
     let Some((busy, teaching, reading)) = with(|s| (s.busy, s.teaching, !s.reading.is_empty())) else { return true };
     if teaching {
@@ -1128,6 +1187,10 @@ fn route(text: &str) -> bool {
             say(if on { "Combinado: escrevo e espero. Estale os dedos, ou diga \"envie\", e eu mando." } else { "Combinado: o estalo não envia mais." });
             return true;
         }
+    }
+    if let Some(rule) = local::rule(text) {
+        teach_rule(rule);
+        return true;
     }
     if let Some(name) = routines::lesson(text) {
         begin_lesson(&name);
@@ -1169,7 +1232,7 @@ fn submit(text: String, heard: bool, asked: Instant) {
         return;
     }
     hide_lesson();
-    let instructions = text_of(RULES).chars().take(500).collect();
+    let instructions = text_of(RULES).chars().take(1_500).collect();
     with(|state| {
         state.last = text.clone();
         state.title = Some(local::title(&text));
@@ -1350,6 +1413,15 @@ fn refuses(text: &str) -> bool {
 fn hear(event: Hear) {
     let Some((busy, card, reading, teaching)) = with(|state| (state.busy, state.card.is_some(), !state.reading.is_empty(), state.teaching)) else { return };
     let active = busy || reading;
+    // The rest of a sentence that stopped in the middle.
+    let event = match event {
+        Hear::Words(text, paused) => {
+            let text = continued(&text, false, reading);
+            Hear::Words(text, paused)
+        }
+        Hear::Sentence(text) => Hear::Sentence(continued(&text, true, reading)),
+        other => other,
+    };
     let stops = |text: &str| local::parse(text) == Some(Command::Stop);
     let caption = |text: &str, time: u64| {
         with(|state| state.caption = Some((text.into(), Instant::now() + Duration::from_millis(time))));
@@ -1394,7 +1466,7 @@ fn hear(event: Hear) {
             let Some(text) = with(|state| state.begun.rest(&text)).flatten() else { return };
             let busy = is_working();
             // What can be undone begins before the end of the sentence.
-            let request = local::request(&text).filter(local::early);
+            let request = local::request(&text).filter(local::early).filter(|_| local::waits(&text).is_none());
             let hold = matches!(request.as_ref().map(|r| &r.command), Some(Command::Read(Reading::Pause))) && active;
             let new = with(|state| state.early.as_deref() != Some(normalize(&text).as_str())) == Some(true);
             // A whole sentence goes to the model at once; it does not act before the person
@@ -1416,6 +1488,9 @@ fn hear(event: Hear) {
         Hear::Sentence(text) => {
             caption(&text, 1_500);
             let early = with(|state| state.early.take()).flatten();
+            if local::moving(&text) {
+                with(|state| state.moved = Some((text.clone(), Instant::now())));
+            }
             let Some(text) = with(|state| std::mem::take(&mut state.begun).rest(&text)).flatten() else { return };
             let busy = is_working();
             if early.as_deref() == Some(normalize(&text).as_str()) {
@@ -1436,6 +1511,10 @@ fn hear(event: Hear) {
             }
             let known = teaching || with(|state| state.book.lock().is_ok_and(|book| book.find(&text).is_some())) == Some(true) || with(|state| state.asking) == Some(true);
             if local::for_another(&text) {
+                return;
+            }
+            if let Some(time) = local::waits(&text).filter(|_| !known && !card) {
+                with(|state| state.half = Some((text, Instant::now() + Duration::from_millis(time))));
                 return;
             }
             if (!known && !local::worth(&text)) || (stops(&text) && !active) {
@@ -1490,7 +1569,50 @@ fn hear(event: Hear) {
 struct Over;
 impl Drop for Over {
     fn drop(&mut self) {
-        voice::pending(false);
+        voice::pending(with(|state| state.half.is_some()) == Some(true));
+    }
+}
+
+/// What was said, with the half that was waiting for it.
+fn continued(text: &str, ended: bool, reading: bool) -> String {
+    with(|state| {
+        let stop = local::parse(text) == Some(Command::Stop);
+        let moved = state.moved.as_ref().filter(|(_, since)| since.elapsed() < Duration::from_millis(3_000) && !reading).map(|(verb, _)| verb.clone());
+        let half = match &state.half {
+            Some((half, _)) if stop && !local::moving(half) => {
+                state.half = None;
+                return text.to_string();
+            }
+            Some((half, _)) => half.clone(),
+            // "Desça... para a parte de texto": not an order to stop.
+            None if normalize(text) == "para" && moved.is_some() => moved.unwrap_or_default(),
+            None => return text.to_string(),
+        };
+        if ended {
+            state.half = None;
+        } else if let Some((_, until)) = &mut state.half {
+            *until = Instant::now() + Duration::from_millis(2_600);
+        }
+        local::join(&half, text)
+    })
+    .unwrap_or_else(|| text.to_string())
+}
+
+/// The other half did not come: what there is goes as it is.
+fn give_up_waiting() {
+    let Some(text) = with(|state| state.half.take_if(|(_, until)| Instant::now() >= *until)).flatten().map(|(text, _)| text) else { return };
+    voice::pending(false);
+    let busy = is_working();
+    let clean = normalize(&text);
+    if clean.ends_with(" para") && local::moving(clean.trim_end_matches(" para")) {
+        if busy {
+            stop();
+        }
+        return;
+    }
+    if local::worth(&text) {
+        log(&if busy { format!("Você (voz), junto: {text}") } else { format!("Você (voz): {text}") });
+        begin(&text, busy);
     }
 }
 
@@ -2178,6 +2300,7 @@ fn tick() {
         log("Você: Tab, permitir uma vez");
         close_card(Answer::Once);
     }
+    give_up_waiting();
     let events: Vec<ToWindow> = with(|state| state.events.try_iter().collect()).unwrap_or_default();
     events.into_iter().for_each(handle);
 
@@ -2296,6 +2419,9 @@ fn handle(event: ToWindow) {
         }
         ToWindow::Check(text) => check_note(&text),
         ToWindow::Wipe => change_notes(Vec::clear),
+        ToWindow::Rule(text) => {
+            keep_rule(&text);
+        }
         ToWindow::Title(text) => {
             with(|state| state.title = Some(text.clone()));
             if with(|state| state.mode) == Some(Mode::Working) {

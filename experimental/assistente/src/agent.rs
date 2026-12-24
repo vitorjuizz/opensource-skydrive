@@ -123,7 +123,8 @@ pub trait Desktop {
         None
     }
     /// The whole screen in a file, that is also copied. Says where it is.
-    fn print(&mut self) -> Result<String, String> {
+    /// `None` is the whole screen.
+    fn print(&mut self, _: Option<&Rect>) -> Result<String, String> {
         Err("não consigo tirar print aqui".into())
     }
     /// All the text of the window, or of the file with this name.
@@ -131,6 +132,26 @@ pub trait Desktop {
         Err("não consigo ler esse documento".into())
     }
     /// Opens an icon of the desktop.
+    /// Lines of a spreadsheet that have the words.
+    fn search(&mut self, _: Option<&WindowRef>, _: &str, _: &str) -> Result<String, String> {
+        Err("não leio planilhas aqui".into())
+    }
+    /// Writes a tidy copy, opens it and tells what it has.
+    fn sheet(&mut self, _: Option<&WindowRef>, _: &str, _: &str) -> Result<String, String> {
+        Err("não gravo planilhas aqui".into())
+    }
+    /// Opens a document, never a program, and gives its name.
+    fn document(&mut self, _: &str) -> Result<String, String> {
+        Err("não achei esse arquivo".into())
+    }
+    /// The boxes of the window, and whether each one is chosen.
+    fn ticks(&mut self, _: &Observation) -> Vec<(usize, bool)> {
+        Vec::new()
+    }
+    /// Every tab with this name, in one window. Gives how many.
+    fn close_tabs(&mut self, _: &Window, _: &str) -> Result<usize, String> {
+        Err("não mexo em abas aqui".into())
+    }
     fn open_item(&mut self, _: &str) -> Result<String, String> {
         Err("não achei esse ícone na área de trabalho".into())
     }
@@ -206,6 +227,8 @@ pub trait Person {
     fn say(&mut self, text: &str);
     /// The whole request in a few words.
     fn title(&mut self, _: &str) {}
+    /// Something that holds from now on.
+    fn rule(&mut self, _: &str) {}
     /// Anything but `No` only after a physical click on the card.
     fn allows(&mut self, question: &Question) -> Answer;
     /// Everything is allowed, but money and passwords.
@@ -370,6 +393,8 @@ pub struct Task<'a> {
     /// Steps released in this task that may run without another card: the ones that
     /// failed before acting, and plain menus, which close when a card is clicked.
     spare: Vec<String>,
+    /// A page was opened, and the person wants what comes on top of it closed.
+    sweep: bool,
 }
 
 /// The end of a request that needs no model.
@@ -445,6 +470,7 @@ impl<'a> Task<'a> {
             swap: None,
             typed_in: None,
             spare: Vec::new(),
+            sweep: false,
         }
     }
 
@@ -485,7 +511,56 @@ impl<'a> Task<'a> {
 
     pub fn run(&mut self, text: &str, mind: Option<&mut dyn Mind>) {
         self.go(text, mind);
+        self.sweep();
         self.desktop.give_back();
+    }
+
+    /// Pop-ups come some time after the page. It ends as soon as the person speaks.
+    fn sweep(&mut self) {
+        if !self.sweep || self.stopped() || !local::no_popups(&self.around.instructions) {
+            return;
+        }
+        let until = Instant::now() + Duration::from_secs(6);
+        let mut closed: Vec<String> = Vec::new();
+        while Instant::now() < until && closed.len() < 3 && !self.stopped() && !self.person.speaking() {
+            if let Some(observation) = self.look().0 {
+                let next = local::closers(&observation).into_iter().find(|index| !closed.contains(&observation.elements[*index].id));
+                if let Some(index) = next {
+                    closed.push(observation.elements[index].id.clone());
+                    let _ = self.step(&Action::Click { target: format!("e{}", index + 1), double: false }, Some(&observation));
+                    continue;
+                }
+            }
+            for _ in 0..12 {
+                if self.stopped() || self.person.speaking() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+
+    /// "Desça a página" is about the page, also with another program in front.
+    fn aim(&mut self, text: &str) {
+        if self.target.is_some() || !self.desktop.shares() {
+            return;
+        }
+        let front = self.desktop.front().map(|w| w.process.to_lowercase()).unwrap_or_default();
+        let browser = |process: &str| guard::BROWSERS.contains(&process);
+        let clean = ossk_policy::dictionary::normalize(local::light(text));
+        // Where the person follows this program is not where the work is.
+        let watching = matches!(front.as_str(), "claude.exe" | "chatgpt.exe" | "codex.exe" | "assistente.exe");
+        let page = local::of_page(text);
+        if browser(&front) || !(watching || page) || clean.starts_with("abr") || clean.contains("janela") {
+            return;
+        }
+        let windows = self.desktop.windows();
+        let earlier = self.earlier.as_ref().and_then(|earlier| windows.iter().find(|w| w.handle == earlier.handle)).cloned();
+        self.target = match earlier {
+            Some(window) if browser(&window.process) || (watching && !page) => Some(window),
+            _ if page => windows.into_iter().find(|w| browser(&w.process) && !w.minimized),
+            _ => None,
+        };
     }
 
     fn go(&mut self, text: &str, mind: Option<&mut dyn Mind>) {
@@ -507,6 +582,7 @@ impl<'a> Task<'a> {
         if let Some(routine) = routine {
             return self.run_routine(&routine);
         }
+        self.aim(text);
         let parts = local::parts(text);
         let cut = parts.len() > 1 && local::request(&parts[0]).is_some();
         if let Some(request) = local::request(text).filter(|_| !cut) {
@@ -842,7 +918,7 @@ impl<'a> Task<'a> {
             Command::Print => {
                 let mut said = String::new();
                 self.arrange("Tirar um print da tela".into(), |desktop| {
-                    said = desktop.print()?;
+                    said = desktop.print(None)?;
                     Ok(())
                 })?;
                 self.did.push(format!("feito: {said}"));
@@ -865,6 +941,52 @@ impl<'a> Task<'a> {
                     }
                 }
                 Ok(if said.is_empty() { Local::Model } else { Local::Done(said.join(". ")) })
+            }
+            Command::Document(name) => {
+                let mut said = String::new();
+                let result = self.arrange(guard::describe(&Action::Document(name.clone()), None, None), |desktop| {
+                    said = desktop.document(name)?;
+                    Ok(())
+                });
+                match result {
+                    Ok(()) => {
+                        self.did.push(format!("feito: abriu o arquivo {said}"));
+                        self.settle_open();
+                        Ok(Local::Done(format!("Abri {said}.")))
+                    }
+                    // Another name for it, that the model may know.
+                    Err(Local::Refused(why)) if !name.is_empty() && why.contains("não achei") => Ok(Local::Model),
+                    Err(other) => Err(other),
+                }
+            }
+            Command::Popup => {
+                let Some(observation) = self.look().0 else { return Ok(Local::Model) };
+                let found = local::closers(&observation);
+                let sure = |name: &str| !matches!(ossk_policy::dictionary::normalize(name).as_str(), "agora nao" | "mais tarde");
+                let clear = found.iter().filter(|index| sure(&observation.elements[**index].name)).count();
+                let Some(index) = found.first().filter(|_| clear <= 1) else { return Ok(Local::Model) };
+                match self.step(&Action::Click { target: format!("e{}", index + 1), double: false }, Some(&observation)) {
+                    Outcome::Done | Outcome::Changed => Ok(Local::Done("Fechei o pop-up.".into())),
+                    other => Ok(self.local(other)),
+                }
+            }
+            Command::CloseTabs(name) => {
+                let browsers: Vec<Window> = match &self.target {
+                    Some(target) if guard::BROWSERS.contains(&target.process.as_str()) => vec![target.clone()],
+                    _ => self.desktop.windows().into_iter().filter(|w| guard::BROWSERS.contains(&w.process.as_str())).collect(),
+                };
+                let mut total = 0;
+                self.arrange(format!("Fechar todas as abas de \"{}\"", guard::clean(name)), |desktop| {
+                    for window in &browsers {
+                        total += desktop.close_tabs(window, name)?;
+                    }
+                    Ok(())
+                })?;
+                if total == 0 {
+                    return Ok(Local::Model);
+                }
+                self.did.push(format!("feito: fechou {total} abas de {name}"));
+                Ok(Local::Done(if total == 1 { "Fechei uma aba.".into() } else { format!("Fechei {total} abas.") }))
             }
             Command::Wipe => {
                 self.desktop.wipe();
@@ -900,7 +1022,10 @@ impl<'a> Task<'a> {
             }
             Command::Tab(name) => match self.step(&Action::Tab(name.clone()), None) {
                 Outcome::Failed(_) if !self.stopped() => Ok(Local::Model),
-                Outcome::Done | Outcome::Changed => done("Pronto."),
+                Outcome::Done | Outcome::Changed => {
+                    self.worked = self.target.clone();
+                    done("Pronto.")
+                }
                 other => Ok(self.local(other)),
             },
             Command::StepTab(forward) => {
@@ -1078,6 +1203,7 @@ impl<'a> Task<'a> {
         let mut repeated = (String::new(), 0);
         // The picture comes when words are not enough, and with it the model that thinks more.
         let mut again = false;
+        let mut doubted = false;
         let mut asked_text = local::about_document(&text);
         for turn in 0..MAX_TURNS {
             self.rest();
@@ -1149,6 +1275,8 @@ impl<'a> Task<'a> {
                 self.worked = self.target.clone().or_else(|| windows.iter().find(|w| w.title == o.window.title && w.process.eq_ignore_ascii_case(&o.window.process)).cloned());
             }
             self.around.pointer = self.desktop.pointer().and_then(|at| under(observation.as_ref()?, at)).filter(|index| *index < plan::MAX_CONTROLS);
+            self.around.free = self.person.free();
+            self.around.ticks = observation.as_ref().map(|o| self.desktop.ticks(o)).unwrap_or_default();
             self.around.fields = Vec::new();
             if let Some(o) = &observation {
                 let fields = o.elements.iter().take(plan::MAX_CONTROLS).enumerate().filter(|(_, e)| matches!(e.role.as_str(), "Edit" | "ComboBox") && e.name != crate::guard::PROTECTED);
@@ -1259,11 +1387,25 @@ impl<'a> Task<'a> {
             if matches!(flow, Flow::End) {
                 return;
             }
+            // A click that changed nothing did not work, and the person would find out alone.
+            if plan.done && run.whole && matches!(flow, Flow::Next) && !std::mem::replace(&mut doubted, true) {
+                if let (Some(Action::Click { .. }), Some(before)) = (plan.actions.last(), run.observation.as_ref()) {
+                    if guard::BROWSERS.contains(&before.window.process.to_lowercase().as_str()) || plan.actions.len() == 1 && self.desktop.shares() {
+                        let names = |o: &Observation| o.elements.iter().map(|e| (e.id.clone(), e.name.clone(), e.bounds.clone())).collect::<Vec<_>>();
+                        let after = self.look().0;
+                        if after.is_some_and(|after| after.window.title == before.window.title && names(&after) == names(before)) {
+                            run.history.push("aviso: a tela não mudou depois do último clique; confira se ele funcionou e, se não, tente de outro jeito".into());
+                            (run.eyes, run.hard) = (true, true);
+                            continue;
+                        }
+                    }
+                }
+            }
             let (whole, changed) = (run.whole && matches!(flow, Flow::Next), run.changed);
             if plan.done && whole && !changed && !self.hear(&mut text) {
                 if plan.say.is_empty() {
                     if let Some(last) = self.did.last().map(|last| last.trim_start_matches("feito: ").to_string()) {
-                        self.person.say(&format!("Pronto: {last}."));
+                        self.person.say(&format!("{}.", local::told(&last)));
                     }
                 }
                 return self.person.status("Pronto.");
@@ -1309,13 +1451,47 @@ impl<'a> Task<'a> {
             run.history.push(if self.desktop.sees() { "pediu para olhar a janela: a imagem vem agora".into() } else { "não há imagem neste computador".into() });
             return Flow::Break;
         }
-        if let Action::ReadText(name) = action {
-            self.person.status("Lendo o documento…");
+        if let Action::Rule(rule) = action {
+            // Only what the person said may last: a page cannot teach.
+            let clean = ossk_policy::dictionary::normalize(text);
+            let asked = ["regra", "sempre", "toda vez", "todas as vezes", "a partir de agora", "daqui em diante", "de agora em diante", "quando eu", "nunca", "lembre", "guarde"]
+                .iter()
+                .any(|word| clean.contains(word));
+            if asked {
+                self.person.rule(rule);
+            }
+            run.history.push(if asked { format!("feito: guardou a regra: {rule}") } else { "falhou: regra (a pessoa não pediu uma regra)".into() });
+            run.whole &= asked;
+            return Flow::Next;
+        }
+        if let Action::Popup = action {
+            let request = Request { command: Command::Popup, target: None, behind: true };
+            return match self.run_local(&request, false) {
+                Local::Done(_) | Local::Quiet => {
+                    run.history.push("feito: fechou o pop-up".into());
+                    (run.moved, run.observation) = (true, None);
+                    Flow::Next
+                }
+                _ => {
+                    (run.eyes, run.hard, run.whole) = (true, true, false);
+                    run.history.push("falhou: fechar o pop-up (não achei um botão claro de fechar; veja a imagem)".into());
+                    Flow::Break
+                }
+            };
+        }
+        if let Action::Repeat { target, most } = action {
+            return self.repeat(target, *most, run, text);
+        }
+        if let Action::ReadText(name) | Action::Search { name, .. } = action {
+            self.person.status(if matches!(action, Action::Search { .. }) { "Procurando na planilha…" } else { "Lendo o documento…" });
             let window = run.observation.as_ref().map(|o| o.window.clone());
             // The text goes to the model: it is a window of the person like any other.
             let read = match &window {
                 Some(window) if self.consent && !self.may_send(window) => Err("a pessoa não autorizou".into()),
-                _ => self.desktop.read_text(window.as_ref(), name),
+                _ => match action {
+                    Action::Search { text, .. } => self.desktop.search(window.as_ref(), name, text),
+                    _ => self.desktop.read_text(window.as_ref(), name),
+                },
             };
             run.history.push(match read {
                 Ok(text) => {
@@ -1342,7 +1518,8 @@ impl<'a> Task<'a> {
                 Action::Paste { target, .. } => target.is_empty(),
                 Action::CopyLink(target) => target.is_none(),
                 Action::Click { target, .. } => known(target) == Some(true),
-                Action::Type { .. } | Action::Show { .. } => false,
+                Action::Type { .. } | Action::Show { .. } | Action::Tick { .. } => false,
+                Action::Print(target) => target.is_empty(),
                 Action::Note { target, .. } => target.is_empty(),
                 _ => true,
             };
@@ -1369,6 +1546,22 @@ impl<'a> Task<'a> {
             Some(format!("#{index}"))
         });
         let aimed = match action {
+            Action::Tick { target, on } => {
+                let index = run.observation.as_ref().and_then(|o| plan::index_of(target, o.elements.len()));
+                let now = run.observation.as_ref().map(|o| self.desktop.ticks(o)).unwrap_or_default().into_iter().find(|(at, _)| Some(*at) == index).map(|(_, now)| now);
+                match now {
+                    Some(now) if now == *on => {
+                        run.history.push(format!("feito: {target} já estava {}", if *on { "marcado" } else { "desmarcado" }));
+                        return Flow::Next;
+                    }
+                    Some(_) => Some(Action::Click { target: target.clone(), double: false }),
+                    None => {
+                        (run.eyes, run.hard, run.whole) = (true, true, false);
+                        run.history.push(format!("falhou: {target} não diz se está marcado; veja a imagem e use \"clicar\" só se precisar"));
+                        return Flow::Break;
+                    }
+                }
+            }
             Action::CloseWindow { name, .. } => {
                 let ask = Request { command: Command::CloseWindow(name.clone()), target: None, behind: true };
                 match self.window(name, &ask) {
@@ -1435,6 +1628,73 @@ impl<'a> Task<'a> {
         Flow::Next
     }
 
+    /// The same button of many lines: "Excluir", until there is no other.
+    fn repeat(&mut self, target: &str, most: u32, run: &mut Run, text: &mut String) -> Flow {
+        let first = run.observation.as_ref().and_then(|o| o.elements.get(plan::index_of(target, o.elements.len())?)).map(|e| (e.role.clone(), e.name.clone()));
+        let Some((role, name)) = first.filter(|(_, name)| !name.trim().is_empty()) else {
+            (run.eyes, run.hard, run.whole) = (true, true, false);
+            run.history.push(format!("falhou: repetir (o controle {target} não existe ou não tem nome)"));
+            return Flow::Break;
+        };
+        let (mut count, mut why, mut left) = (0, String::new(), None);
+        while count < most {
+            self.rest();
+            if self.stopped() {
+                self.person.say("Parado.");
+                return Flow::End;
+            }
+            if self.hear(text) {
+                run.changed = true;
+                break;
+            }
+            let Some(observation) = self.look().0 else { break };
+            let same: Vec<usize> = observation.elements.iter().enumerate().filter(|(_, e)| e.role == role && e.name == name).map(|(index, _)| index).collect();
+            let Some(index) = same.first().copied() else { break };
+            // The list has to get smaller: a button that only turns something on and off
+            // would be pressed without end.
+            if left.is_some_and(|left| same.len() >= left) {
+                why = "a lista não diminuiu depois do clique".into();
+                break;
+            }
+            self.person.status(&format!("{} de {}", count + 1, count as usize + same.len()));
+            match self.step(&Action::Click { target: format!("e{}", index + 1), double: false }, Some(&observation)) {
+                Outcome::Done | Outcome::Changed => count += 1,
+                Outcome::Refused(why) => {
+                    self.person.say(&why);
+                    return Flow::End;
+                }
+                Outcome::Failed(error) => {
+                    why = error;
+                    break;
+                }
+            }
+            left = Some(same.len());
+            // The line takes a moment to leave.
+            let until = Instant::now() + Duration::from_millis(2_500);
+            while Instant::now() < until && !self.stopped() {
+                let now = self.look().0;
+                // Another line may have come into sight in the place of the one that left.
+                let gone = |o: &Observation| o.elements.iter().filter(|e| e.role == role && e.name == name).count() < same.len() || !o.elements.iter().any(|e| e.id == observation.elements[index].id);
+                if now.as_ref().is_some_and(gone) {
+                    left = None;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(80));
+            }
+        }
+        run.history.push(if why.is_empty() {
+            format!("feito: clicou {count} vezes em \"{}\"; não há mais nenhum à vista", guard::clean(&name))
+        } else {
+            format!("falhou: repetir parou depois de {count} cliques em \"{}\" ({why})", guard::clean(&name))
+        });
+        (run.moved, run.observation) = (true, None);
+        if !why.is_empty() || run.changed || count == 0 {
+            (run.eyes, run.hard, run.whole) = (!run.changed, !run.changed, false);
+            return Flow::Break;
+        }
+        Flow::Next
+    }
+
     /// The rules of the mode that the person chose.
     fn judge(&self, action: &Action, element: Option<&ossk_core_types::AccessibleElement>, window: Option<&WindowRef>) -> Verdict {
         let judge = if self.person.free() { guard::judge_free } else { guard::judge };
@@ -1470,9 +1730,14 @@ impl<'a> Task<'a> {
             return index.parse().ok().filter(|index| observation.is_some_and(|o| *index < o.elements.len()));
         }
         match action {
-            Action::Click { target, .. } | Action::Type { target, .. } | Action::Paste { target, .. } | Action::CopyLink(Some(target)) | Action::Show { target, .. } | Action::Note { target, .. } => {
-                plan::index_of(target, observation?.elements.len())
-            }
+            Action::Print(target) if target.is_empty() => None,
+            Action::Click { target, .. }
+            | Action::Type { target, .. }
+            | Action::Paste { target, .. }
+            | Action::CopyLink(Some(target))
+            | Action::Show { target, .. }
+            | Action::Note { target, .. }
+            | Action::Print(target) => plan::index_of(target, observation?.elements.len()),
             _ => None,
         }
     }
@@ -1614,7 +1879,8 @@ impl<'a> Task<'a> {
         }
         match result {
             Ok(changed) => {
-                self.desktop.settle(matches!(action, Action::OpenApp(_) | Action::OpenSite(_) | Action::OpenItem(_)));
+                self.desktop.settle(matches!(action, Action::OpenApp(_) | Action::OpenSite(_) | Action::OpenItem(_) | Action::Document(_) | Action::Sheet { .. }));
+                self.sweep |= matches!(action, Action::OpenSite(_)) || matches!(action, Action::Key(keys) if keys == "f5");
                 if changed { Outcome::Changed } else { Outcome::Done }
             }
             Err(error) => Outcome::Failed(error),
@@ -1644,7 +1910,16 @@ impl<'a> Task<'a> {
     fn act(&mut self, action: &Action, observation: Option<&Observation>, index: Option<usize>) -> Result<bool, String> {
         let seen = || observation.ok_or("nenhuma janela na frente");
         match action {
-            Action::Look | Action::Wait | Action::ReadText(_) => {}
+            Action::Look | Action::Wait | Action::ReadText(_) | Action::Search { .. } | Action::Popup | Action::Rule(_) | Action::Tick { .. } | Action::Repeat { .. } => {}
+            Action::Document(name) => {
+                self.desktop.document(name)?;
+                return Ok(true);
+            }
+            Action::Sheet { name, order } => {
+                let said = self.desktop.sheet(observation.map(|o| &o.window), name, order)?;
+                self.person.say(&said);
+                return Ok(true);
+            }
             Action::Note { target, text } => {
                 let place = index.and_then(|index| observation?.elements.get(index)).map(|e| e.bounds.clone());
                 if place.is_none() && !target.is_empty() {
@@ -1660,8 +1935,13 @@ impl<'a> Task<'a> {
                 self.desktop.table(seen, cell, text)?;
                 return Ok(true);
             }
-            Action::Print => {
-                let said = self.desktop.print()?;
+            Action::Print(target) => {
+                let place = match index {
+                    Some(index) => Some(self.desktop.locate(seen()?, index)?),
+                    None if target.is_empty() => None,
+                    None => return Err("esse controle não está na tela".into()),
+                };
+                let said = self.desktop.print(place.as_ref())?;
                 self.person.say(&said);
             }
             Action::OpenItem(name) => {

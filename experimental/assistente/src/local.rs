@@ -97,6 +97,12 @@ pub enum Command {
     Print,
     /// An icon of the desktop.
     Item(String),
+    /// A document of the person, by the name. Empty is the last one that was downloaded.
+    Document(String),
+    /// Closes what the page opened on top of itself.
+    Popup,
+    /// Every tab with this name.
+    CloseTabs(String),
     /// The message that is ready.
     Send,
     /// Takes the notes from the screen.
@@ -536,6 +542,268 @@ pub fn continues(text: &str) -> bool {
     })
 }
 
+/// Only the first word of an order: what it is about is still to come.
+pub fn bare(text: &str) -> bool {
+    matches!(
+        normalize(text).as_str(),
+        "copie"
+            | "copia"
+            | "copiar"
+            | "clique"
+            | "clica"
+            | "abra"
+            | "abre"
+            | "abrir"
+            | "va"
+            | "vai"
+            | "pesquise"
+            | "pesquisa"
+            | "procure"
+            | "feche"
+            | "fecha"
+            | "tire"
+            | "tira"
+            | "coloque"
+            | "coloca"
+            | "responda"
+            | "pergunte"
+            | "marque"
+            | "desmarque"
+            | "remova"
+            | "apague"
+            | "selecione"
+            | "mostre"
+            | "traga"
+            | "leia"
+            | "faca o seguinte"
+            | "eu preciso"
+            | "eu quero"
+            | "eu preciso que voce"
+    )
+}
+
+/// How long to wait for the other half of a sentence, in milliseconds.
+pub fn waits(text: &str) -> Option<u64> {
+    if bare(text) {
+        return Some(1_300);
+    }
+    let whole = text.trim().trim_end_matches(['.', '…', ',', ' ']);
+    const LOOSE: [&str; 20] = ["o", "a", "os", "as", "um", "uma", "de", "do", "da", "no", "na", "em", "e", "que", "para", "pra", "com", "por", "pela", "sobre"];
+    let last = normalize(whole);
+    let loose = last.split(' ').next_back().is_some_and(|word| LOOSE.contains(&word));
+    // An order that is already whole does not wait for a dot that the voice did not put.
+    (unfinished(text) && (loose || request(whole).is_none())).then_some(2_600)
+}
+
+/// The half that waited, with what was said after it.
+pub fn join(half: &str, more: &str) -> String {
+    let (old, new) = (normalize(half), normalize(more));
+    let restarts = new.split(' ').next().is_some_and(|first| STARTS.contains(&first)) && !old.ends_with(" e") && !old.ends_with(" depois");
+    if new.starts_with(&old) || restarts { more.trim().into() } else { format!("{} {}", half.trim().trim_end_matches(['.', '…', ',', ' ']), more.trim()) }
+}
+
+/// "Desça": a "para" that comes right after is not an order to stop.
+pub fn moving(text: &str) -> bool {
+    let clean = normalize(light(text));
+    let words: Vec<&str> = clean.split(' ').collect();
+    words.len() <= 3 && matches!(words[0], "desca" | "desce" | "descer" | "role" | "rola" | "rolar" | "suba" | "sobe" | "subir" | "va" | "vai" | "volte" | "volta" | "mande" | "mova" | "passe")
+}
+
+/// The words of a sentence without the ones that only open it: "É... pode, então, ".
+pub fn light(text: &str) -> &str {
+    let mut rest = text.trim();
+    loop {
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let word = normalize(&rest[..end]);
+        let next = rest[end..].trim_start();
+        let opening = matches!(word.as_str(), "" | "e" | "eh" | "ok" | "pronto" | "agora" | "isso" | "entao" | "ta" | "bom" | "ai" | "olha" | "perfeito" | "certo" | "beleza" | "ah" | "tudo" | "bem");
+        // "Pode fechar" is "feche". "Pode" alone is an answer.
+        let allows = word == "pode" && normalize(next).split(' ').next().is_some_and(|verb| verb.len() > 3 && verb.ends_with('r'));
+        if next.is_empty() || !(opening || allows) {
+            return rest;
+        }
+        rest = next;
+    }
+}
+
+/// What the person teaches for every request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rule {
+    Keep(String),
+    /// The words of the rule. Empty is all of them.
+    Forget(String),
+    List,
+}
+
+pub fn rule(text: &str) -> Option<Rule> {
+    let text = light(text).trim_end_matches(['.', '!']);
+    let clean = normalize(text);
+    if matches!(clean.as_str(), "quais sao as regras" | "quais as regras" | "mostre as regras" | "diga as regras" | "quais regras voce tem" | "liste as regras") {
+        return Some(Rule::List);
+    }
+    for start in
+        ["esqueca a regra", "esquece a regra", "apague a regra", "apaga a regra", "remova a regra", "esqueca as regras", "apague as regras", "apague todas as regras", "esqueca todas as regras"]
+    {
+        if let Some(rest) = clean.strip_prefix(start) {
+            let rest = rest.trim_start().trim_start_matches("de ").trim_start_matches("do ").trim_start_matches("da ").trim_start_matches("dos ").trim_start_matches("das ");
+            // "Esqueça a regra" does not say which one.
+            return (start.ends_with('s') || !rest.is_empty()).then(|| Rule::Forget(rest.into()));
+        }
+    }
+    let words = |text: &str| normalize(text).split(' ').filter(|word| !word.is_empty()).count();
+    const NAMED: [&str; 9] = ["crie essa regra", "crie esta regra", "crie uma regra", "cria essa regra", "cria uma regra", "guarde essa regra", "guarde esta regra", "grave essa regra", "nova regra"];
+    if let Some(rest) = after(text, &NAMED) {
+        let rest = rest.trim_start_matches([':', ',', '.', ' ']);
+        return (words(rest) >= 3).then(|| Rule::Keep(rest.into()));
+    }
+    let always = ["toda vez que", "todas as vezes que", "sempre que", "a partir de agora", "de agora em diante", "quando eu falar", "quando eu disser"]
+        .iter()
+        .any(|start| clean.starts_with(&format!("{start} ")));
+    (always && words(text) >= 6 && !unfinished(text)).then(|| Rule::Keep(text.into()))
+}
+
+/// The person asked, once and for all, for what pages open on top to be closed.
+pub fn no_popups(rules: &str) -> bool {
+    rules.split([';', '\n']).map(normalize).any(|rule| (rule.contains("pop up") || rule.contains("popup")) && rule.contains("fech") && !rule.contains("nao fech"))
+}
+
+/// The buttons that only close what is on top of a page, the clearest first.
+pub fn closers(observation: &Observation) -> Vec<usize> {
+    let page = if crate::guard::BROWSERS.contains(&observation.window.process.to_lowercase().as_str()) {
+        match observation.elements.iter().position(|e| e.role == "Document") {
+            Some(page) => page,
+            None => return Vec::new(),
+        }
+    } else {
+        0
+    };
+    const BEST: [&str; 15] = [
+        "fechar",
+        "close",
+        "fechar pop up",
+        "fechar popup",
+        "fechar modal",
+        "fechar anuncio",
+        "fechar aviso",
+        "fechar banner",
+        "fechar dialogo",
+        "close dialog",
+        "close modal",
+        "close ad",
+        "close popup",
+        "dispensar",
+        "dismiss",
+    ];
+    const LATER: [&str; 13] = [
+        "agora nao",
+        "em outro momento",
+        "mais tarde",
+        "nao obrigado",
+        "nao obrigada",
+        "nao quero",
+        "not now",
+        "no thanks",
+        "rejeitar todos",
+        "recusar todos",
+        "rejeitar tudo",
+        "recusar tudo",
+        "continuar sem aceitar",
+    ];
+    let mut found: Vec<(usize, usize)> = observation
+        .elements
+        .iter()
+        .enumerate()
+        .skip(page)
+        .filter(|(_, e)| matches!(e.role.as_str(), "Button" | "Hyperlink" | "Link" | "Image" | "Custom") && e.bounds.width > 0)
+        .filter_map(|(index, e)| {
+            let clean = normalize(&e.name);
+            let rank = if BEST.contains(&clean.as_str()) || matches!(e.name.trim(), "×" | "✕" | "✖" | "X" | "x") {
+                0
+            } else if LATER.contains(&clean.as_str()) {
+                1
+            } else {
+                return None;
+            };
+            Some((rank, index))
+        })
+        .collect();
+    found.sort_unstable();
+    found.into_iter().map(|(_, index)| index).collect()
+}
+
+/// Speaks of a page, and not of the program that is in front.
+pub fn of_page(text: &str) -> bool {
+    normalize(text).split(' ').any(|word| matches!(word, "pagina" | "site" | "noticia" | "materia" | "artigo" | "navegador" | "slide"))
+}
+
+/// A step as it is told after it is done: "Cliquei em \"Continuar\"".
+pub fn told(step: &str) -> String {
+    let step = step.trim_start_matches("feito: ");
+    // The window is what the person is looking at.
+    let step = match step.strip_suffix(')').and_then(|rest| rest.rsplit_once(" (")) {
+        Some((rest, process)) if process.to_lowercase().ends_with(".exe") => rest.rfind("\" em ").map(|at| &rest[..=at]).or(rest.split_once(" em ").map(|(before, _)| before)).unwrap_or(rest),
+        _ => step,
+    };
+    const VERBS: [(&str, &str); 19] = [
+        ("Clicar duas vezes em", "Cliquei duas vezes em"),
+        ("Clicar em", "Cliquei em"),
+        ("Escrever", "Escrevi"),
+        ("Colar", "Colei"),
+        ("Rolar", "Rolei"),
+        ("Abrir", "Abri"),
+        ("Fechar", "Fechei"),
+        ("Apertar", "Apertei"),
+        ("Ir para", "Fui para"),
+        ("Copiar", "Copiei"),
+        ("Trabalhar na", "Passei para a"),
+        ("Trazer", "Trouxe"),
+        ("Minimizar", "Minimizei"),
+        ("Preencher", "Preenchi"),
+        ("Mover", "Movi"),
+        ("Tirar", "Tirei"),
+        ("Marcar", "Marquei"),
+        ("Mostrar", "Mostrei"),
+        ("Criar", "Criei"),
+    ];
+    let said = VERBS.iter().find_map(|(verb, done)| step.strip_prefix(verb).map(|rest| format!("{done}{rest}"))).unwrap_or(step.into());
+    if said.chars().count() <= 90 { said } else { format!("{}…\"", said.chars().take(88).collect::<String>().trim_end()) }
+}
+
+/// Long numbers that were said, such as a CPF, do not stay in what is written down.
+pub fn masked(text: &str) -> String {
+    const DIGITS: [&str; 12] = ["zero", "um", "dois", "tres", "quatro", "cinco", "seis", "meia", "sete", "oito", "nove", "uma"];
+    let words: Vec<&str> = text.split(' ').collect();
+    let size = |word: &str| {
+        let clean = normalize(word);
+        let numbers = clean.bytes().filter(u8::is_ascii_digit).count();
+        if DIGITS.contains(&clean.as_str()) {
+            1
+        } else if numbers > 0 && word.chars().all(|c| c.is_ascii_digit() || ".,-/".contains(c)) {
+            numbers
+        } else {
+            0
+        }
+    };
+    let (mut out, mut at): (Vec<&str>, usize) = (Vec::new(), 0);
+    while at < words.len() {
+        let mut end = at;
+        let mut total = 0;
+        while end < words.len() && size(words[end]) > 0 {
+            total += size(words[end]);
+            end += 1;
+        }
+        // Eleven is a CPF; a phone and a card are close to it.
+        if total >= 10 {
+            out.push("[número ocultado]");
+            at = end;
+        } else {
+            out.push(words[at]);
+            at += 1;
+        }
+    }
+    out.join(" ")
+}
+
 /// The sentence stops in a word that asks for another: the person is only thinking.
 pub fn unfinished(text: &str) -> bool {
     let trimmed = text.trim_end();
@@ -815,7 +1083,16 @@ fn whole(clean: &str) -> Option<Command> {
         "selecione tudo" | "seleciona tudo" | "selecionar tudo" => return key("ctrl+a"),
         "salve" | "salva" | "salvar" | "salve isso" | "salve o arquivo" | "salve o documento" => return key("ctrl+s"),
         "refaca" | "refaz" | "refazer" => return key("ctrl+y"),
-        "atualize a pagina" | "atualiza a pagina" | "recarregue a pagina" | "recarrega a pagina" | "atualize a tela" => return key("f5"),
+        "atualize a pagina"
+        | "atualiza a pagina"
+        | "recarregue a pagina"
+        | "recarrega a pagina"
+        | "recarregue essa pagina"
+        | "recarrega essa pagina"
+        | "atualize essa pagina"
+        | "recarregue"
+        | "recarrega"
+        | "atualize a tela" => return key("f5"),
         "tela cheia" | "coloque em tela cheia" | "saia da tela cheia" => return key("f11"),
         "imprima" | "imprime" | "imprimir" => return key("ctrl+p"),
         "de enter" | "da enter" | "aperte enter" | "aperta enter" | "enter" => return key("enter"),
@@ -1148,6 +1425,88 @@ impl Speech {
     }
 }
 
+/// "Desça mais um pouco a página", "role até o final".
+fn rolling(clean: &str) -> Option<Command> {
+    let words: Vec<&str> = clean.split(' ').collect();
+    let (first, rest) = words.split_first()?;
+    let down = match *first {
+        "desce" | "desca" | "descer" => true,
+        "sobe" | "suba" | "subir" => false,
+        "role" | "rola" | "rolar" => !matches!(*rest.iter().find(|word| matches!(**word, "baixo" | "cima" | "final" | "fim" | "topo" | "inicio"))?, "cima" | "topo" | "inicio"),
+        _ => return None,
+    };
+    const FILL: [&str; 26] = [
+        "a",
+        "o",
+        "mais",
+        "um",
+        "pouco",
+        "pouquinho",
+        "para",
+        "pra",
+        "baixo",
+        "cima",
+        "ate",
+        "essa",
+        "esta",
+        "esse",
+        "dessa",
+        "da",
+        "do",
+        "pagina",
+        "tela",
+        "noticia",
+        "site",
+        "materia",
+        "artigo",
+        "aqui",
+        "ai",
+        "tambem",
+    ];
+    if rest.is_empty() || rest.len() > 9 {
+        return None;
+    }
+    let ends = |word: &&str| matches!(*word, "final" | "fim" | "topo" | "inicio");
+    if !rest.iter().all(|word| FILL.contains(word) || ends(word)) {
+        return None;
+    }
+    if rest.iter().any(ends) {
+        return Some(Command::Key(if down { "end" } else { "home" }.into()));
+    }
+    Some(Command::Scroll { down, amount: if rest.contains(&"pouco") || rest.contains(&"pouquinho") { 3 } else { 6 } })
+}
+
+/// Documents, pop-ups and groups of tabs.
+fn paper(clean: &str) -> Option<Command> {
+    let words: Vec<&str> = clean.split(' ').collect();
+    let (first, rest) = words.split_first()?;
+    let has = |list: &[&str]| rest.iter().any(|word| list.contains(word));
+    if words.len() > 10 || has(&["e", "depois"]) {
+        return None;
+    }
+    match *first {
+        "abra" | "abre" | "abrir" => {
+            if has(&["baixou", "baixado", "baixada", "baixei", "download"]) && has(&["arquivo", "planilha", "pdf", "documento", "ultimo", "download"]) && !has(&["pasta", "botao"]) {
+                return Some(Command::Document(String::new()));
+            }
+            let name = clean.strip_prefix(first)?.trim_start().strip_prefix("o ").unwrap_or_default().strip_prefix("arquivo ")?;
+            let vague = name.split(' ').any(|word| matches!(word, "que" | "de" | "eu" | "do" | "da" | "esse" | "ai"));
+            (!vague && !name.is_empty()).then(|| Command::Document(name.into()))
+        }
+        "feche" | "fecha" | "fechar" => {
+            if has(&["abas"]) && has(&["todas", "as"]) {
+                let at = rest.iter().position(|word| *word == "abas")?;
+                let name = rest[at + 1..].iter().copied().filter(|word| !matches!(*word, "do" | "da" | "de" | "dos" | "das" | "que" | "estao" | "abertas")).collect::<Vec<_>>().join(" ");
+                return (!name.is_empty()).then_some(Command::CloseTabs(name));
+            }
+            let popup = has(&["popup", "popups"]) || clean.contains("pop up");
+            const FILL: [&str; 16] = ["o", "os", "esse", "esses", "este", "pop", "up", "ups", "popup", "popups", "ai", "aqui", "tambem", "todos", "outro", "da"];
+            (popup && rest.iter().all(|word| FILL.contains(word) || matches!(*word, "tela" | "pagina" | "de" | "login" | "propaganda"))).then_some(Command::Popup)
+        }
+        _ => None,
+    }
+}
+
 /// Only whole and simple requests. Everything else goes to the model.
 pub fn parse(text: &str) -> Option<Command> {
     let clean = normalize(text);
@@ -1162,6 +1521,9 @@ pub fn parse(text: &str) -> Option<Command> {
         _ => {}
     }
     if let Some(command) = whole(clean) {
+        return Some(command);
+    }
+    if let Some(command) = rolling(clean).or_else(|| paper(clean)) {
         return Some(command);
     }
     if let Some(reading) = reading(clean) {
@@ -1191,6 +1553,10 @@ pub fn parse(text: &str) -> Option<Command> {
     match first {
         "abrir" | "abra" | "abre" | "abri" => {
             let name = named(rest)?;
+            // "Abra o arquivo que eu preciso" speaks of something that only the model finds.
+            if name.starts_with("arquivo") || name.split(' ').any(|word| word == "que") {
+                return None;
+            }
             profile(&name).map(Command::OpenProfile).or_else(|| short(Some(Command::Open(name))))
         }
         "clicar" | "clique" | "clica" if matches!(rest, ["em", "minimizar", ..]) => window_name(&rest[2..]).map(Command::Minimize),
@@ -1213,7 +1579,14 @@ pub fn parse(text: &str) -> Option<Command> {
             // "onde fica o filtro" is a lesson about the screen, not a window.
             (rest[0] != "fica").then_some(Command::Where(name))
         }
+        "estamos" | "nos" | "trabalhe" | "fique" if matches!(words[..], ["nos", "estamos", "trabalhando", ..] | ["estamos", "trabalhando", ..] | ["trabalhe", ..] | ["fique", ..]) => {
+            let at = words.iter().position(|word| matches!(*word, "na" | "no" | "em"))?;
+            let name = words[at + 1..].iter().copied().skip_while(|word| *word == "aba").collect::<Vec<_>>().join(" ");
+            (!name.is_empty()).then(|| if words.get(at + 1) == Some(&"aba") { Command::Tab(name) } else { Command::Use(name) })
+        }
         "use" | "usa" | "usar" => short(named(rest).map(Command::Use)),
+        // "Vá em Full Super": something of the page.
+        "va" | "vai" | "entre" | "entra" if rest.first() == Some(&"em") && rest.len() <= 5 => named(&rest[1..]).map(Command::Click),
         "espere" | "espera" | "esperar" | "aguarde" => match rest {
             [n, "segundo" | "segundos"] => number(n).filter(|n| *n <= 60).map(|n| Command::Wait(n as u64)),
             _ => None,
@@ -1224,6 +1597,10 @@ pub fn parse(text: &str) -> Option<Command> {
 
 /// The request with where it happens: "role devagar no perfil João Vitor".
 pub fn request(text: &str) -> Option<Request> {
+    exact(text).or_else(|| Some(light(text)).filter(|short| *short != text.trim()).and_then(exact))
+}
+
+fn exact(text: &str) -> Option<Request> {
     let mut text = text.trim().trim_end_matches(['.', '!', '?']).trim().to_string();
     let mut behind = false;
     for mark in [" em segundo plano", " sem me atrapalhar", " por tras"] {
@@ -1290,7 +1667,8 @@ pub fn request(text: &str) -> Option<Request> {
 /// may still be said would make it another request.
 pub fn early(request: &Request) -> bool {
     // "Abra o Chrome" may still say which profile.
-    if matches!(&request.command, Command::Open(name) if name.contains("chrome") || name.contains("navegador")) {
+    let more = |name: &str| name.contains("chrome") || name.contains("navegador") || name.split(' ').any(|word| matches!(word, "no" | "na" | "sistema" | "modulo"));
+    if matches!(&request.command, Command::Open(name) if more(name)) {
         return false;
     }
     matches!(
@@ -1329,11 +1707,32 @@ pub fn worth(text: &str) -> bool {
     words >= 2 || request(text).is_some()
 }
 
-/// The only control with exactly this name. Two or none: let the model decide.
+/// The control that has this name, or the only one that has it inside its own. With a
+/// doubt, the model decides.
 pub fn find(observation: &Observation, name: &str) -> Option<usize> {
-    let mut found = observation.elements.iter().enumerate().filter(|(_, e)| e.role != "Text" && normalize(&e.name) == name);
-    let first = found.next()?.0;
-    found.next().is_none().then_some(first)
+    let elements = &observation.elements;
+    let acts = |role: &str| matches!(role, "Button" | "Hyperlink" | "Link" | "MenuItem" | "TabItem" | "CheckBox" | "RadioButton" | "ListItem" | "TreeItem" | "SplitButton");
+    let inside = |a: usize, b: usize| {
+        let (a, b) = (&elements[a].bounds, &elements[b].bounds);
+        a.x >= b.x && a.y >= b.y && a.x + a.width as i32 <= b.x + b.width as i32 && a.y + a.height as i32 <= b.y + b.height as i32
+    };
+    // A link with a button inside is only one thing for the person.
+    let one = |list: Vec<usize>| {
+        let first = *list.first()?;
+        list.iter().all(|other| inside(*other, first) || inside(first, *other)).then_some(())?;
+        list.iter().copied().find(|index| acts(&elements[*index].role)).or(Some(first))
+    };
+    let list = |test: &dyn Fn(&ossk_core_types::AccessibleElement) -> bool| elements.iter().enumerate().filter(|(_, e)| e.role != "Text" && test(e)).map(|(index, _)| index).collect::<Vec<_>>();
+    let same = list(&|e| normalize(&e.name) == name);
+    if !same.is_empty() || name.len() < 5 {
+        return one(same);
+    }
+    let close = |text: &str| text.replace(' ', "");
+    let wanted = close(name);
+    one(list(&|e| {
+        let clean = normalize(&e.name);
+        acts(&e.role) && (format!(" {clean} ").contains(&format!(" {name} ")) || (close(&clean).contains(&wanted) && close(&clean).len() <= wanted.len() + 6))
+    }))
 }
 
 /// The field that the person names: the whole name, or the only one that has it.
@@ -1461,6 +1860,100 @@ mod tests {
         assert_eq!(title("Abra o Excel e simule uma viagem para a Tailândia, com hotel."), "Abra o Excel e simule uma…");
         assert!(every("Os dois") && every("ambos") && !every("vértice"));
         assert!(about_document("resuma esse PDF") && about_document("o que diz esse contrato") && !about_document("abra o PDF"));
+    }
+
+    #[test]
+    fn the_words_that_only_open_a_sentence_do_not_need_the_model() {
+        let is = |text: &str, command: Command| assert_eq!(request(text).map(|r| r.command), Some(command), "{text}");
+        is("É... role para baixo", Command::Scroll { down: true, amount: 5 });
+        is("Pode rolar mais pra baixo", Command::Scroll { down: true, amount: 6 });
+        is("É... desça essa notícia", Command::Scroll { down: true, amount: 6 });
+        is("Pronto, desça até o final", Command::Key("end".into()));
+        is("Recarrega essa página", Command::Key("f5".into()));
+        is("Pode fechar essa aba", Command::CloseTab(String::new()));
+        is("Feche esse pop-up", Command::Popup);
+        is("Feche o pop-up aí", Command::Popup);
+        is("Feche todas as abas do Mercado Livre", Command::CloseTabs("mercado livre".into()));
+        is("Abra o arquivo que baixou", Command::Document(String::new()));
+        is("Abra o arquivo Imoveis 2921807", Command::Document("imoveis 2921807".into()));
+        is("Vá em Full Super", Command::Click("full super".into()));
+        is("Nós estamos trabalhando na aba Memória Globo", Command::Tab("memoria globo".into()));
+        for text in ["Pode ser", "Desça essa notícia para a parte textual", "Abra o arquivo que eu preciso", "Feche essa e a próxima", "Pode descobrir o preço"] {
+            assert_eq!(request(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn half_a_sentence_waits_for_the_other_half() {
+        for text in ["Entre no site da", "Abra o WhatsApp no", "reflexão sobre", "Abra a conversa no grupo", "e pesquise pela"] {
+            assert!(unfinished(text), "{text}");
+        }
+        assert!(bare("Copie") && bare("Eu preciso") && !bare("Copie o link"));
+        assert!(moving("descer") && moving("Role") && !moving("abra o Chrome"));
+        assert_eq!([waits("Copie"), waits("Abra o WhatsApp no"), waits("Copie o link do site"), waits("Role para baixo..."), waits("abra o Chrome")], [Some(1_300), Some(2_600), None, None, None]);
+        assert_eq!(join("Copie", "o link dessa notícia e cole no grupo"), "Copie o link dessa notícia e cole no grupo");
+        assert_eq!(join("Abra a conversa no", "Abra a conversa no grupo Vitrine"), "Abra a conversa no grupo Vitrine");
+        assert_eq!(join("Gere uma pequena reflexão sobre", "o versículo."), "Gere uma pequena reflexão sobre o versículo.");
+        assert_eq!(join("Eu preciso que você...", "abra o Chrome"), "abra o Chrome");
+        assert!(!request("Abra o WhatsApp no sistema").is_some_and(|r| early(&r)));
+    }
+
+    #[test]
+    fn a_rule_is_kept_and_forgotten() {
+        let keep = |text: &str| Some(Rule::Keep(text.into()));
+        assert_eq!(
+            rule("É... crie essa regra. Toda vez que você abrir um site e tiver pop-up, pode fechar os pop-ups"),
+            keep("Toda vez que você abrir um site e tiver pop-up, pode fechar os pop-ups")
+        );
+        assert_eq!(rule("Quando eu falar próximo é próximo slide."), keep("Quando eu falar próximo é próximo slide"));
+        assert_eq!(rule("Quais são as regras?"), Some(Rule::List));
+        assert_eq!(rule("Esqueça a regra dos pop-ups"), Some(Rule::Forget("pop ups".into())));
+        assert_eq!(rule("Apague todas as regras"), Some(Rule::Forget(String::new())));
+        assert_eq!((rule("crie essa regra"), rule("sempre que der"), rule("abra o Chrome")), (None, None, None));
+        assert!(no_popups("Use o Chrome; Toda vez que abrir um site, pode fechar os pop-ups") && !no_popups("Não feche os pop-ups") && !no_popups(""));
+    }
+
+    #[test]
+    fn a_step_is_told_as_people_speak_and_a_long_number_is_not_kept() {
+        assert_eq!(told("feito: Clicar em \"Digite seu CPF\" em gov.br - Acesse sua conta - Google Chrome (chrome.exe)"), "Cliquei em \"Digite seu CPF\"");
+        assert_eq!(told("feito: Rolar para baixo em VivaBem - Google Chrome (chrome.exe)"), "Rolei para baixo");
+        assert_eq!(told("feito: Abrir o site https://www.uol.com.br/"), "Abri o site https://www.uol.com.br/");
+        assert_eq!(masked("Digite zero um dois três quatro cinco seis sete oito nove zero"), "Digite [número ocultado]");
+        assert_eq!(masked("digite 111.222.333-44 no campo"), "digite [número ocultado] no campo");
+        assert_eq!(masked("abra o de 147 e o dois"), "abra o de 147 e o dois");
+    }
+
+    #[test]
+    fn finds_a_control_by_a_part_of_its_name_only_without_a_doubt() {
+        let screen = |list: &[(&str, &str, i32)]| Observation {
+            id: "1".into(),
+            window: ossk_core_types::WindowRef { id: "w".into(), title: "UOL".into(), process: "chrome.exe".into() },
+            elements: list
+                .iter()
+                .map(|(role, name, x)| ossk_core_types::AccessibleElement {
+                    id: name.to_string(),
+                    role: (*role).into(),
+                    name: (*name).into(),
+                    bounds: ossk_core_types::Rect { x: *x, y: 0, width: 50, height: 20 },
+                })
+                .collect(),
+            capabilities: vec![],
+        };
+        let page = screen(&[
+            ("Button", "Fechar", 0),
+            ("Document", "UOL", 0),
+            ("Hyperlink", "SiteVIVABEM", 100),
+            ("Hyperlink", "Rede Bahia", 200),
+            ("Hyperlink", "Ir para Memória Globo", 300),
+            ("Hyperlink", "Continuar", 400),
+            ("Button", "Continuar", 400),
+            ("Button", "Agora não", 500),
+            ("Button", "×", 600),
+        ]);
+        assert_eq!([find(&page, "viva bem"), find(&page, "memoria globo"), find(&page, "continuar"), find(&page, "rede")], [Some(2), Some(4), Some(5), None]);
+        assert_eq!(closers(&page), [8, 7]);
+        let two = screen(&[("Button", "Excluir", 0), ("Button", "Excluir", 100)]);
+        assert_eq!(find(&two, "excluir"), None);
     }
 
     #[test]

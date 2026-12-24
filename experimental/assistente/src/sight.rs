@@ -14,7 +14,8 @@ const FULL: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
 const WIDEST: i32 = 1_400;
 
 /// The monitor of a window, as it is seen. Goes to a PNG file and to the clipboard.
-pub fn print(window: HWND, file: &Path) -> Result<(), String> {
+/// With a place, only what is inside of it.
+pub fn print(window: HWND, file: &Path, place: Option<&ossk_core_types::Rect>) -> Result<(), String> {
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Graphics::Gdi::{BitBlt, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow, SRCCOPY};
     use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
@@ -27,7 +28,17 @@ pub fn print(window: HWND, file: &Path) -> Result<(), String> {
         if !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY), &raw mut info).as_bool() {
             return Err("não achei a tela".into());
         }
-        let r = info.rcMonitor;
+        let mut r = info.rcMonitor;
+        if let Some(place) = place {
+            // The picture may go out of the screen, and there is nothing to take there.
+            r.left = r.left.max(place.x);
+            r.top = r.top.max(place.y);
+            r.right = r.right.min(place.x + place.width as i32);
+            r.bottom = r.bottom.min(place.y + place.height as i32);
+            if r.right - r.left < 8 || r.bottom - r.top < 8 {
+                return Err("essa parte não está à vista".into());
+            }
+        }
         let (width, height) = (r.right - r.left, r.bottom - r.top);
         let screen = GetDC(None);
         let (memory, bitmap) = (CreateCompatibleDC(Some(screen)), CreateCompatibleBitmap(screen, width, height));

@@ -31,6 +31,7 @@ pub mod quiet;
 #[cfg(windows)]
 pub mod reader;
 pub mod routines;
+pub mod sheet;
 #[cfg(windows)]
 pub mod sight;
 pub mod voice;

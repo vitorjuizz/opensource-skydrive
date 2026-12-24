@@ -64,7 +64,7 @@ impl Memory {
             return;
         }
         let steps = did.iter().skip(did.len().saturating_sub(12)).map(|step| cut(step, 260)).collect();
-        self.list.push(Turn { at: now(), asked: cut(asked, 400), did: steps, said: cut(said, 300) });
+        self.list.push(Turn { at: now(), asked: cut(&crate::local::masked(asked), 400), did: steps, said: cut(said, 300) });
         self.list.retain(|turn| now().saturating_sub(turn.at) < HOURS * 3_600);
         let extra = self.list.len().saturating_sub(KEPT);
         self.list.drain(..extra);

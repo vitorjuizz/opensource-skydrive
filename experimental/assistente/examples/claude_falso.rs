@@ -31,17 +31,23 @@ pub fn answer(prompt: &Value) -> Value {
     if let Some(failure) = past.iter().filter_map(Value::as_str).find(|line| !line.starts_with("feito")) {
         return end(format!("FALHA {failure}"));
     }
+    // What a sheet answered, to be seen in the log.
+    if let Some(text) = prompt["texto_lido"].as_str().filter(|_| steps.last().is_some_and(|step| step.starts_with("buscar"))) {
+        return end(text.lines().next().unwrap_or_default().into());
+    }
     let Some(step) = steps.get(past.len()) else { return end("TERMINEI".into()) };
     let mut parts = step.splitn(3, '=');
     let (kind, first, second) = (parts.next().unwrap(), parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
     let action = match kind {
-        "clicar" | "digitar" | "mostrar" => {
-            let found =
-                prompt["controles"].as_array().unwrap().iter().filter_map(Value::as_str).find(|line| line.splitn(3, ' ').nth(2) == Some(first) && (kind != "digitar" || line.contains(" Edit ")));
+        "clicar" | "digitar" | "mostrar" | "marcar" | "desmarcar" | "repetir" => {
+            let found = prompt["controles"].as_array().unwrap().iter().filter_map(Value::as_str).find(|line| {
+                line.splitn(3, ' ').nth(2).is_some_and(|name| name.trim_end_matches(" (marcado)").trim_end_matches(" (desmarcado)") == first) && (kind != "digitar" || line.contains(" Edit "))
+            });
             let Some(found) = found else { return end(format!("FALHA sem o controle {first}")) };
             json!({"tipo": kind, "alvo": found.split(' ').next(), "texto": second})
         }
         "anotar" | "concluir" => json!({"tipo": kind, "texto": first}),
+        "buscar_planilha" | "organizar_planilha" => json!({"tipo": kind, "nome": first, "texto": second}),
         "tecla" => json!({"tipo": kind, "teclas": first}),
         "rolar" => json!({"tipo": kind, "direcao": first, "quantidade": 4}),
         "abrir_site" => json!({"tipo": kind, "endereco": first}),
