@@ -203,6 +203,24 @@ fn moves_the_page_by_the_extension() {
         check(ask, good, format!("{} | {}", now(&page).title, app.text(LOG)));
         lost.extend(kept(ask).err());
     }
+    // Without a model: there is none in this machine.
+    for (ask, answer) in [
+        ("que horas são?", "São "),
+        ("quanto é 15% de 300?", "Dá 45."),
+        ("o que você faz sem IA?", "Sem IA eu faço"),
+        ("quais são as regras", "Recusar cookies"),
+        ("trabalhe sem IA", "só uso os comandos sem IA"),
+        ("volte a usar a IA", "Voltei"),
+    ] {
+        app.say(ask);
+        let good = until(8, || app.text(LOG).contains(answer).then_some(())).is_some();
+        check(ask, good, app.text(LOG));
+        wait(200);
+    }
+    check("rotinas prontas", prefs.with_file_name("rotinas.dat").is_file(), String::new());
+    app.say("abra as configurações de som");
+    let panel = until(15, || desk::windows().into_iter().find(|w| w.title.contains("Settings") || w.title.contains("Configura")));
+    check("abre as configurações do Windows", panel.is_some(), app.text(LOG));
     check("a janela da pessoa ficou na frente", lost.is_empty(), format!("{lost:?}"));
     println!("medidas:\n{}", std::fs::read_to_string(prefs.with_file_name("medidas.csv")).unwrap_or_default().lines().rev().take(12).collect::<Vec<_>>().join("\n"));
     drop(app);

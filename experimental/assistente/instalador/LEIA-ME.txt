@@ -48,6 +48,41 @@ EXTENSÃO DO CHROME (deixa tudo mais rápido)
 3. Clique em "Carregar sem compactação", cole o endereço e clique em Selecionar pasta.
 4. Diga "a extensão está ligada?" para conferir. Repita em cada perfil do Chrome.
 
+COMANDOS SEM IA
+Tudo aqui roda no computador, sem gastar o seu plano. "O que você faz sem IA?" lembra a lista.
+- Pesquisar no site certo: "pesquise tênis no Mercado Livre". Vale para YouTube, Amazon,
+  Shopee, Magalu, OLX, Maps, Drive, Gmail, Wikipédia, GitHub, Spotify, Netflix, UOL e G1.
+  "Procure tênis nas lojas" abre Mercado Livre, Amazon e Shopee.
+- "Como chegar em Salvador", "previsão do tempo", "cotação do dólar", "notícias sobre energia",
+  "toque a música Asa Branca".
+- Com a extensão: "abra o primeiro vídeo" (YouTube), "clique no segundo resultado" (Google),
+  "abra o primeiro produto" (Mercado Livre e Amazon).
+- "Aceite os cookies", "recuse os cookies", "feche o pop-up", "feche o site do UOL".
+- Abas: "vá para a aba 3", "última aba", "reabra a aba", "janela anônima".
+- Página: "volte a página", "avance", "zoom normal", "localize na página".
+- "Quanto é 15% de 300", "que horas são", "que dia é hoje", "quantos dias faltam para o Natal".
+- "Salve": no Word e no Excel usa o atalho que salva também em português.
+- "Organize os downloads" separa por tipo. "Arraste a pasta notas para a pasta 2026".
+  "Desfaça" devolve.
+- "Abra as configurações de som" (ou Wi-Fi, Bluetooth, tela, impressoras, atualização…).
+- "Bloqueie o computador", "abra o gerenciador de tarefas", "mostre o que copiei".
+- WhatsApp: "procure pelo contato Marina" pesquisa e abre a conversa.
+- Slides: "próximo slide", "slide anterior", "comece a apresentação".
+- "Trabalhe sem IA": ele nunca chama a IA e avisa quando não sabe. "Volte a usar a IA" desfaz.
+
+ROTINAS QUE JÁ VÊM PRONTAS (mude ou apague em três pontos > Rotinas)
+- "Ver as notícias": UOL, G1 e CNN.
+- "Começar o trabalho": Gmail, Google Agenda e Google Drive.
+- "Entrar em reunião": minimiza tudo e abre o Google Meet.
+- "Ver as lojas": Mercado Livre, Amazon e Shopee.
+- "Arrumar os arquivos": organiza os downloads e abre a pasta.
+- "Vou sair do computador": minimiza tudo e bloqueia.
+
+REGRAS QUE JÁ VÊM PRONTAS (rodam sem IA; "esqueça a regra dos cookies" apaga)
+- Fechar pop-ups ao abrir um site.
+- Recusar cookies opcionais ao abrir um site.
+- Usar a aba que já está aberta em vez de abrir outra (com a extensão).
+
 AJUSTE DO SEU JEITO, FALANDO
 - Nomes: "adicione ao vocabulário Hélio e Yasmin". "Mostre o vocabulário".
 - Chamar pelo nome: "só obedeça quando eu disser Jarvis". Para voltar: "pode ouvir tudo".

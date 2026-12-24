@@ -48,6 +48,8 @@ pub enum Extra {
     NoPhone,
     /// The extension of Chrome: how to turn it on, or whether it is.
     Extension,
+    /// Only what needs no model, or everything again.
+    Alone(bool),
     /// Something that does not go in, and why.
     Refused(&'static str),
 }
@@ -255,6 +257,8 @@ pub fn parse(text: &str, clock: Clock) -> Option<Extra> {
         | "extensao" => {
             return Some(Extra::Extension);
         }
+        "trabalhe sem ia" | "nao use a ia" | "nao use ia" | "desligue a ia" | "modo sem ia" | "use so comandos" | "economize a ia" => return Some(Extra::Alone(true)),
+        "volte a usar a ia" | "use a ia" | "ligue a ia" | "pode usar a ia" | "modo com ia" => return Some(Extra::Alone(false)),
         "desligue a palavra de ativacao" | "tire a palavra de ativacao" | "pode ouvir tudo" => return Some(Extra::Wake(String::new())),
         _ => {}
     }

@@ -116,6 +116,20 @@ pub enum Command {
     /// What is open in the browser.
     Tabs,
     Site(String),
+    /// The same search in more than one site.
+    Sites(Vec<String>),
+    /// Already answered: a sum.
+    Tell(String),
+    Ask(crate::easy::Ask),
+    /// A page of the settings of Windows.
+    Panel(&'static str),
+    Lock,
+    /// The shortcut is not the same in every program.
+    Save,
+    /// Accepts, or refuses.
+    Cookies(bool),
+    /// The first video, the second result.
+    Nth(crate::easy::Thing, usize),
     Wait(u64),
     Read(Reading),
 }
@@ -244,7 +258,7 @@ fn profile(name: &str) -> Option<String> {
     }
 }
 
-fn encoded(text: &str) -> String {
+pub(crate) fn encoded(text: &str) -> String {
     text.bytes().fold(String::new(), |mut out, byte| {
         match byte {
             b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => out.push(byte.into()),
@@ -878,6 +892,18 @@ fn polite(clean: &str) -> &str {
     clean.strip_suffix(" por favor").unwrap_or(clean)
 }
 
+/// The same, with the words as they were written.
+fn polite_text(text: &str) -> &str {
+    let mut text = text.trim().trim_end_matches(['.', '!', '?']);
+    if normalize(text).starts_with("por favor ") {
+        text = text.splitn(3, ' ').nth(2).unwrap_or(text);
+    }
+    if normalize(text).ends_with(" por favor") {
+        text = text.rsplitn(3, ' ').nth(2).unwrap_or(text);
+    }
+    text.trim_end_matches(',')
+}
+
 /// Where the words of a folder begin: "para a pasta das notas" gives the ones before it
 /// and the name.
 fn folder<'a>(words: &'a [&'a str]) -> Option<(&'a [&'a str], String)> {
@@ -963,6 +989,12 @@ fn desk(words: &[&str], text: &str) -> Option<Command> {
             if let [names @ .., "lado", "a" | "ao", "lado"] = rest {
                 let and = names.iter().position(|word| *word == "e")?;
                 return Some(Command::Beside(named(&names[..and])?, named(&names[and + 1..])?));
+            }
+            // "Arraste a pasta notas para a pasta 2026": the folder itself moves.
+            if let ["a" | "essa", "pasta", names @ ..] = rest {
+                let at = names.iter().rposition(|word| matches!(*word, "para" | "pra"))?;
+                let to: Vec<&str> = names[at + 1..].iter().copied().skip_while(|word| matches!(*word, "a" | "o" | "dentro" | "da" | "do" | "pasta")).collect();
+                return (at > 0 && !to.is_empty()).then(|| Command::Files(Job::Move { what: format!("pasta {}", names[..at].join(" ")), to: to.join(" ") }));
             }
             const NOT_FILES: [&str; 6] = ["janela", "conversa", "whatsapp", "mensagem", "aba", "tela"];
             if words.iter().any(|word| NOT_FILES.contains(word)) {
@@ -1086,7 +1118,6 @@ fn whole(clean: &str) -> Option<Command> {
         "recorte" | "recorta" | "recortar" | "recorte isso" | "recorta isso" | "recorte o texto" | "recorte a selecao" | "recorta o texto" => return key("ctrl+x"),
         "copie" | "copia" | "copie isso" | "copia isso" | "copie o texto" | "copie a selecao" | "copia o texto" | "copie o que esta selecionado" => return key("ctrl+c"),
         "selecione tudo" | "seleciona tudo" | "selecionar tudo" => return key("ctrl+a"),
-        "salve" | "salva" | "salvar" | "salve isso" | "salve o arquivo" | "salve o documento" => return key("ctrl+s"),
         "refaca" | "refaz" | "refazer" => return key("ctrl+y"),
         "atualize a pagina"
         | "atualiza a pagina"
@@ -1152,7 +1183,7 @@ fn icon(words: &[&str]) -> Option<Command> {
 
 /// Sites that people call by the name.
 pub fn famous(name: &str) -> Option<&'static str> {
-    const SITES: [(&str, &str); 50] = [
+    const SITES: [(&str, &str); 52] = [
         ("uol", "https://www.uol.com.br/"),
         ("g1", "https://g1.globo.com/"),
         ("globo", "https://www.globo.com/"),
@@ -1178,6 +1209,8 @@ pub fn famous(name: &str) -> Option<&'static str> {
         ("chatgpt", "https://chatgpt.com/"),
         ("claude", "https://claude.ai/"),
         ("grok", "https://grok.com/"),
+        ("google meet", "https://meet.google.com/"),
+        ("meet", "https://meet.google.com/"),
         ("whatsapp web", "https://web.whatsapp.com/"),
         ("instagram", "https://www.instagram.com/"),
         ("facebook", "https://www.facebook.com/"),
@@ -1390,6 +1423,7 @@ pub fn ready_part(text: &str) -> Option<Request> {
             Command::Open(_)
                 | Command::OpenProfile(_)
                 | Command::Site(_)
+                | Command::Panel(_)
                 | Command::Show(_)
                 | Command::Tab(_)
                 | Command::StepTab(_)
@@ -1576,6 +1610,9 @@ pub fn parse(text: &str) -> Option<Command> {
         "inicio da pagina" | "ir para o inicio" | "topo da pagina" => return Some(Command::Key("home".into())),
         _ => {}
     }
+    if let Some(command) = crate::easy::parse(clean, polite_text(text)) {
+        return Some(command);
+    }
     if let Some(command) = whole(clean) {
         return Some(command);
     }
@@ -1653,7 +1690,8 @@ pub fn parse(text: &str) -> Option<Command> {
 
 /// The request with where it happens: "role devagar no perfil João Vitor".
 pub fn request(text: &str) -> Option<Request> {
-    exact(text).or_else(|| Some(light(text)).filter(|short| *short != text.trim()).and_then(exact))
+    let short = light(text);
+    exact(text).or_else(|| Some(short).filter(|short| *short != text.trim()).and_then(exact)).or_else(|| crate::easy::plain(short.trim_end_matches(['.', '!', '?'])).and_then(|text| exact(&text)))
 }
 
 fn exact(text: &str) -> Option<Request> {
@@ -1902,7 +1940,7 @@ mod tests {
             assert_eq!(parse(text), Some(Command::Key(keys.into())), "{text}");
         }
         assert_eq!(parse("use o Chrome"), Some(Command::Use("chrome".into())));
-        assert_eq!(parse("aperte o botão Salvar"), None);
+        assert_eq!(parse("aperte o botão Salvar"), Some(Command::Click("salvar".into())));
         for text in ["Tira print dessa tela", "tire um print", "print da tela"] {
             assert_eq!(parse(text), Some(Command::Print), "{text}");
         }
@@ -2169,7 +2207,7 @@ mod tests {
             assert_eq!(parse(text), Some(command), "{text}");
         }
         assert!(matches!(parse("abra uma nova aba"), Some(Command::Site(_))));
-        for text in ["Pegue a imagem que você baixou e jogue na conversa Rascunho", "mande a mensagem para a pasta do Renan", "clique na primeira aba", "organize a pasta Downloads"] {
+        for text in ["Pegue a imagem que você baixou e jogue na conversa Rascunho", "mande a mensagem para a pasta do Renan", "clique na primeira aba", "organize a pasta de fotos por ano"] {
             assert!(!matches!(parse(text), Some(Command::Files(_) | Command::Tab(_))), "{text}");
         }
     }

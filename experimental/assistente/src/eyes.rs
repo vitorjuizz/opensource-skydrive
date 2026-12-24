@@ -1,6 +1,7 @@
 //! The real computer behind `agent::Desktop`. Reading is done by the read-only
 //! driver; menus, which Windows opens as windows without a title, are read here.
 use crate::agent::{Desktop, Hand, POINT_ID, Picture};
+use crate::easy::{self, Today};
 use crate::files::{self, Job};
 use crate::places::{Monitor, Profile, Window};
 use crate::quiet::Quiet;
@@ -913,6 +914,12 @@ impl Desktop for Computer {
                 self.moves = moves;
                 Ok(Some(said))
             }
+            Job::Tidy => {
+                let folder = known.iter().find(|(name, _)| *name == "downloads").map(|(_, path)| path.clone()).ok_or("não achei a pasta Downloads")?;
+                let (moves, said) = files::tidy(&folder)?;
+                self.moves = moves;
+                Ok(Some(said))
+            }
             Job::Create(name) => {
                 let path = files::create(&here.ok_or(open)?, name)?;
                 Ok(Some(format!("Criei a pasta {}.", path.file_name().and_then(|name| name.to_str()).unwrap_or(name))))
@@ -924,6 +931,44 @@ impl Desktop for Computer {
 
     fn resize(&mut self, window: &Window, size: local::Size) -> Result<(), String> {
         desk::resize(window, size)
+    }
+
+    fn today(&mut self) -> Option<Today> {
+        // SAFETY: only reads the clock.
+        let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        Some(Today { year: now.wYear.into(), month: now.wMonth.into(), day: now.wDay.into(), hour: now.wHour.into(), minute: now.wMinute.into() })
+    }
+
+    fn panel(&mut self, address: &str) -> Result<(), String> {
+        if !easy::PANELS.iter().any(|(_, known)| *known == address) {
+            return Err("não conheço essa página".into());
+        }
+        self.remember();
+        start(r"System32\rundll32.exe", &["url.dll,FileProtocolHandler", address])
+    }
+
+    fn lock(&mut self) -> Result<(), String> {
+        start(r"System32\rundll32.exe", &["user32.dll,LockWorkStation"])
+    }
+
+    fn links(&mut self, observation: &Observation) -> Vec<(usize, String)> {
+        observation.elements.iter().enumerate().filter(|(_, e)| crate::web::mine(&e.id)).filter_map(|(index, e)| Some((index, self.web.link(&e.id)?))).collect()
+    }
+
+    fn address(&mut self, window: &WindowRef) -> Option<String> {
+        self.web.url(Self::paged(window)?)
+    }
+
+    fn open_tab_of(&mut self, host: &str) -> bool {
+        let chrome = desk::windows().into_iter().find(|w| w.process == "chrome.exe" && !w.minimized);
+        let Some((window, root)) = chrome.and_then(|window| Some((window.clone(), Self::paged_window(&window)?))) else { return false };
+        let of = |url: &str| url.split_once("://").map(|(_, rest)| rest.split('/').next().unwrap_or_default()).is_some_and(|found| found.strip_prefix("www.").unwrap_or(found) == host);
+        let Some(tab) = self.web.tabs(root).ok().and_then(|tabs| tabs.iter().find(|tab| tab.active && of(&tab.url)).or(tabs.iter().find(|tab| of(&tab.url))).map(|tab| tab.id)) else { return false };
+        if self.web.choose(root, tab).is_err() {
+            return false;
+        }
+        self.opened_in(&window);
+        true
     }
 
     fn step_tab(&mut self, window: &Window, forward: bool) -> Result<String, String> {

@@ -648,7 +648,7 @@ fn works_while_the_person_types() {
     app.say("esqueça a regra dos pop-ups");
     wait(400);
     let rules = std::fs::read_to_string(local.join("OSSK Assistente").join("minhas-instrucoes.txt")).unwrap_or_default();
-    report.check("esquece a regra", rules.is_empty(), rules);
+    report.check("esquece a regra", !rules.contains("pop-up") && rules.contains("cookies"), rules);
     let downloads = assistente::files::known().into_iter().find(|(name, _)| *name == "downloads").unwrap().1;
     std::fs::create_dir_all(&downloads).unwrap();
     std::fs::write(downloads.join("Imoveis_teste.csv"), "Código;Denominação;Titular;Vazia\n001;FAZENDA CURRAL DO MATO;MARLENE ***;\n002;SITIO BOA VISTA;JOÃO ***;\n").unwrap();

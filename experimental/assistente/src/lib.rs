@@ -12,6 +12,7 @@ pub mod desk;
 pub mod diary;
 #[cfg(windows)]
 pub mod draw;
+pub mod easy;
 pub mod extras;
 #[cfg(windows)]
 pub mod eyes;

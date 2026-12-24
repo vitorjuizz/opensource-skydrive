@@ -1,5 +1,6 @@
 //! Boxes, long lists, rules and pop-ups, with an invented page.
 use assistente::agent::{Answer, Desktop, Hand, Mind, Person, Question, StopSignal, Task};
+use assistente::easy::Today;
 use assistente::learn::Step;
 use assistente::places::Window;
 use assistente::plan::Around;
@@ -106,6 +107,9 @@ impl Desktop for Page {
     fn quietly(&mut self, o: &Observation, index: usize, text: Option<&str>) -> Result<(), Hand> {
         if let Some(text) = text {
             self.typed.push(text.into());
+            // A search shows who has the name.
+            let new: Vec<_> = self.hidden.iter().filter(|new| new.0 >= 70 && !self.list.contains(new)).copied().collect();
+            self.list.extend(new);
             return Ok(());
         }
         let id: u32 = o.elements[index].id.parse().unwrap();
@@ -126,6 +130,19 @@ impl Desktop for Page {
             _ => self.list.retain(|(other, ..)| *other != id),
         }
         Ok(())
+    }
+    fn links(&mut self, o: &Observation) -> Vec<(usize, String)> {
+        o.elements.iter().enumerate().filter(|(_, e)| e.name.starts_with("https")).map(|(index, e)| (index, e.name.clone())).collect()
+    }
+    fn address(&mut self, _: &WindowRef) -> Option<String> {
+        Some("https://www.youtube.com/results?search_query=x".into())
+    }
+    fn today(&mut self) -> Option<Today> {
+        Some(Today { year: 2026, month: 12, day: 24, hour: 9, minute: 5 })
+    }
+    fn open_tab_of(&mut self, host: &str) -> bool {
+        self.sheets.push(format!("aba {host}"));
+        host == "uol.com.br"
     }
     fn ticks(&mut self, o: &Observation) -> Vec<(usize, bool)> {
         o.elements.iter().enumerate().filter(|(_, e)| e.role == "CheckBox").map(|(index, e)| (index, self.chosen.contains(&e.id.parse().unwrap()))).collect()
@@ -333,4 +350,70 @@ fn goes_back_from_the_last_thing() {
     task.run("desfaça", None);
     assert!(task.reverse.is_empty());
     assert_eq!((page.typed, page.sheets), (vec!["Ana".to_string(), "Bia".into(), "Ana".into()], vec!["voltar chrome.exe".to_string()]));
+}
+
+#[test]
+fn finds_who_is_not_in_the_list_by_the_search() {
+    let list = vec![(3, "Edit", "Pesquisar ou começar uma nova conversa"), (4, "Edit", "Digite uma mensagem para Caio")];
+    let mut page = Page { list: list.clone(), hidden: vec![(70, "ListItem", "Marina 13:40 Oi, tudo bem?")], ..Page::default() };
+    let (person, prompts) = run(&mut page, "procure pelo contato Marina", "", &[plan("", true)]);
+    assert_eq!((page.typed, page.clicked, prompts.len(), person.said.last().unwrap().as_str()), (vec!["marina".to_string()], vec![70], 0, "Abri a conversa: marina."));
+    // Two with the same name: the model asks.
+    let mut page = Page { list, hidden: vec![(70, "ListItem", "Marina Alves"), (71, "ListItem", "Marina Costa")], ..Page::default() };
+    let (_, prompts) = run(&mut page, "procure pelo contato Marina", "", &[plan("", true)]);
+    assert!(page.clicked.is_empty() && !prompts.is_empty());
+}
+
+#[test]
+fn answers_and_chooses_without_the_model() {
+    let videos = || {
+        vec![
+            (1, "Document", "Site"),
+            (2, "Hyperlink", "https://www.youtube.com/watch?v=aaa"),
+            (3, "Hyperlink", "https://www.youtube.com/watch?v=aaa"),
+            (4, "Hyperlink", "https://www.youtube.com/watch?v=bbb"),
+        ]
+    };
+    for (text, clicked, said) in
+        [("quanto é 15% de 300?", vec![], "Dá 45."), ("que horas são?", vec![], "São 09:05."), ("abra o segundo vídeo", vec![4], "Pronto."), ("clique no primeiro resultado", vec![2], "Pronto.")]
+    {
+        let mut page = Page { list: videos(), ..Page::default() };
+        let (person, prompts) = run(&mut page, text, "", &[plan("", true)]);
+        assert_eq!((page.clicked, prompts.len(), person.said.last().unwrap().as_str()), (clicked, 0, said), "{text}");
+    }
+}
+
+#[test]
+fn cookies_follow_the_order_and_the_rule() {
+    let list = || vec![(1, "Document", "Site"), (2, "Button", "Aceitar todos"), (3, "Button", "Rejeitar todos")];
+    for (text, clicked) in [("aceite os cookies", 2), ("recuse os cookies", 3)] {
+        let mut page = Page { list: list(), ..Page::default() };
+        let (_, prompts) = run(&mut page, text, "", &[plan("", true)]);
+        assert_eq!((page.clicked, prompts.len()), (vec![clicked], 0), "{text}");
+    }
+    let mut page = Page { list: list(), ..Page::default() };
+    run(&mut page, "abra o site exemplo.com.br", "Recusar cookies opcionais ao abrir um site", &[plan("", true)]);
+    assert_eq!(page.clicked, [3]);
+}
+
+#[test]
+fn a_site_that_is_open_is_only_shown() {
+    let rule = "Usar a aba que já está aberta em vez de abrir outra";
+    let mut page = Page::default();
+    let (person, _) = run(&mut page, "abra o site do UOL", rule, &[plan("", true)]);
+    assert_eq!((page.sheets, person.said.last().unwrap().as_str()), (vec!["aba uol.com.br".to_string()], "Já estava aberto: fui para a aba."));
+    let mut page = Page::default();
+    run(&mut page, "pesquise bolo no YouTube", rule, &[plan("", true)]);
+    assert!(page.sheets.is_empty());
+}
+
+#[test]
+fn alone_it_says_so_and_never_calls_the_model() {
+    let mut page = Page::default();
+    let (mut person, mut mind, stop) = (Someone::default(), Script(vec![plan("", true)], vec![]), StopSignal::default());
+    let mut task = Task::new(&mut page, &mut person, &stop, 0, false);
+    task.alone = true;
+    task.run("compare os preços dessa página e me diga o melhor", Some(&mut mind));
+    assert_eq!((task.calls, mind.1.len()), (0, 0));
+    assert!(person.said.last().unwrap().contains("sem IA"));
 }

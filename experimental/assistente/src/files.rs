@@ -68,6 +68,8 @@ pub enum Job {
         to: String,
     },
     Create(String),
+    /// Each file that is loose in Downloads, to the folder of its kind.
+    Tidy,
     Undo,
 }
 
@@ -132,6 +134,12 @@ pub fn find_folder(name: &str, here: Option<&Path>, known: &[(&str, PathBuf)]) -
 fn pick(here: &Path, what: &str) -> Result<Vec<String>, String> {
     let files = children(here, false);
     let clean = normalize(what);
+    if let Some(name) = clean.strip_prefix("pasta ") {
+        let folders = children(here, true);
+        let same: Vec<String> = folders.iter().filter(|folder| normalize(folder) == name).cloned().collect();
+        let fits = if same.is_empty() { folders.into_iter().filter(|folder| says(name, folder)).collect() } else { same };
+        return if fits.len() > 1 { Err(format!("achei {} pastas com esse nome. Diga o nome mais completo", fits.len())) } else { Ok(fits) };
+    }
     let words: Vec<&str> = clean.split(' ').filter(|word| !matches!(*word, "o" | "a" | "os" | "as" | "arquivo" | "arquivos" | "todos" | "todas" | "esse" | "esses")).collect();
     if words.is_empty() || matches!(words[..], ["tudo"] | ["soltos"]) {
         return if clean.contains("todos") || clean.contains("tudo") || clean.contains("soltos") { Ok(files) } else { Ok(Vec::new()) };
@@ -163,6 +171,9 @@ pub fn carry(here: &Path, what: &str, target: &Path) -> Result<Option<(Moves, St
         return Err("os arquivos já estão nessa pasta".into());
     }
     let names = pick(here, what)?;
+    if names.iter().any(|name| target.starts_with(here.join(name))) {
+        return Err("uma pasta não cabe dentro dela mesma".into());
+    }
     if names.is_empty() {
         return Ok(None);
     }
@@ -185,6 +196,40 @@ pub fn carry(here: &Path, what: &str, target: &Path) -> Result<Option<(Moves, St
         many => format!("Movi {} arquivos para {to}.{rest}", many.len()),
     };
     Ok(Some((moved, format!("{said} Para voltar, diga \"desfaça\"."))))
+}
+
+/// Each loose file goes to the folder of its kind, that is made when there is none. The
+/// ones of no known kind, and the ones still being downloaded, stay.
+pub fn tidy(here: &Path) -> Result<(Moves, String), String> {
+    const PLACES: [&str; 8] = ["PDF", "Imagens", "Vídeos", "Áudios", "Planilhas", "Documentos", "Instaladores", "Compactados"];
+    let folders = children(here, true);
+    let (mut moved, mut left, mut told) = (Moves::new(), 0, Vec::new());
+    for ((_, ends), place) in KINDS.iter().zip(PLACES) {
+        let of = |name: &String| Path::new(name).extension().and_then(|end| end.to_str()).is_some_and(|end| ends.contains(&end.to_lowercase().as_str()));
+        let files: Vec<String> = children(here, false).into_iter().filter(of).collect();
+        if files.is_empty() {
+            continue;
+        }
+        let target = here.join(folders.iter().find(|name| normalize(name) == normalize(place)).map_or(place, String::as_str));
+        std::fs::create_dir_all(&target).map_err(|_| "não consegui criar as pastas")?;
+        let before = moved.len();
+        for name in files {
+            let (from, to) = (here.join(&name), target.join(&name));
+            if to.exists() || std::fs::rename(&from, &to).is_err() {
+                left += 1;
+            } else {
+                moved.push((from, to));
+            }
+        }
+        if moved.len() > before {
+            told.push(format!("{} em {place}", moved.len() - before));
+        }
+    }
+    if moved.is_empty() {
+        return Err(if left > 0 { "os arquivos estão em uso ou já existem nas pastas" } else { "não há arquivos soltos para organizar" }.into());
+    }
+    let rest = if left > 0 { format!(" Ficaram {left}, em uso ou repetidos.") } else { String::new() };
+    Ok((moved, format!("Organizei: {}.{rest} Para voltar, diga \"desfaça\".", told.join(", "))))
 }
 
 /// Another name in the same folder. The kind of the file stays.
@@ -308,6 +353,28 @@ mod tests {
         assert!(undo(vec![moved]).contains("1 de volta") && downloads.join("foto.png").exists());
         assert!(create(&downloads, "Notas 2027").is_ok() && create(&downloads, "Notas 2027").is_err() && create(&downloads, "../x").is_err());
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn tidies_by_kind_and_moves_folders() {
+        let here = std::env::temp_dir().join(format!("ossk-arrumar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&here);
+        std::fs::create_dir_all(here.join("INSTALADORES")).unwrap();
+        std::fs::create_dir_all(here.join("22.12.2026")).unwrap();
+        for name in ["a.pdf", "b.PDF", "foto.jpg", "programa.exe", "baixando.crdownload", "sem fim"] {
+            std::fs::write(here.join(name), "x").unwrap();
+        }
+        let (moves, said) = tidy(&here).unwrap();
+        assert_eq!(moves.len(), 4, "{said}");
+        assert!(here.join("PDF/b.PDF").exists() && here.join("INSTALADORES/programa.exe").exists() && !here.join("Instaladores (2)").exists());
+        assert!(here.join("baixando.crdownload").exists() && here.join("sem fim").exists());
+        undo(moves);
+        assert!(here.join("a.pdf").exists());
+        let (moves, _) = carry(&here, "pasta 22 12 2026", &here.join("INSTALADORES")).unwrap().unwrap();
+        assert!(here.join("INSTALADORES/22.12.2026").is_dir());
+        undo(moves);
+        assert!(carry(&here, "pasta instaladores", &here.join("INSTALADORES")).is_err());
+        std::fs::remove_dir_all(&here).unwrap();
     }
 
     #[test]

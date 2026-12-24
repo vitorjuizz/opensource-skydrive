@@ -178,6 +178,15 @@ ChatGPT, Claude e Gemini, uma conta de cada. A escolhida responde primeiro; se f
 
 Rodam no PC, sem chamada nenhuma: abrir, fechar, minimizar, maximizar, restaurar, trazer para a frente, mover de tela e pôr janelas lado a lado; abrir, trocar e fechar abas; abrir pasta pelo nome, criar pasta, mover arquivos (por nome ou tipo) e "desfaça"; volume e música. Mover nunca substitui um arquivo. "Desfaça" vale para a última mudança, até o programa fechar.
 
+### Versão 1.2: mais pedidos sem IA (`src/easy.rs`)
+
+- `parse` só aceita o pedido inteiro. Sobrou uma palavra que ele não conhece, o pedido vai para a IA como antes. `plain` tira o que só enfeita ("me abre o UOL aí pra mim") e tenta de novo.
+- Pesquisa dentro de sites conhecidos, contas, data e hora, páginas de configuração do Windows (lista fechada em `PANELS`), cookies, primeiro resultado de uma lista, organizar Downloads e procurar contato no WhatsApp.
+- "OK", "Aceitar" e semelhantes só valem como botão de cookies quando algo na página fala de cookies.
+- Rotinas e regras prontas entram uma única vez (`prontas=1` em `preferencias.txt`). O que a pessoa já tinha não muda e o que ela apagar não volta.
+- "Trabalhe sem IA" (`sem_ia=1`) impede qualquer chamada ao modelo para pedidos. A voz pelo ChatGPT é outro ajuste.
+- A espera por pop-ups depois de abrir um site (até 6 s) termina quando chega outro pedido, também o escrito.
+
 ## Permitir sempre
 
 O cartão oferece "Permitir sempre" e diz até onde a autorização vai. Ela vale para o mesmo tipo de ação, no mesmo controle e no mesmo programa. Em navegadores vale para o mesmo site, reconhecido pelo fim do título. Em botões genéricos como "OK", botões sem nome e no Enter, vale só para o mesmo título de janela.

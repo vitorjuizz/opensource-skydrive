@@ -1,4 +1,5 @@
 //! The loop: look, plan, judge, ask, act, look again.
+use crate::easy::{self, Today};
 use crate::grants::{self, Scope, Store, scope};
 use crate::guard::{self, Verdict};
 use crate::learn::Step as Habit;
@@ -99,6 +100,27 @@ pub trait Desktop {
     /// Opens, moves, creates and undoes. `None` when no file has that name.
     fn files(&mut self, _: &crate::files::Job) -> Result<Option<String>, String> {
         Err("não consigo mexer em pastas aqui".into())
+    }
+    fn today(&mut self) -> Option<Today> {
+        None
+    }
+    /// A page of the settings of Windows, only from the known ones.
+    fn panel(&mut self, _: &str) -> Result<(), String> {
+        Err("não abro as configurações aqui".into())
+    }
+    fn lock(&mut self) -> Result<(), String> {
+        Err("não consigo bloquear aqui".into())
+    }
+    /// Where each control of a page goes, when the page tells.
+    fn links(&mut self, _: &Observation) -> Vec<(usize, String)> {
+        Vec::new()
+    }
+    fn address(&mut self, _: &WindowRef) -> Option<String> {
+        None
+    }
+    /// Shows the tab that already has this site.
+    fn open_tab_of(&mut self, _: &str) -> bool {
+        false
     }
     fn resize(&mut self, _: &Window, _: local::Size) -> Result<(), String> {
         Err("não consigo mudar o tamanho".into())
@@ -269,6 +291,10 @@ pub trait Person {
     fn speaking(&self) -> bool {
         false
     }
+    /// Another request is already there.
+    fn waiting(&self) -> bool {
+        false
+    }
     /// The reading runs by itself, beside any task.
     fn read(&mut self, _: Reading, _: Option<&Window>) -> Result<(), String> {
         Err("a leitura não está disponível".into())
@@ -393,6 +419,8 @@ pub struct Task<'a> {
     /// Releases of the person. `None` asks everything.
     pub grants: Option<&'a Mutex<Store>>,
     pub around: plan::Around,
+    /// The person does not want the model.
+    pub alone: bool,
     pub book: Option<&'a Mutex<Book>>,
     /// Asks before the texts of a window go to the model.
     pub consent: bool,
@@ -426,6 +454,8 @@ pub struct Task<'a> {
     /// Cards answered with a yes.
     cards: u32,
     chosen: Option<Window>,
+    /// The window where this task opened a site.
+    shown: Option<isize>,
     /// "não, no outro": where one window was meant, another is used.
     swap: Option<(isize, Window)>,
     typed_in: Option<String>,
@@ -498,6 +528,8 @@ impl<'a> Task<'a> {
             careful,
             grants: None,
             around: plan::Around::default(),
+            alone: false,
+            shown: None,
             book: None,
             consent: false,
             doubt: None,
@@ -573,14 +605,17 @@ impl<'a> Task<'a> {
 
     /// Pop-ups come some time after the page. It ends as soon as the person speaks.
     fn sweep(&mut self) {
-        if !self.sweep || self.stopped() || !local::no_popups(&self.around.instructions) {
+        if !self.sweep || self.stopped() || (!local::no_popups(&self.around.instructions) && easy::cookie_rule(&self.around.instructions).is_none()) {
             return;
         }
+        let (popups, cookies) = (local::no_popups(&self.around.instructions), easy::cookie_rule(&self.around.instructions));
         let until = Instant::now() + Duration::from_secs(6);
         let mut closed: Vec<String> = Vec::new();
-        while Instant::now() < until && closed.len() < 3 && !self.stopped() && !self.person.speaking() {
+        while Instant::now() < until && closed.len() < 3 && !self.stopped() && !self.person.speaking() && !self.person.waiting() {
             if let Some(observation) = self.look().0 {
-                let next = local::closers(&observation).into_iter().find(|index| !closed.contains(&observation.elements[*index].id));
+                let notice = cookies.and_then(|accept| easy::cookies(&observation, accept));
+                let others = if popups { local::closers(&observation) } else { Vec::new() };
+                let next = notice.into_iter().chain(others).find(|index| !closed.contains(&observation.elements[*index].id));
                 if let Some(index) = next {
                     closed.push(observation.elements[index].id.clone());
                     let _ = self.step(&Action::Click { target: format!("e{}", index + 1), double: false }, Some(&observation));
@@ -588,7 +623,7 @@ impl<'a> Task<'a> {
                 }
             }
             for _ in 0..12 {
-                if self.stopped() || self.person.speaking() {
+                if self.stopped() || self.person.speaking() || self.person.waiting() {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(50));
@@ -681,6 +716,9 @@ impl<'a> Task<'a> {
                 }
                 self.unlearned = true;
             }
+        }
+        if self.alone {
+            return self.person.say("Não sei fazer isso sem IA. Diga \"o que você faz sem IA\" para ver os comandos, ou \"volte a usar a IA\".");
         }
         let Some(mind) = mind else { return self.person.say("Para esse pedido preciso do ChatGPT (Codex) ou do Claude Code instalado e com o login do seu plano.") };
         if self.target.is_none() && self.desktop.shares() {
@@ -1138,6 +1176,7 @@ impl<'a> Task<'a> {
                     crate::files::Job::Open(name) => format!("Abrir a pasta \"{name}\""),
                     crate::files::Job::Move { what, to } => format!("Mover {what} para a pasta \"{to}\""),
                     crate::files::Job::Create(name) => format!("Criar a pasta \"{name}\""),
+                    crate::files::Job::Tidy => "Organizar a pasta Downloads por tipo".into(),
                     crate::files::Job::Undo => "Desfazer a última mudança de arquivos".into(),
                 };
                 let mut said = None;
@@ -1148,7 +1187,7 @@ impl<'a> Task<'a> {
                 match (result, said) {
                     (Ok(()), Some(said)) => {
                         self.did.push(format!("feito: {what}"));
-                        if matches!(job, crate::files::Job::Move { .. }) {
+                        if matches!(job, crate::files::Job::Move { .. } | crate::files::Job::Tidy) {
                             self.reverse.push(Reverse::Files);
                         }
                         if matches!(job, crate::files::Job::Open(_)) {
@@ -1354,14 +1393,62 @@ impl<'a> Task<'a> {
                 self.person.read(*reading, target.as_ref()).map_err(|why| Local::Refused(format!("{why}.")))?;
                 Ok(Local::Quiet)
             }
+            Command::Site(address) if easy::same_tab(&self.around.instructions) && easy::home(address).is_some_and(|host| self.show_tab(host)) => done("Já estava aberto: fui para a aba."),
             Command::Site(address) => {
                 let result = self.step(&Action::OpenSite(address.clone()), None);
                 if matches!(result, Outcome::Changed) {
                     if let Some(window) = self.desktop.opened() {
+                        self.shown = Some(window.handle);
                         self.target = Some(window);
                     }
                 }
                 Ok(self.local(result))
+            }
+            Command::Sites(list) => {
+                for address in list {
+                    if let result @ (Outcome::Refused(_) | Outcome::Failed(_)) = self.step(&Action::OpenSite(address.clone()), None) {
+                        return Ok(self.local(result));
+                    }
+                }
+                Ok(Local::Done(format!("Abri a pesquisa em {} sites.", list.len())))
+            }
+            Command::Tell(text) => done(text),
+            Command::Ask(ask) => Ok(self.desktop.today().map_or(Local::Model, |now| Local::Done(easy::answer(*ask, now)))),
+            Command::Panel(address) => {
+                self.arrange("Abrir as configurações do Windows".into(), |desktop| desktop.panel(address))?;
+                self.settle_open();
+                done("Abri as configurações.")
+            }
+            Command::Lock => {
+                self.arrange("Bloquear o computador".into(), |desktop| desktop.lock())?;
+                done("Bloqueei o computador.")
+            }
+            Command::Cookies(accept) => self.on_control(patient, |o| easy::cookies(o, *accept), |target| Action::Click { target, double: false }),
+            Command::Nth(thing, number) => {
+                let until = Instant::now() + Duration::from_secs(if patient { 8 } else { 2 });
+                loop {
+                    let Some(observation) = self.look().0 else { return Ok(Local::Model) };
+                    let links = self.desktop.links(&observation);
+                    let page = self.desktop.address(&observation.window).unwrap_or_default();
+                    if let Some(index) = easy::choose(&page, *thing, *number, &links) {
+                        let result = self.step(&Action::Click { target: format!("e{}", index + 1), double: false }, Some(&observation));
+                        return Ok(self.local(result));
+                    }
+                    if links.is_empty() || Instant::now() >= until || self.stopped() {
+                        return Ok(Local::Model);
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+            Command::Save => {
+                let observation = self.look().0;
+                // In Portuguese, Word and Excel save with Ctrl+B. This one is the same in every language.
+                let office = observation.as_ref().is_some_and(|o| matches!(o.window.process.to_lowercase().as_str(), "winword.exe" | "excel.exe"));
+                let keys = if office { "shift+f12" } else { "ctrl+s" };
+                Ok(match self.step(&Action::Key(keys.into()), observation.as_ref()) {
+                    Outcome::Failed(why) if !self.stopped() => Local::Refused(format!("Não salvei: {why}.")),
+                    other => self.local(other),
+                })
             }
             Command::Key(keys) => {
                 let observation = self.look().0;
@@ -1411,6 +1498,18 @@ impl<'a> Task<'a> {
         }
     }
 
+    /// The site is already in a tab: it is shown, and not opened again.
+    fn show_tab(&mut self, host: &str) -> bool {
+        if self.careful || self.target.as_ref().is_some_and(|window| Some(window.handle) != self.shown) || !self.desktop.open_tab_of(host) {
+            return false;
+        }
+        self.acted.get_or_insert_with(Instant::now);
+        self.did.push(format!("feito: Ir para a aba de {host}, que já estava aberta"));
+        self.target = self.desktop.opened();
+        self.shown = self.target.as_ref().map(|window| window.handle);
+        true
+    }
+
     fn whatsapp(&mut self) -> Option<Window> {
         let is = |w: &Window| w.title.to_lowercase().contains("whatsapp");
         if let Some(window) = self.target.clone().filter(is) {
@@ -1421,10 +1520,36 @@ impl<'a> Task<'a> {
         list.into_iter().next()
     }
 
+    /// Writes the name in the search of the program, and waits for its only answer.
+    fn seek_chat(&mut self, name: &str, begins: &dyn Fn(&ossk_core_types::AccessibleElement) -> bool, observation: &mut Observation) -> Option<usize> {
+        let field = observation.elements.iter().position(|e| e.role == "Edit" && guard::is_search(&e.name))?;
+        if !matches!(self.step(&Action::Type { target: format!("e{}", field + 1), text: name.into() }, Some(observation)), Outcome::Done | Outcome::Changed) {
+            return None;
+        }
+        let until = Instant::now() + Duration::from_millis(2_500);
+        let mut last = None;
+        while Instant::now() < until && !self.stopped() {
+            *observation = self.look().0?;
+            let list: Vec<usize> = observation.elements.iter().enumerate().filter(|(_, e)| begins(e)).map(|(index, _)| index).collect();
+            // The list still moves while it is being filled: twice the same is the answer.
+            if let [index] = list[..] {
+                let line = observation.elements[index].name.clone();
+                if last.as_ref() == Some(&line) {
+                    return Some(index);
+                }
+                last = Some(line);
+            } else {
+                last = None;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        None
+    }
+
     fn open_chat(&mut self, name: &str) -> Result<Local, Local> {
         let Some(window) = self.whatsapp() else { return Ok(Local::Model) };
         self.target = Some(window);
-        let Some(observation) = self.look().0 else { return Ok(Local::Model) };
+        let Some(mut observation) = self.look().0 else { return Ok(Local::Model) };
         let open = |o: &Observation| o.elements.iter().filter(|e| e.role == "Edit").filter_map(|e| local::receiver(&e.name)).any(|open| places::resembles(name, &open));
         if open(&observation) {
             return Ok(Local::Done("Essa conversa já está aberta.".into()));
@@ -1436,7 +1561,14 @@ impl<'a> Task<'a> {
             LINES.contains(&e.role.as_str()) && (line == wanted || line.starts_with(&format!("{wanted} ")))
         };
         let list: Vec<usize> = observation.elements.iter().enumerate().filter(|(_, e)| begins(e)).map(|(index, _)| index).collect();
-        let [index] = list[..] else { return Ok(Local::Model) };
+        let index = match list[..] {
+            [index] => index,
+            [] => match self.seek_chat(name, &begins, &mut observation) {
+                Some(index) => index,
+                None => return Ok(Local::Model),
+            },
+            _ => return Ok(Local::Model),
+        };
         match self.step(&Action::Click { target: format!("e{}", index + 1), double: false }, Some(&observation)) {
             Outcome::Done | Outcome::Changed => {
                 let until = Instant::now() + Duration::from_millis(1_500);

@@ -4,6 +4,7 @@ use assistente::bridge;
 use assistente::desk;
 use assistente::diary;
 use assistente::draw::{self, Canvas, area};
+use assistente::easy;
 use assistente::extras::{self, Clock, Extra, Kept, When};
 use assistente::eyes::{self, Apps, Computer, FRONT, Stage};
 use assistente::free;
@@ -136,6 +137,8 @@ struct Errand {
     started: u64,
     kind: Kind,
     careful: bool,
+    /// Without the model.
+    alone: bool,
     instructions: String,
     /// Data of the person, that only fills fields here.
     data: Vec<(String, String)>,
@@ -212,6 +215,8 @@ struct State {
     tab: usize,
     plan: usize,
     careful: bool,
+    /// "Trabalhe sem IA".
+    alone: bool,
     speak: bool,
     mode: Mode,
     words: String,
@@ -355,6 +360,9 @@ impl Person for Someone {
     fn speaking(&self) -> bool {
         voice::speaking()
     }
+    fn waiting(&self) -> bool {
+        self.news.lock().is_ok_and(|news| !news.is_empty())
+    }
     fn read(&mut self, reading: Reading, window: Option<&Window>) -> Result<(), String> {
         self.reader.send(Order { reading, window: window.cloned() }).map_err(|_| "A leitura não abriu".into())
     }
@@ -372,6 +380,26 @@ fn voice_files(folder: &Path) -> (PathBuf, PathBuf) {
 
 fn setting(folder: &Path, name: &str) -> Option<String> {
     std::fs::read_to_string(folder.join("preferencias.txt")).ok()?.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('=').map(Into::into))
+}
+
+/// Once, the routines and the rules that come with the program. What the person already
+/// has stays as it is, and what is erased later does not come back.
+fn bring_ready(folder: &Path, book: &mut Book) {
+    if setting(folder, "prontas").as_deref() == Some("1") {
+        return;
+    }
+    for routine in easy::routines() {
+        let _ = book.keep(None, routine);
+    }
+    let file = folder.join("minhas-instrucoes.txt");
+    let mut rules = std::fs::read_to_string(&file).unwrap_or_default().trim().trim_end_matches(';').to_string();
+    for (about, rule) in easy::RULES {
+        if !normalize(&rules).contains(about) && rules.chars().count() + rule.chars().count() < 1_400 {
+            rules = if rules.is_empty() { rule.into() } else { format!("{rules}; {rule}") };
+        }
+    }
+    let settings = std::fs::read_to_string(folder.join("preferencias.txt")).unwrap_or_default();
+    let _ = std::fs::write(file, rules).and_then(|()| std::fs::write(folder.join("preferencias.txt"), format!("{}\nprontas=1\n", settings.trim_end())));
 }
 
 /// What the thread that works shares with the window.
@@ -432,6 +460,7 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
             task.earlier = earlier.as_ref().filter(|(_, since)| since.elapsed() < Duration::from_secs(900)).map(|(window, _)| window.clone());
             task.same_front = front_then == Some(FRONT.load(Ordering::Relaxed));
             task.draft = draft.take().filter(|(_, since)| since.elapsed() < Duration::from_secs(600)).map(|(draft, _)| draft);
+            task.alone = errand.alone;
             (task.data, task.reverse) = (errand.data.clone(), std::mem::take(&mut reverse));
             habits.next(&text);
             task.known = learn::steady(&text).then(|| habits.steps(&text)).flatten();
@@ -590,7 +619,9 @@ pub fn run() {
         let (errands, receive) = channel();
         let told = send_event.clone();
         let reader = reader::start(&STOP, move |tell| drop(told.send(ToWindow::Reading(tell))));
-        let book = Arc::new(Mutex::new(Book::open(&folder.join("rotinas.dat"))));
+        let mut book = Book::open(&folder.join("rotinas.dat"));
+        bring_ready(&folder, &mut book);
+        let book = Arc::new(Mutex::new(book));
         let news = News::default();
         let grants = Arc::new(Mutex::new(Store::open(&folder.join("permissoes.dat"))));
         let theme = if dark() { look::DARK } else { look::LIGHT };
@@ -651,6 +682,7 @@ pub fn run() {
                 .unwrap_or(first)
                 .min(KINDS.len() - 1),
             careful: on("cuidadoso"),
+            alone: setting(&folder, "sem_ia").as_deref() == Some("1"),
             speak: setting(&folder, "voz").as_deref() == Some("1"),
             mode: Mode::Idle,
             words: "Fale ou escreva".into(),
@@ -1084,7 +1116,10 @@ fn save() {
             s.home.0,
             s.home.1
         );
-        for notice in ["aviso_microfone", "aviso_voz_chatgpt"] {
+        if s.alone {
+            text.push_str("sem_ia=1\n");
+        }
+        for notice in ["prontas", "aviso_microfone", "aviso_voz_chatgpt"] {
             if setting(&s.folder, notice).as_deref() == Some("1") {
                 text.push_str(&format!("{notice}=1\n"));
             }
@@ -1303,6 +1338,11 @@ fn apply(extra: Extra) {
         Extra::NoHistory => {
             let _ = std::fs::remove_dir_all(folder.join("historico"));
             say("Apaguei o histórico.");
+        }
+        Extra::Alone(on) => {
+            with(|state| state.alone = on);
+            save();
+            say(if on { "Combinado: só uso os comandos sem IA. Para voltar, diga \"volte a usar a IA\"." } else { "Voltei a usar a IA quando o pedido precisar." });
         }
         Extra::Update => update(),
         Extra::Phone => connect_phone(),
@@ -1594,7 +1634,7 @@ fn submit(text: String, heard: bool, asked: Instant) {
         state.tour = None;
         let kind = KINDS[state.plan];
         state.leaves = state.leaves.map(|_| Instant::now() + Duration::from_secs(1));
-        state.busy = state.errands.send(Errand { text, heard, started: STOP.now(), kind, careful: state.careful, instructions, data: state.kept.data.clone(), asked }).is_ok();
+        state.busy = state.errands.send(Errand { text, heard, started: STOP.now(), kind, careful: state.careful, alone: state.alone, instructions, data: state.kept.data.clone(), asked }).is_ok();
         let _ = state.voice.send(String::new());
         state.answer_until = Some(Instant::now());
     });
