@@ -97,7 +97,7 @@ with sync_playwright() as p:
     act("Marina 13:40 Oi", "clicar"); check("item que só ouve o mouse", title("CONVERSA Marina"))
     act("Dentro do quadro", "clicar"); check("dentro de um quadro", title("QUADRO"))
     act("Na sombra", "clicar"); check("dentro de shadow DOM", title("SOMBRA"))
-    text = json.dumps(read()); check("senha e código não saem", "segredo123" not in text and "987" not in text and one("Senha de acesso")[1].get("s") == 1)
+    read(); text = json.dumps([[e["t"], e.get("v")] for part in seen["pages"] for e in part["list"]]); check("senha e código não saem", "segredo123" not in text and "987" not in text and one("Senha de acesso")[1].get("s") == 1)
     where = [(e["t"], e["b"]) for e in one("Dentro do quadro")[0]["list"]]; check("lugar do quadro", one("Dentro do quadro")[0]["at"][1] > 100, where)
     act("Excluir", "clicar"); check("exclui", title("RESTAM 79"))
     check("rola", line.ask("agir", tab=seen["tab"], frame=0, act={"op": "rolar", "pixels": 200})["ok"])
