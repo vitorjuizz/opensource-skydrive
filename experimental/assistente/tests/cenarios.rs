@@ -620,6 +620,8 @@ fn works_while_the_person_types() {
     let rules = std::fs::read_to_string(local.join("OSSK Assistente").join("minhas-instrucoes.txt")).unwrap_or_default();
     report.check("guarda a regra", rules.contains("pode fechar os pop-ups"), format!("{rules} {}", app.text(LOG)));
     app.say("recarregue a página no perfil Trabalho");
+    wait(3_000);
+    report.check("não fecha a janela junto", open("OSSK Lista").is_some(), app.text(LOG));
     report.check("fecha o pop-up sozinho", title("POPUP FECHADO"), format!("{} {}", app.text(LOG), now(&office).title));
     wait(6_000);
     app.say("esqueça a regra dos pop-ups");

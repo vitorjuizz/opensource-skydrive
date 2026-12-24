@@ -35,7 +35,7 @@ impl Desktop for Page {
             id: id.to_string(),
             role: (*role).into(),
             name: (*name).into(),
-            bounds: Rect { x: 0, y: at as i32 * 30, width: 90, height: 20 },
+            bounds: if *role == "Document" { Rect { x: 0, y: 0, width: 800, height: 600 } } else { Rect { x: 0, y: at as i32 * 30, width: 90, height: 20 } },
         };
         Ok(Observation { id: "o".into(), window: window.clone(), elements: self.list.iter().enumerate().map(element).collect(), capabilities: vec![] })
     }

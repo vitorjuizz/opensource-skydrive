@@ -669,13 +669,12 @@ pub fn no_popups(rules: &str) -> bool {
 
 /// The buttons that only close what is on top of a page, the clearest first.
 pub fn closers(observation: &Observation) -> Vec<usize> {
-    let page = if crate::guard::BROWSERS.contains(&observation.window.process.to_lowercase().as_str()) {
-        match observation.elements.iter().position(|e| e.role == "Document") {
-            Some(page) => page,
-            None => return Vec::new(),
-        }
-    } else {
-        0
+    // The window has its own "Fechar", above the page: that one would close everything.
+    let Some(page) = observation.elements.iter().position(|e| e.role == "Document") else { return Vec::new() };
+    let area = &observation.elements[page].bounds;
+    let within = |r: &ossk_core_types::Rect| {
+        let (x, y) = (r.x + r.width as i32 / 2, r.y + r.height as i32 / 2);
+        r.width > 0 && x >= area.x && y >= area.y && x < area.x + area.width as i32 && y < area.y + area.height as i32
     };
     const BEST: [&str; 15] = [
         "fechar",
@@ -714,7 +713,7 @@ pub fn closers(observation: &Observation) -> Vec<usize> {
         .iter()
         .enumerate()
         .skip(page)
-        .filter(|(_, e)| matches!(e.role.as_str(), "Button" | "Hyperlink" | "Link" | "Image" | "Custom") && e.bounds.width > 0)
+        .filter(|(_, e)| matches!(e.role.as_str(), "Button" | "Hyperlink" | "Link" | "Image" | "Custom") && within(&e.bounds))
         .filter_map(|(index, e)| {
             let clean = normalize(&e.name);
             let rank = if BEST.contains(&clean.as_str()) || matches!(e.name.trim(), "×" | "✕" | "✖" | "X" | "x") {
@@ -1925,6 +1924,7 @@ mod tests {
 
     #[test]
     fn finds_a_control_by_a_part_of_its_name_only_without_a_doubt() {
+        // Name, and place. The page begins at 100.
         let screen = |list: &[(&str, &str, i32)]| Observation {
             id: "1".into(),
             window: ossk_core_types::WindowRef { id: "w".into(), title: "UOL".into(), process: "chrome.exe".into() },
@@ -1934,7 +1934,10 @@ mod tests {
                     id: name.to_string(),
                     role: (*role).into(),
                     name: (*name).into(),
-                    bounds: ossk_core_types::Rect { x: *x, y: 0, width: 50, height: 20 },
+                    bounds: match *role {
+                        "Document" => ossk_core_types::Rect { x: 0, y: 100, width: 900, height: 500 },
+                        _ => ossk_core_types::Rect { x: *x, y: if *x < 0 { 5 } else { 150 }, width: 50, height: 20 },
+                    },
                 })
                 .collect(),
             capabilities: vec![],
@@ -1949,6 +1952,7 @@ mod tests {
             ("Button", "Continuar", 400),
             ("Button", "Agora não", 500),
             ("Button", "×", 600),
+            ("Button", "Fechar", -100),
         ]);
         assert_eq!([find(&page, "viva bem"), find(&page, "memoria globo"), find(&page, "continuar"), find(&page, "rede")], [Some(2), Some(4), Some(5), None]);
         assert_eq!(closers(&page), [8, 7]);
