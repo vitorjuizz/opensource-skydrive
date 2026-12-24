@@ -355,7 +355,7 @@ pub fn organize(path: &Path, text: &str) -> Result<(PathBuf, String), String> {
     let stem = stem.split(" organizada").next().unwrap_or(stem);
     let target = pages::free(folder, &format!("{stem} organizada"), "xlsx")?;
     store(&target, &write(&table, &marks, order.chart))?;
-    let mut said = format!("{} linhas e {} colunas", kept.len(), columns.len());
+    let mut said = format!("{} e {}", many(kept.len(), "linha"), many(columns.len(), "coluna"));
     if !order.marks.is_empty() {
         said.push_str(&format!(", {} destacadas", marks.iter().flatten().count()));
     }
@@ -372,7 +372,11 @@ pub fn create(folder: &Path, name: &str, text: &str, chart: bool) -> Result<(Pat
     let stem: String = name.trim().trim_end_matches(".xlsx").chars().filter(|c| c.is_alphanumeric() || " -_().".contains(*c)).take(80).collect();
     let target = pages::free(folder, if stem.trim().is_empty() { "Planilha nova" } else { stem.trim() }, "xlsx")?;
     store(&target, &write(&table, &[], chart))?;
-    Ok((target, format!("{} linhas e {} colunas", table.len() - 1, table[0].len())))
+    Ok((target, format!("{} e {}", many(table.len() - 1, "linha"), many(table[0].len(), "coluna"))))
+}
+
+fn many(count: usize, name: &str) -> String {
+    format!("{count} {name}{}", if count == 1 { "" } else { "s" })
 }
 
 fn written(number: f64) -> String {
@@ -596,7 +600,7 @@ mod tests {
         // The first stays as it was, and a second copy does not take the place of the other.
         assert_eq!(std::fs::read_to_string(&file).unwrap(), LAND);
         let (second, said) = organize(&new, "filtrar=marlene").unwrap();
-        assert_eq!((second.file_name().unwrap().to_str().unwrap(), said.as_str()), ("Imoveis organizada 2.xlsx", "1 linhas e 4 colunas"));
+        assert_eq!((second.file_name().unwrap().to_str().unwrap(), said.as_str()), ("Imoveis organizada 2.xlsx", "1 linha e 4 colunas"));
         // Without an order, the empty column goes away.
         let (third, _) = organize(&file, "").unwrap();
         assert_eq!(rows(&third, None).unwrap()[0].len(), 5);

@@ -686,7 +686,7 @@ fn works_while_the_person_types() {
     let history = local.join("OSSK Assistente").join("historico");
     let kept = std::fs::read_dir(&history).map(|list| list.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>()).unwrap_or_default();
     let text = kept.iter().find(|name| name.ends_with(".txt")).map(|name| std::fs::read_to_string(history.join(name)).unwrap()).unwrap_or_default();
-    report.check("guarda o histórico com imagem", kept.iter().any(|name| name.ends_with(".jpg")) && text.contains("sobe tudo"), format!("{kept:?}"));
+    report.check("guarda o histórico com imagem", kept.iter().any(|name| name.ends_with(".jpg")) && text.contains("role para cima"), format!("{kept:?}"));
     app.say("gere o relatório de falha");
     let found =
         || std::fs::read_dir(&downloads).unwrap().flatten().find(|entry| entry.file_name().to_string_lossy().starts_with("Relatorio-OSSK")).map(|entry| std::fs::read_to_string(entry.path()).unwrap());
