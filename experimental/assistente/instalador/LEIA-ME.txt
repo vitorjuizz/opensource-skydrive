@@ -1,12 +1,23 @@
 ASSISTENTE OSSK (EXPERIMENTAL)
 
 ANTES DE USAR
-1. Entre com o login do seu plano em um destes:
-   - ChatGPT: instale o aplicativo do ChatGPT (com o Codex) e entre com a sua conta.
-   - Claude: abra o PowerShell, cole  irm https://claude.ai/install.ps1 | iex
-     Depois digite  claude  e entre com a sua conta.
-2. Abra o Assistente OSSK. Na primeira vez ele avisa sobre o microfone.
+1. Abra o Assistente OSSK. Na primeira vez ele avisa sobre o microfone.
    Sem o ChatGPT, ele baixa os modelos de voz deste computador (250 MB).
+2. No painel, em "IAs e limites", conecte pelo menos uma IA:
+   - ChatGPT ou Claude: "Instalar e entrar" baixa o programa oficial e abre o navegador
+     para você entrar com a conta do seu plano. Quem já tem só clica em "Entrar".
+   - Grok: igual, com a sua conta do X ou do Grok. A API paga da xAI não é usada.
+   - Gemini, Groq, Mistral e OpenRouter: "Cadastrar chave", grátis e sem cartão.
+
+LIMITES E CUSTO
+- ChatGPT e Claude usam o limite normal do seu plano. Nenhuma API paga é usada: se o login
+  estiver com chave de API, o assistente para.
+- As grátis se revezam. Quando um limite acaba, a próxima IA responde.
+- "Mais rápida" começa por quem respondeu mais depressa neste PC. Nela, os textos da tela
+  podem ir para uma IA grátis. Páginas de banco e do governo nunca vão.
+- Cada chave pode ser trocada ou excluída a qualquer hora. A chave de um serviço não apaga
+  a de outro.
+- Não cadastre cartão nos sites das chaves: sem cartão não há como cobrar.
 
 COMO USAR
 - A ilha fica no topo da tela. Botão laranja: o microfone está ligado, é só falar.
@@ -85,7 +96,11 @@ REGRAS QUE JÁ VÊM PRONTAS (rodam sem IA; "esqueça a regra dos cookies" apaga)
 
 AJUSTE DO SEU JEITO, FALANDO
 - Nomes: "adicione ao vocabulário Hélio e Yasmin". "Mostre o vocabulário".
-- Chamar pelo nome: "só obedeça quando eu disser Jarvis". Para voltar: "pode ouvir tudo".
+- Nome: "seu nome agora é Max", ou em Ajustes.
+- Chamar pelo nome: "só responda quando eu chamar". Depois: "Max, abra o UOL". Ele continua
+  ouvindo por 12 segundos, sem repetir o nome. Para voltar: "ouça sempre".
+  Com "Voz pelo ChatGPT" ligada, o som vai para a OpenAI mesmo enquanto ele espera o nome.
+  Desligue para o som ficar neste PC.
 - Apelido: "quando eu falar próximo é próximo slide".
 - Seus dados para formulários: "guarde meu telefone: 77 90000-0000". A IA não vê o valor.
 - Horários: "todo dia às 8h rode a rotina bom dia", "daqui a 10 minutos me lembre de ligar",

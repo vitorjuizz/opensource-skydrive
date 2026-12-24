@@ -2,7 +2,8 @@
 use std::ffi::c_void;
 use windows::Win32::Foundation::{HWND, POINT, SIZE};
 use windows::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, HBITMAP, HDC, SelectObject,
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BitBlt, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, HBITMAP, HDC, SRCCOPY,
+    SelectObject,
 };
 use windows::Win32::Graphics::GdiPlus::*;
 use windows::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
@@ -193,6 +194,41 @@ impl Canvas {
                 });
             },
         );
+    }
+
+    /// The same box, with a color that becomes another from the left to the right.
+    pub fn blend(&self, a: Area, radius: f32, from: u32, to: u32) {
+        let k = self.scale;
+        let (x, y, w, h) = (a.x * k, a.y * k, a.w * k, a.h * k);
+        let d = (radius * 2.0 * k).min(w).min(h).max(0.1);
+        // SAFETY: as in `round`.
+        self.path(
+            |path| unsafe {
+                GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+                GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
+                GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+                GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+                GdipClosePathFigure(path);
+            },
+            |path| unsafe {
+                let (start, end) = (PointF { X: x - 1.0, Y: y }, PointF { X: x + w + 1.0, Y: y + h });
+                let mut brush = std::ptr::null_mut();
+                if GdipCreateLineBrush(&raw const start, &raw const end, from, to, WrapModeTileFlipXY, &raw mut brush) == Status(0) {
+                    GdipFillPath(self.graphics, brush.cast(), path);
+                    GdipDeleteBrush(brush.cast());
+                }
+            },
+        );
+    }
+
+    /// Copies the whole drawing to a window that is being painted.
+    pub fn copy(&self, to: HDC) {
+        let Surface::Own { dc, .. } = self.surface else { return };
+        // SAFETY: two contexts that are alive in this message.
+        unsafe {
+            GdipFlush(self.graphics, FlushIntention(1));
+            let _ = BitBlt(to, 0, 0, self.size.0, self.size.1, Some(dc), 0, 0, SRCCOPY);
+        }
     }
 
     /// A soft shadow made of layers.

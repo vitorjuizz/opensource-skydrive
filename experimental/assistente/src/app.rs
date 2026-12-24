@@ -3,17 +3,16 @@ use assistente::brain::{self, Kind, Relay};
 use assistente::bridge;
 use assistente::desk;
 use assistente::diary;
-use assistente::draw::{self, Canvas, area};
+use assistente::draw::{self, area};
 use assistente::easy;
 use assistente::extras::{self, Clock, Extra, Kept, When};
 use assistente::eyes::{self, Apps, Computer, FRONT, Stage};
 use assistente::free;
-use assistente::gemini;
 use assistente::grants::Store;
 use assistente::hands::{self, STOP};
 use assistente::learn::{self, Habits};
 use assistente::local::{self, Command, Reading};
-use assistente::look::{self, ButtonText, CardText, EDGE, Face, Look, Mode, POINTER, Part, Theme};
+use assistente::look::{self, CardText, EDGE, Look, Mode, POINTER, Part, Theme};
 use assistente::memory::{self, Memory};
 use assistente::phone::{self, Call, Line};
 use assistente::places::{self, Found, Window};
@@ -21,6 +20,7 @@ use assistente::plan::Around;
 use assistente::reader::{self, Order};
 use assistente::routines::{self, Book, Routine};
 use assistente::voice::{self, Hear};
+use assistente::{connect, usage};
 use ossk_core_types::Rect;
 use ossk_policy::dictionary::normalize;
 use std::cell::RefCell;
@@ -44,6 +44,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NORE
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, w};
 
+mod panel;
+use panel::{chat_window, dye, end_key, fill_grants, paint_theme, panel_window, see_accounts, show_tab};
+
 const NAME: &str = "Assistente OSSK (experimental)";
 /// Enter in the panel arrives with this number.
 const SEND: i32 = 1;
@@ -61,32 +64,28 @@ const CALL: i32 = 109;
 const OPEN: i32 = 110;
 /// Ends the program. The installer sends it.
 const QUIT: i32 = 111;
-const TABS: [i32; 4] = [120, 121, 123, 122];
+const TABS: [i32; 6] = [120, 121, 123, 122, 124, 125];
+const CHAT: i32 = 106;
 const ROUTINES: i32 = 170;
 const ROUTINE_NAME: i32 = 171;
 const ROUTINE_ALIASES: i32 = 172;
 const ROUTINE_STEPS: i32 = 173;
-const ROUTINE_NOTES: [i32; 3] = [174, 175, 176];
 const ROUTINE_NEW: i32 = 177;
 const ROUTINE_SAVE: i32 = 178;
 const ROUTINE_RUN: i32 = 179;
 const ROUTINE_REMOVE: i32 = 180;
 const ROUTINE_TEACH: i32 = 181;
-const PLANS: [i32; 3] = [130, 131, 132];
+const PLANS: [i32; 4] = [130, 131, 132, 137];
 const ALL: i32 = 136;
 /// No cards, by the choice of the person. What has no card is still refused.
 static ALLOW_ALL: AtomicBool = AtomicBool::new(false);
 /// A key was kept: the list of services changed.
 static NEW_KEY: AtomicBool = AtomicBool::new(false);
-const KINDS: [Kind; 3] = [Kind::ChatGpt, Kind::Claude, Kind::Gemini];
-const PLAN_TITLE: i32 = 133;
-const PRIVACY: i32 = 134;
+/// Who answers first. `None` is the fastest.
+const KINDS: [Option<Kind>; 4] = [Some(Kind::ChatGpt), Some(Kind::Claude), Some(Kind::Gemini), None];
 const SPEEDS: [i32; 3] = [160, 161, 162];
-const SPEED_TITLE: i32 = 163;
 const RULES: i32 = 164;
-const RULES_TITLE: i32 = 165;
 const GRANTS: i32 = 140;
-const GRANTS_NOTE: i32 = 141;
 const REMOVE: i32 = 142;
 const CLEAR: i32 = 143;
 const ENTRY: i32 = 150;
@@ -124,6 +123,9 @@ enum ToWindow {
     Title(String),
     Rule(String),
     Phone(Call),
+    Account(Kind, connect::State),
+    /// Whether the key that was written is good.
+    Checked(Kind, String, Result<(), String>),
     /// The name of what the person clicked, for the routine that is being recorded.
     Watched(String),
     /// A message is ready and was not sent.
@@ -135,7 +137,9 @@ struct Errand {
     /// It came from the open microphone.
     heard: bool,
     started: u64,
-    kind: Kind,
+    kind: Option<Kind>,
+    /// The services that the person put aside.
+    off: Vec<Kind>,
     careful: bool,
     /// Without the model.
     alone: bool,
@@ -217,6 +221,19 @@ struct State {
     careful: bool,
     /// "Trabalhe sem IA".
     alone: bool,
+    /// Dark, light, or as Windows is.
+    tone: usize,
+    off: Vec<Kind>,
+    accounts: [connect::State; 7],
+    /// A sign-in was begun: the accounts are seen again and again until then.
+    signing: Option<Instant>,
+    seen_accounts: Instant,
+    /// The service whose key is being written.
+    keying: Option<Kind>,
+    key_note: String,
+    /// How far the conversation was scrolled, from its end.
+    scrolled: f32,
+    hold: Option<(i32, f32)>,
     speak: bool,
     mode: Mode,
     words: String,
@@ -411,7 +428,7 @@ struct Shared {
     reader: Sender<Order>,
 }
 
-fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, shared: Shared) {
+fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: (Option<Kind>, Vec<Kind>), shared: Shared) {
     let Shared { window, grants, news, book, reader } = shared;
     let tell = |event| {
         let _ = window.send(event);
@@ -431,7 +448,7 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
     let mut doubt = None;
     let mut place: Option<(Window, Instant)> = None;
     let mut draft: Option<((Window, String), Instant)> = None;
-    if let Some(mut ready) = Relay::new(first, &folder) {
+    if let Some(mut ready) = Relay::new(first.0, &first.1, &folder) {
         ready.rest();
         (mind, chosen) = (Some(ready), Some(first));
     }
@@ -446,9 +463,10 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
                 tell(ToWindow::Say("Esqueci a conversa.".into()));
                 continue;
             }
-            if chosen != Some(errand.kind) || mind.is_none() || NEW_KEY.swap(false, Ordering::Relaxed) {
-                chosen = Some(errand.kind);
-                mind = Relay::new(errand.kind, &folder);
+            let wanted = (errand.kind, errand.off.clone());
+            if chosen.as_ref() != Some(&wanted) || mind.is_none() || NEW_KEY.swap(false, Ordering::Relaxed) {
+                mind = Relay::new(wanted.0, &wanted.1, &folder);
+                chosen = Some(wanted);
             }
             let mut person = Someone { window: window.clone(), started: errand.started, news: news.clone(), said: String::new(), reader: reader.clone() };
             computer.begin(errand.started);
@@ -551,6 +569,10 @@ fn dark() -> bool {
 }
 
 /// Windows writes colors with blue first.
+fn theme_of(tone: usize) -> Theme {
+    if tone == 0 || (tone == 2 && dark()) { look::DARK } else { look::LIGHT }
+}
+
 fn color(argb: u32) -> COLORREF {
     COLORREF(((argb & 0xFF) << 16) | (argb & 0xFF00) | ((argb >> 16) & 0xFF))
 }
@@ -580,9 +602,14 @@ pub fn run() {
         let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_STANDARD_CLASSES });
         let Ok(module) = GetModuleHandleW(None) else { return };
         type Handler = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
-        for (name, handler) in
-            [(w!("OsskJanela"), panel_window as Handler), (w!("OsskBarra"), bar_window), (w!("OsskCartao"), card_window), (w!("OsskEntrada"), entry_window), (w!("OsskMarca"), plain)]
-        {
+        for (name, handler) in [
+            (w!("OsskJanela"), panel_window as Handler),
+            (w!("OsskConversa"), chat_window),
+            (w!("OsskBarra"), bar_window),
+            (w!("OsskCartao"), card_window),
+            (w!("OsskEntrada"), entry_window),
+            (w!("OsskMarca"), plain),
+        ] {
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(handler),
                 hInstance: module.into(),
@@ -598,12 +625,9 @@ pub fn run() {
         let make = |ex, class, title: &str, style, size: (i32, i32)| {
             CreateWindowExW(WS_EX_TOPMOST | ex, class, &HSTRING::from(title), style, work.right - size.0 - 16, work.bottom - size.1 - 16, size.0, size.1, None, None, Some(module.into()), None)
         };
-        let frame = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
-        let mut outer = RECT { left: 0, top: 0, right: px(460.0), bottom: px(596.0) };
-        let _ = AdjustWindowRectEx(&raw mut outer, frame, false, WINDOW_EX_STYLE(0));
         let through = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
         let (Ok(panel), Ok(board), Ok(shade), Ok(bar), Ok(lesson), Ok(answer), Ok(pointer), Ok(entry)) = (
-            make(WINDOW_EX_STYLE(0), w!("OsskJanela"), NAME, frame, (outer.right - outer.left, outer.bottom - outer.top)),
+            make(WS_EX_APPWINDOW, w!("OsskJanela"), NAME, WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN, (px(panel::WIDE), px(panel::HIGH))),
             make(through, w!("OsskMarca"), "", WS_POPUP, (1, 1)),
             make(through, w!("OsskMarca"), "", WS_POPUP, (1, 1)),
             // Clicks on the bar leave the program of the person in front.
@@ -624,7 +648,12 @@ pub fn run() {
         let book = Arc::new(Mutex::new(book));
         let news = News::default();
         let grants = Arc::new(Mutex::new(Store::open(&folder.join("permissoes.dat"))));
-        let theme = if dark() { look::DARK } else { look::LIGHT };
+        let tone = setting(&folder, "tema").and_then(|text| text.parse().ok()).unwrap_or(0).min(2);
+        let theme = theme_of(tone);
+        // SAFETY: writes to a local value.
+        let mut zone = windows::Win32::System::Time::TIME_ZONE_INFORMATION::default();
+        windows::Win32::System::Time::GetTimeZoneInformation(&raw mut zone);
+        usage::begin(&folder, -i64::from(zone.Bias) * 60);
         let mut animations = BOOL(1);
         let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut animations).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
         let on = |name: &str| setting(&folder, name).as_deref() != Some("0");
@@ -683,6 +712,15 @@ pub fn run() {
                 .min(KINDS.len() - 1),
             careful: on("cuidadoso"),
             alone: setting(&folder, "sem_ia").as_deref() == Some("1"),
+            tone,
+            off: setting(&folder, "fora").map(|text| usage::KINDS.into_iter().filter(|kind| text.split(',').any(|name| name == kind.name())).collect()).unwrap_or_default(),
+            accounts: std::array::from_fn(|_| connect::State::Looking),
+            signing: None,
+            seen_accounts: Instant::now(),
+            keying: None,
+            key_note: String::new(),
+            scrolled: 0.0,
+            hold: None,
             speak: setting(&folder, "voz").as_deref() == Some("1"),
             mode: Mode::Idle,
             words: "Fale ou escreva".into(),
@@ -725,7 +763,17 @@ pub fn run() {
         };
         ALLOW_ALL.store(setting(&folder, "tudo").as_deref() == Some("1"), Ordering::Relaxed);
         STATE.with(|cell| *cell.borrow_mut() = Some(state));
-        build(panel, entry, scale);
+        panel::build(panel, entry, scale);
+        // The panel is a window like the others: what the person opens may cover it.
+        let _ = SetWindowPos(
+            panel,
+            Some(HWND_NOTOPMOST),
+            work.left + ((work.right - work.left - px(panel::WIDE)) / 2).max(0),
+            work.top + ((work.bottom - work.top - px(panel::HIGH)) / 2).max(0),
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOACTIVATE,
+        );
         hands::SPEED.store(with(|state| state.speed as i32).unwrap_or(1), Ordering::Relaxed);
         name_switches();
         paint_theme();
@@ -741,13 +789,12 @@ pub fn run() {
         SetTimer(Some(panel), 1, 15, None);
         let apps = Apps::default();
         let loader = apps.clone();
-        let plan = KINDS[with(|state| state.plan).unwrap_or(0)];
+        let plan = with(|state| (KINDS[state.plan], state.off.clone())).unwrap_or_default();
         std::thread::spawn(move || eyes::load_apps(&loader));
         bridge::register(&data_folder());
         bridge::listen();
         std::thread::spawn(move || worker(receive, apps, folder, plan, Shared { window: send_event, grants, news, book, reader }));
-        log("Olá! Diga ou escreva o que você quer fazer.");
-        log("Exemplos: \"abrir o Bloco de Notas\", \"pesquise receitas de bolo\", \"onde fica o filtro da planilha?\".");
+        log("Assistente: Olá! Diga ou escreva o que você quer fazer. Por exemplo: \"abra o YouTube\", \"pesquise receitas de bolo\" ou \"onde fica o filtro da planilha?\".");
         if !hotkey {
             log("O atalho Ctrl+Alt+V já está em uso por outro programa. Ligue o microfone pela barra.");
         }
@@ -821,109 +868,6 @@ fn work_area(at: Option<(i32, i32)>) -> RECT {
 
 // ---- Panel -------------------------------------------------------------------
 
-/// Child control at a place given in units of 96 dpi.
-unsafe fn control(parent: HWND, class: PCWSTR, text: &str, style: u32, id: i32, place: [f32; 4], font: HFONT) -> HWND {
-    let scale = with(|state| state.scale).unwrap_or(1.0);
-    let [x, y, w, h] = place.map(|value| (value * scale).round() as i32);
-    // SAFETY: the parent is ours, and the texts live during the call.
-    unsafe {
-        let handle = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            class,
-            &HSTRING::from(text),
-            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style),
-            x,
-            y,
-            w,
-            h,
-            Some(parent),
-            Some(HMENU(id as usize as *mut c_void)),
-            None,
-            None,
-        )
-        .unwrap_or_default();
-        SendMessageW(handle, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
-        handle
-    }
-}
-
-const FIELD: [f32; 4] = [20.0, 442.0, 314.0, 46.0];
-const RULES_FIELD: [f32; 4] = [20.0, 417.0, 420.0, 42.0];
-
-unsafe fn build(panel: HWND, entry: HWND, scale: f32) {
-    let tab = WS_TABSTOP.0;
-    let press = tab | BS_OWNERDRAW as u32;
-    // SAFETY: see `control`.
-    unsafe {
-        let font =
-            |size: f32, weight| CreateFontW(-(size * scale).round() as i32, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"));
-        let (normal, bold, small) = (font(15.0, 400), font(15.0, 600), font(13.0, 400));
-        let button = |name: &str, id, place| control(panel, w!("BUTTON"), name, press, id, place, normal);
-        for (i, name) in ["Conversa", "Ajustes", "Rotinas", "Permissões"].into_iter().enumerate() {
-            button(name, TABS[i], [20.0 + 106.0 * i as f32, 14.0, 102.0, 44.0]);
-        }
-        control(panel, w!("EDIT"), "", tab | WS_VSCROLL.0 | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32, LOG, [20.0, 74.0, 420.0, 352.0], normal);
-        let input = control(panel, w!("EDIT"), "", tab | ES_AUTOHSCROLL as u32, INPUT, [FIELD[0] + 18.0, FIELD[1] + 12.0, FIELD[2] - 36.0, 22.0], normal);
-        SendMessageW(input, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(w!("Escreva o que você quer fazer").as_ptr() as isize)));
-        button("Enviar", SEND, [342.0, 440.0, 98.0, 50.0]);
-        button("Microfone (Ctrl+Alt+V)", TALK, [20.0, 500.0, 206.0, 50.0]);
-        button("Parar (Esc Esc)", STOP_BUTTON, [234.0, 500.0, 206.0, 50.0]);
-
-        control(panel, w!("STATIC"), "IA usada primeiro (se falhar, tenta as outras)", 0, PLAN_TITLE, [20.0, 72.0, 420.0, 22.0], bold);
-        for (i, name) in ["ChatGPT", "Claude", "Grátis"].into_iter().enumerate() {
-            control(panel, w!("BUTTON"), name, press, PLANS[i], [17.0 + 142.0 * i as f32, 94.0, 142.0, 44.0], normal);
-        }
-        button("Voz pelo ChatGPT", CALL, [20.0, 142.0, 420.0, 46.0]);
-        button("Permitir tudo", ALL, [20.0, 188.0, 420.0, 46.0]);
-        button("Modo cuidadoso", CAREFUL, [20.0, 234.0, 420.0, 46.0]);
-        button("Responder com voz", SPEAK, [20.0, 280.0, 420.0, 46.0]);
-        control(panel, w!("STATIC"), "Velocidade das ações", 0, SPEED_TITLE, [20.0, 330.0, 420.0, 22.0], bold);
-        for (i, name) in ["Devagar", "Normal", "Rápido"].into_iter().enumerate() {
-            button(name, SPEEDS[i], [17.0 + 142.0 * i as f32, 350.0, 142.0, 42.0]);
-        }
-        control(panel, w!("STATIC"), "Instruções próprias", 0, RULES_TITLE, [20.0, 396.0, 420.0, 22.0], bold);
-        let rules = control(
-            panel,
-            w!("EDIT"),
-            &std::fs::read_to_string(data_folder().join("minhas-instrucoes.txt")).unwrap_or_default(),
-            tab | ES_AUTOHSCROLL as u32,
-            RULES,
-            [RULES_FIELD[0] + 18.0, RULES_FIELD[1] + 11.0, RULES_FIELD[2] - 36.0, 22.0],
-            normal,
-        );
-        SendMessageW(rules, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(w!("Ex.: use sempre o Chrome").as_ptr() as isize)));
-        SendMessageW(rules, windows::Win32::UI::Controls::EM_LIMITTEXT, Some(WPARAM(1_500)), None);
-        control(panel, w!("STATIC"), "O que você pede e os textos da janela da frente vão para a IA que responder. Não use com banco aberto.", 0, PRIVACY, [20.0, 462.0, 420.0, 38.0], small);
-        button("Fechar o assistente", QUIT, [20.0, 500.0, 420.0, 50.0]);
-
-        control(panel, w!("LISTBOX"), "", tab | WS_VSCROLL.0 | WS_BORDER.0 | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32, ROUTINES, [20.0, 74.0, 420.0, 92.0], normal);
-        for (i, (text, y)) in [("Nome", 176.0), ("Apelidos, separados por vírgula", 230.0), ("Passos, um em cada linha", 284.0)].into_iter().enumerate() {
-            control(panel, w!("STATIC"), text, 0, ROUTINE_NOTES[i], [20.0, y, 420.0, 20.0], small);
-        }
-        let box_style = tab | WS_BORDER.0 | ES_AUTOHSCROLL as u32;
-        control(panel, w!("EDIT"), "", box_style, ROUTINE_NAME, [20.0, 197.0, 420.0, 27.0], normal);
-        control(panel, w!("EDIT"), "", box_style, ROUTINE_ALIASES, [20.0, 251.0, 420.0, 27.0], normal);
-        let steps = tab | WS_BORDER.0 | WS_VSCROLL.0 | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32;
-        control(panel, w!("EDIT"), "", steps, ROUTINE_STEPS, [20.0, 305.0, 420.0, 140.0], normal);
-        button("Nova", ROUTINE_NEW, [20.0, 452.0, 136.0, 46.0]);
-        button("Salvar", ROUTINE_SAVE, [162.0, 452.0, 136.0, 46.0]);
-        button("Remover", ROUTINE_REMOVE, [304.0, 452.0, 136.0, 46.0]);
-        button("Ensinar falando", ROUTINE_TEACH, [20.0, 504.0, 206.0, 46.0]);
-        button("Executar", ROUTINE_RUN, [234.0, 504.0, 206.0, 46.0]);
-
-        control(panel, w!("STATIC"), "", 0, GRANTS_NOTE, [20.0, 74.0, 420.0, 42.0], small);
-        let list = tab | WS_VSCROLL.0 | (LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32;
-        control(panel, w!("LISTBOX"), "", list, GRANTS, [20.0, 126.0, 420.0, 362.0], normal);
-        button("Remover", REMOVE, [20.0, 500.0, 206.0, 50.0]);
-        button("Remover todas", CLEAR, [234.0, 500.0, 206.0, 50.0]);
-        control(panel, w!("STATIC"), "", SS_ENDELLIPSIS, STATUS, [20.0, 562.0, 420.0, 22.0], small);
-
-        let text = control(entry, w!("EDIT"), "", ES_AUTOHSCROLL as u32, ENTRY, [0.0, 1.0, 330.0, 20.0], small);
-        SendMessageW(text, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(w!("Escreva e aperte Enter").as_ptr() as isize)));
-    }
-}
-const SS_ENDELLIPSIS: u32 = 0x4000;
-
 fn item(id: i32) -> Option<HWND> {
     let (panel, entry) = with(|state| (state.panel, state.entry))?;
     // SAFETY: finds a child of our window.
@@ -934,75 +878,6 @@ fn repaint(id: i32) {
     if let Some(control) = item(id) {
         // SAFETY: our own control.
         let _ = unsafe { InvalidateRect(Some(control), None, true) };
-    }
-}
-
-fn paint_theme() {
-    let Some((panel, entry, theme)) = with(|state| (state.panel, state.entry, state.theme)) else { return };
-    let is_dark = BOOL::from(theme == look::DARK);
-    // SAFETY: attributes of our own windows; an older Windows ignores them.
-    unsafe {
-        for window in [panel, entry] {
-            let _ = DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const is_dark).cast(), 4);
-        }
-        for id in [LOG, GRANTS, ROUTINES, ROUTINE_STEPS] {
-            if let Some(control) = item(id) {
-                let _ = SetWindowTheme(control, if is_dark.as_bool() { w!("DarkMode_Explorer") } else { w!("Explorer") }, None);
-            }
-        }
-        let _ = RedrawWindow(Some(panel), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
-        let _ = InvalidateRect(Some(entry), None, true);
-    }
-}
-
-fn show_tab(tab: usize) {
-    with(|state| state.tab = tab);
-    let groups: [&[i32]; 4] = [
-        &[LOG, INPUT, SEND, TALK, STOP_BUTTON],
-        &[PLAN_TITLE, PLANS[0], PLANS[1], PLANS[2], CALL, ALL, CAREFUL, SPEAK, SPEED_TITLE, SPEEDS[0], SPEEDS[1], SPEEDS[2], RULES_TITLE, RULES, PRIVACY, QUIT],
-        &[ROUTINES, ROUTINE_NOTES[0], ROUTINE_NOTES[1], ROUTINE_NOTES[2], ROUTINE_NAME, ROUTINE_ALIASES, ROUTINE_STEPS, ROUTINE_NEW, ROUTINE_SAVE, ROUTINE_REMOVE, ROUTINE_TEACH, ROUTINE_RUN],
-        &[GRANTS_NOTE, GRANTS, REMOVE, CLEAR],
-    ];
-    for (i, group) in groups.into_iter().enumerate() {
-        for id in group {
-            if let Some(control) = item(*id) {
-                // SAFETY: our own control.
-                let _ = unsafe { ShowWindow(control, if i == tab { SW_SHOWNA } else { SW_HIDE }) };
-            }
-        }
-    }
-    if tab == 2 {
-        fill_routines();
-    } else if tab == 3 {
-        fill_grants();
-    }
-    TABS.into_iter().for_each(repaint);
-    if let Some(panel) = with(|state| state.panel) {
-        // SAFETY: as above.
-        let _ = unsafe { InvalidateRect(Some(panel), None, true) };
-    }
-}
-
-fn fill_grants() {
-    let Some(rows) = with(|state| {
-        state.grants.lock().map(|grants| grants.list().iter().map(|grant| format!("{}\n{}", grant.scope.label, history(grant.since, grant.uses))).collect::<Vec<_>>()).unwrap_or_default()
-    }) else {
-        return;
-    };
-    let note = if rows.is_empty() {
-        "Nada registrado. Quando você clicar em \"Permitir sempre\" em um cartão, a autorização aparece aqui."
-    } else {
-        "O assistente faz isto sem perguntar. Escolha uma linha e clique em Remover para voltar a perguntar."
-    };
-    if let (Some(list), Some(label)) = (item(GRANTS), item(GRANTS_NOTE)) {
-        // SAFETY: our own controls; the texts live during the calls.
-        unsafe {
-            let _ = SetWindowTextW(label, &HSTRING::from(note));
-            SendMessageW(list, LB_RESETCONTENT, None, None);
-            for row in &rows {
-                SendMessageW(list, LB_ADDSTRING, None, Some(LPARAM(HSTRING::from(row).as_ptr() as isize)));
-            }
-        }
     }
 }
 
@@ -1044,63 +919,6 @@ fn remove_grants(all: bool) {
     set_status(if all { "Todas as autorizações foram removidas." } else { "Autorização removida. Volto a perguntar." });
 }
 
-fn draw_button(info: &DRAWITEMSTRUCT) {
-    let id = info.CtlID as i32;
-    let Some((theme, scale, tab, plan, careful, speak, speed, call)) = with(|s| (s.theme, s.scale, s.tab, s.plan, s.careful, s.speak, s.speed, s.by_call)) else { return };
-    let Some(c) = Canvas::on(info.hDC, scale) else { return };
-    let mut buffer = [0_u16; 100];
-    // SAFETY: reads the text of our own control.
-    let length = unsafe { GetWindowTextW(info.hwndItem, &mut buffer) } as usize;
-    let name = String::from_utf16_lossy(&buffer[..length]);
-    let place = area(0.0, 0.0, info.rcItem.right as f32 / scale, info.rcItem.bottom as f32 / scale);
-    let index = |list: &[i32]| list.iter().position(|other| *other == id);
-    let (face, note, on) = if let Some(i) = index(&TABS) {
-        (Face::Tab, "", Some(i == tab))
-    } else if let Some(i) = index(&PLANS) {
-        (Face::Pill, "", Some(i == plan))
-    } else if let Some(i) = index(&SPEEDS) {
-        (Face::Pill, "", Some(i == speed))
-    } else {
-        match id {
-            CALL => (Face::Switch, "Entende melhor. Desligado, o som fica neste PC", Some(call)),
-            ALL => (Face::Switch, "Usa qualquer tecla, site e login. Só pagamento pergunta", Some(ALLOW_ALL.load(Ordering::Relaxed))),
-            CAREFUL => (Face::Switch, "Pede permissão antes de cada passo", Some(careful)),
-            SPEAK => (Face::Switch, "Lê a resposta em voz alta", Some(speak)),
-            SEND | TALK | ROUTINE_SAVE => (Face::Strong, "", None),
-            _ => (Face::Plain, "", None),
-        }
-    };
-    look::button(&c, place, face, &ButtonText { name: &name, note, focus: info.itemState.0 & ODS_FOCUS.0 != 0, on }, theme);
-}
-
-fn draw_grant(info: &DRAWITEMSTRUCT) {
-    let Some((theme, scale)) = with(|s| (s.theme, s.scale)) else { return };
-    let Some(c) = Canvas::on(info.hDC, scale) else { return };
-    let r = info.rcItem;
-    let place = area(r.left as f32 / scale, r.top as f32 / scale, (r.right - r.left) as f32 / scale, (r.bottom - r.top) as f32 / scale);
-    c.round(place.grow(1.0), 0.1, theme.field);
-    if info.itemID == u32::MAX {
-        return;
-    }
-    let mut buffer = [0_u16; 1_200];
-    // SAFETY: the size is asked before, and the buffer is larger.
-    let length = unsafe {
-        let size = SendMessageW(info.hwndItem, LB_GETTEXTLEN, Some(WPARAM(info.itemID as usize)), None).0;
-        if !(0..1_190).contains(&size) {
-            return;
-        }
-        SendMessageW(info.hwndItem, LB_GETTEXT, Some(WPARAM(info.itemID as usize)), Some(LPARAM(buffer.as_mut_ptr() as isize))).0.max(0) as usize
-    };
-    let text = String::from_utf16_lossy(&buffer[..length]);
-    let (label, history) = text.split_once('\n').unwrap_or((&text, ""));
-    if info.itemState.0 & ODS_SELECTED.0 != 0 {
-        c.round(place.grow(-3.0), 12.0, 0xFFC2_5E00);
-        c.round(place.grow(-5.0), 10.0, theme.field);
-    }
-    c.text(label, area(place.x + 16.0, place.y + 10.0, place.w - 32.0, 42.0), draw::style(15.0, false).wrap(), theme.text);
-    c.text(history, area(place.x + 16.0, place.y + 53.0, place.w - 32.0, 20.0), draw::style(13.0, false), theme.soft);
-}
-
 fn save() {
     let Some((folder, text)) = with(|s| {
         let flag = u8::from;
@@ -1119,6 +937,7 @@ fn save() {
         if s.alone {
             text.push_str("sem_ia=1\n");
         }
+        text.push_str(&format!("tema={}\nfora={}\n", s.tone, s.off.iter().map(|kind| kind.name()).collect::<Vec<_>>().join(",")));
         for notice in ["prontas", "aviso_microfone", "aviso_voz_chatgpt"] {
             if setting(&s.folder, notice).as_deref() == Some("1") {
                 text.push_str(&format!("{notice}=1\n"));
@@ -1133,10 +952,14 @@ fn save() {
 }
 
 fn text_of(id: i32) -> String {
-    let mut buffer = [0_u16; 8_000];
-    // SAFETY: reads our own control.
-    let length = item(id).map_or(0, |control| unsafe { GetWindowTextW(control, &mut buffer) }) as usize;
-    String::from_utf16_lossy(&buffer[..length]).trim().to_string()
+    let Some(control) = item(id) else { return String::new() };
+    // SAFETY: reads our own control, in a buffer of its size.
+    let text = unsafe {
+        let mut buffer = vec![0_u16; GetWindowTextLengthW(control) as usize + 1];
+        let length = GetWindowTextW(control, &mut buffer) as usize;
+        String::from_utf16_lossy(&buffer[..length])
+    };
+    text.trim().to_string()
 }
 
 fn set_status(text: &str) {
@@ -1160,6 +983,8 @@ fn log(text: &str) {
             let text = HSTRING::from(format!("{}{}", if end > 0 { "\r\n\r\n" } else { "" }, text.replace('\n', " ")));
             SendMessageW(edit, EM_REPLACESEL, None, Some(LPARAM(text.as_ptr() as isize)));
         }
+        with(|state| state.scrolled = 0.0);
+        repaint(CHAT);
     }
 }
 
@@ -1231,12 +1056,20 @@ fn understood(event: Hear, answering: bool) -> Option<Hear> {
         let text = state.kept.heard(&text);
         let open = answering || state.asking || state.called.is_some_and(|until| Instant::now() < until) || local::parse(&text) == Some(Command::Stop);
         if open || state.kept.wake.is_empty() {
+            if state.called.is_some() && paused.is_none() {
+                // The conversation goes on without the name.
+                state.called = Some(Instant::now() + Duration::from_secs(12));
+                return Some(make(state.kept.called(&text).filter(|rest| !rest.is_empty()).unwrap_or(text)));
+            }
             return Some(make(text));
         }
         let rest = state.kept.called(&text)?;
         if paused.is_none() {
             // "Jarvis" alone: the request comes next.
             state.called = Some(Instant::now() + Duration::from_secs(12));
+            if state.mode == Mode::Idle {
+                state.words = "Pode falar".into();
+            }
         }
         (!rest.is_empty()).then(|| make(rest))
     })
@@ -1314,6 +1147,9 @@ fn watch_clicks() {
 /// What the person set by voice or by writing.
 fn apply(extra: Extra) {
     if let Some(said) = with(|state| state.kept.apply(&extra)).flatten() {
+        if matches!(extra, Extra::Name(_) | Extra::ByName(_) | Extra::Wake(_)) {
+            panel::renamed();
+        }
         return say(&said);
     }
     let folder = data_folder();
@@ -1341,6 +1177,8 @@ fn apply(extra: Extra) {
         }
         Extra::Alone(on) => {
             with(|state| state.alone = on);
+            name_switches();
+            repaint(panel::ALONE);
             save();
             say(if on { "Combinado: só uso os comandos sem IA. Para voltar, diga \"volte a usar a IA\"." } else { "Voltei a usar a IA quando o pedido precisar." });
         }
@@ -1634,7 +1472,10 @@ fn submit(text: String, heard: bool, asked: Instant) {
         state.tour = None;
         let kind = KINDS[state.plan];
         state.leaves = state.leaves.map(|_| Instant::now() + Duration::from_secs(1));
-        state.busy = state.errands.send(Errand { text, heard, started: STOP.now(), kind, careful: state.careful, alone: state.alone, instructions, data: state.kept.data.clone(), asked }).is_ok();
+        state.busy = state
+            .errands
+            .send(Errand { text, heard, started: STOP.now(), kind, off: state.off.clone(), careful: state.careful, alone: state.alone, instructions, data: state.kept.data.clone(), asked })
+            .is_ok();
         let _ = state.voice.send(String::new());
         state.answer_until = Some(Instant::now());
     });
@@ -2049,6 +1890,11 @@ fn say(text: &str) {
     }
     // What was done is seen on the screen already.
     if matches!(text, "Pronto." | "Parado." | "Fechei." | "Fechei a aba.") {
+        return;
+    }
+    // The conversation is already in front of the person.
+    // SAFETY: only reads which window is in front.
+    if with(|s| s.tab == 0 && unsafe { GetForegroundWindow() } == s.panel) == Some(true) {
         return;
     }
     let short: String = text.chars().take(420).collect();
@@ -2673,7 +2519,13 @@ fn idle_words(state: &State) -> String {
     if state.mic.is_some() && state.snap && state.drafted {
         return "Aguardando estalo para enviar".into();
     }
-    let words = if state.mic.is_some() { "Ouvindo" } else { "Fale ou escreva" };
+    let named = format!("Diga {}", state.kept.wake);
+    let words = match (state.mic.is_some(), state.kept.wake.is_empty()) {
+        (true, true) => "Ouvindo",
+        (true, false) if state.called.is_some_and(|until| Instant::now() < until) => "Pode falar",
+        (true, false) => &named,
+        _ => "Fale ou escreva",
+    };
     if ALLOW_ALL.load(Ordering::Relaxed) { format!("{words} · tudo liberado") } else { words.into() }
 }
 
@@ -2754,6 +2606,7 @@ fn tick() {
         change_notes(Vec::clear);
         with(|state| state.notes_until = None);
     }
+    see_accounts();
     move_tour();
     write_answer();
     move_pointer();
@@ -2838,6 +2691,20 @@ fn handle(event: ToWindow) {
         }
         ToWindow::Check(text) => check_note(&text),
         ToWindow::Wipe => change_notes(Vec::clear),
+        ToWindow::Account(kind, new) => {
+            let ready = with(|state| {
+                let place = usage::KINDS.iter().position(|other| *other == kind).unwrap_or(0);
+                let was = std::mem::replace(&mut state.accounts[place], new.clone());
+                new == connect::State::Ready && was != new && state.signing.is_some()
+            });
+            if ready == Some(true) {
+                with(|state| state.signing = None);
+                NEW_KEY.store(true, Ordering::Relaxed);
+                say(&format!("{} conectado. Já posso usar.", kind.name()));
+            }
+            panel::dress_accounts();
+        }
+        ToWindow::Checked(kind, key, result) => end_key(kind, &key, result),
         ToWindow::Phone(call) => ring(call),
         ToWindow::Watched(name) => {
             if with(|state| state.teaching && state.watching.is_some()) == Some(true) {
@@ -2939,10 +2806,8 @@ fn command(id: i32, note: u32) {
         _ => {
             if let Some(tab) = TABS.iter().position(|other| *other == id) {
                 show_tab(tab);
+            } else if panel::press(id) {
             } else if let Some(plan) = PLANS.iter().position(|other| *other == id) {
-                if KINDS[plan] == Kind::Gemini && !take_key() {
-                    return;
-                }
                 with(|state| state.plan = plan);
                 PLANS.into_iter().for_each(repaint);
                 save();
@@ -3117,40 +2982,16 @@ fn allow_all(on: bool) {
     });
 }
 
-/// The key of a free service comes from the clipboard, by the hand of the person.
-fn take_key() -> bool {
-    let folder = data_folder();
-    if let Ok(Some(text)) = assistente::clip::read() {
-        if gemini::keep_key(&folder, &text) {
-            let _ = assistente::clip::write("");
-            NEW_KEY.store(true, Ordering::Relaxed);
-            say(
-                "Chave do Gemini guardada neste PC, cifrada, e apagada da área de transferência. No plano grátis o Google pode usar os textos e as imagens da tela para melhorar os produtos dele, com leitura por pessoas. Evite usar com dados de clientes.",
-            );
-            return true;
-        }
-        if let Some(name) = free::keep_key(&folder, &text) {
-            let _ = assistente::clip::write("");
-            NEW_KEY.store(true, Ordering::Relaxed);
-            say(&format!(
-                "Chave do {name} guardada neste PC, cifrada, e apagada da área de transferência. No plano grátis os textos da tela podem ser guardados ou usados pelo serviço. Páginas de banco e do governo nunca vão para IA grátis."
-            ));
-            return true;
-        }
-    }
-    if gemini::has_key(&folder) || free::has_key(&folder, Kind::Groq) || free::has_key(&folder, Kind::Router) {
-        return true;
-    }
-    say(
-        "IAs grátis, sem cartão: crie uma chave em aistudio.google.com/apikey (Gemini), console.groq.com/keys (Groq) ou openrouter.ai/keys (OpenRouter), copie e clique em Grátis de novo. Pode guardar as três.",
-    );
-    false
-}
-
 /// The names carry the state, for who listens to the screen.
 fn name_switches() {
     let Some((careful, speak, call)) = with(|state| (state.careful, state.speak, state.by_call)) else { return };
-    for (id, name, on) in [(CALL, "Voz pelo ChatGPT", call), (ALL, "Permitir tudo", ALLOW_ALL.load(Ordering::Relaxed)), (CAREFUL, "Modo cuidadoso", careful), (SPEAK, "Responder com voz", speak)] {
+    for (id, name, on) in [
+        (panel::ALONE, "Trabalhar sem IA", with(|state| state.alone) == Some(true)),
+        (CALL, "Voz pelo ChatGPT", call),
+        (ALL, "Permitir tudo", ALLOW_ALL.load(Ordering::Relaxed)),
+        (CAREFUL, "Modo cuidadoso", careful),
+        (SPEAK, "Responder com voz", speak),
+    ] {
         if let Some(control) = item(id) {
             // SAFETY: our own control.
             let _ = unsafe { SetWindowTextW(control, &HSTRING::from(format!("{name}: {}", if on { "ligado" } else { "desligado" }))) };
@@ -3176,7 +3017,7 @@ fn quit() {
 }
 
 fn change_theme() {
-    let theme = if dark() { look::DARK } else { look::LIGHT };
+    let theme = theme_of(with(|state| state.tone).unwrap_or(0));
     let changed = with(|state| {
         let changed = state.theme != theme;
         if changed {
@@ -3194,19 +3035,6 @@ fn change_theme() {
     if changed == Some(true) {
         paint_theme();
         redraw_bar();
-    }
-}
-
-fn dye(dc: WPARAM, control: LPARAM) -> LRESULT {
-    let Some((theme, ground, field)) = with(|state| (state.theme, state.ground, state.field)) else { return LRESULT(0) };
-    // SAFETY: the context and the control come from Windows for this message.
-    unsafe {
-        let dc = HDC(dc.0 as *mut c_void);
-        let id = GetDlgCtrlID(HWND(control.0 as *mut c_void));
-        let inside = matches!(id, INPUT | GRANTS | ENTRY | RULES);
-        SetTextColor(dc, color(if matches!(id, STATUS | PRIVACY | GRANTS_NOTE) { theme.soft } else { theme.text }));
-        SetBkColor(dc, color(if inside { theme.field } else { theme.ground }));
-        LRESULT(if inside { field.0 } else { ground.0 } as isize)
     }
 }
 
@@ -3258,63 +3086,6 @@ unsafe extern "system" fn entry_window(window: HWND, message: u32, w: WPARAM, l:
         },
         WM_ACTIVATE if w.0 & 0xFFFF == 0 => {
             close_entry();
-        }
-        // SAFETY: the default answer of Windows.
-        _ => return unsafe { DefWindowProcW(window, message, w, l) },
-    }
-    LRESULT(0)
-}
-
-unsafe extern "system" fn panel_window(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    match message {
-        WM_TIMER => tick(),
-        WM_HOTKEY => {
-            if !show_bar(true) {
-                talk()
-            }
-        }
-        WM_COMMAND => command((w.0 & 0xFFFF) as i32, (w.0 >> 16) as u32),
-        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => return dye(w, l),
-        WM_MEASUREITEM => {
-            let scale = with(|state| state.scale).unwrap_or(1.0);
-            // SAFETY: Windows gives a valid structure for this message.
-            unsafe { (*(l.0 as *mut MEASUREITEMSTRUCT)).itemHeight = (82.0 * scale) as u32 };
-            return LRESULT(1);
-        }
-        WM_DRAWITEM => {
-            // SAFETY: as above.
-            let info = unsafe { &*(l.0 as *const DRAWITEMSTRUCT) };
-            if info.CtlID as i32 == GRANTS {
-                draw_grant(info)
-            } else {
-                draw_button(info)
-            }
-            return LRESULT(1);
-        }
-        WM_ERASEBKGND => {
-            let Some((ground, tab, theme, scale)) = with(|state| (state.ground, state.tab, state.theme, state.scale)) else { return LRESULT(1) };
-            let dc = HDC(w.0 as *mut c_void);
-            let mut r = RECT::default();
-            // SAFETY: paints our own window with the context of this message.
-            unsafe {
-                let _ = GetClientRect(window, &raw mut r);
-                FillRect(dc, &raw const r, ground);
-            }
-            if let Some(c) = Canvas::on(dc, scale).filter(|_| tab < 2) {
-                let [x, y, w, h] = if tab == 0 { FIELD } else { RULES_FIELD };
-                c.round(area(x, y, w, h), 23.0, theme.line);
-                c.round(area(x, y, w, h).grow(-1.0), 22.0, theme.field);
-            }
-            return LRESULT(1);
-        }
-        WM_SETTINGCHANGE => change_theme(),
-        WM_CLOSE => {
-            // SAFETY: our own window. The bar stays.
-            let _ = unsafe { ShowWindow(window, SW_HIDE) };
-        }
-        WM_DESTROY => {
-            // SAFETY: ends the loop of this thread.
-            unsafe { PostQuitMessage(0) };
         }
         // SAFETY: the default answer of Windows.
         _ => return unsafe { DefWindowProcW(window, message, w, l) },

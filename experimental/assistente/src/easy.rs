@@ -37,7 +37,7 @@ pub const ABILITIES: &str = "Sem IA eu faço: \
 abrir programas, sites, pastas e perfis; pesquisar no Google, YouTube, Mercado Livre, Amazon, Shopee, OLX, Maps, Drive, Gmail e Wikipédia; \
 clicar, escrever, colar, rolar, trocar e fechar abas; abrir o primeiro resultado ou vídeo; aceitar ou recusar cookies; fechar pop-ups; \
 mover, minimizar e pôr janelas lado a lado; mover e organizar arquivos; som, print, contas, data e hora; configurações do Windows; \
-abrir conversa do WhatsApp; rotinas, horários e lembretes. A lista completa está em \"Comandos sem IA\", no arquivo LEIA-ME.";
+abrir conversa do WhatsApp; rotinas, horários e lembretes. Os exemplos estão no painel, em Comandos.";
 
 const MONTHS: [&str; 12] = ["janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
 

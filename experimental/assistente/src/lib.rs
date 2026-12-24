@@ -6,6 +6,7 @@ pub mod bridge;
 #[cfg(windows)]
 pub mod clip;
 pub mod codex;
+pub mod connect;
 #[cfg(windows)]
 pub mod desk;
 #[cfg(windows)]
@@ -20,6 +21,7 @@ pub mod files;
 pub mod free;
 pub mod gemini;
 pub mod grants;
+pub mod grok;
 pub mod guard;
 #[cfg(windows)]
 pub mod hands;
@@ -44,6 +46,7 @@ pub mod routines;
 pub mod sheet;
 #[cfg(windows)]
 pub mod sight;
+pub mod usage;
 pub mod voice;
 #[cfg(windows)]
 pub mod web;

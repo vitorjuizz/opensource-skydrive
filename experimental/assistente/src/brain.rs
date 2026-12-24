@@ -1,7 +1,7 @@
 //! Talks to the official Claude Code or Codex already installed and signed in by
 //! the person. It never sees the credential, and refuses anything billed apart
 //! from the plan.
-use crate::{codex, plan};
+use crate::{codex, grok, plan, usage};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -16,6 +16,9 @@ pub enum Kind {
     Gemini,
     Groq,
     Router,
+    Mistral,
+    /// The account of the person, by the program of xAI.
+    Grok,
 }
 
 impl Kind {
@@ -24,7 +27,7 @@ impl Kind {
     }
     /// May use what it receives, and has people who may read it.
     pub fn costs_nothing(self) -> bool {
-        matches!(self, Self::Gemini | Self::Groq | Self::Router)
+        matches!(self, Self::Gemini | Self::Groq | Self::Router | Self::Mistral | Self::Grok)
     }
     pub fn name(self) -> &'static str {
         match self {
@@ -33,6 +36,8 @@ impl Kind {
             Self::Gemini => "Gemini",
             Self::Groq => "Groq",
             Self::Router => "OpenRouter",
+            Self::Mistral => "Mistral",
+            Self::Grok => "Grok",
         }
     }
 }
@@ -99,6 +104,11 @@ pub fn find(kind: Kind) -> Option<PathBuf> {
 
 /// Where the official installers put each program, then the PATH.
 pub fn find_all(kind: Kind) -> Vec<PathBuf> {
+    if kind == Kind::Grok {
+        let mut folders: Vec<PathBuf> = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(|home| PathBuf::from(home).join(".grok").join("bin")).into_iter().collect();
+        folders.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+        return folders.into_iter().map(|folder| folder.join("grok").with_extension(if cfg!(windows) { "exe" } else { "" })).filter(|path| path.is_file()).collect();
+    }
     if kind.costs_nothing() {
         // Only for who gave a key.
         let ready = std::env::var_os("LOCALAPPDATA").is_some_and(|data| {
@@ -207,6 +217,7 @@ struct Claude {
     child: Child,
     input: ChildStdin,
     lines: Receiver<String>,
+    limits: Vec<usage::Window>,
 }
 
 pub struct Brain {
@@ -226,7 +237,10 @@ pub struct Brain {
 pub struct Relay {
     list: Vec<Brain>,
     at: usize,
-    since: Instant,
+    /// Until when each one rests, after its limit ended.
+    asleep: Vec<Option<Instant>>,
+    /// The fastest answers first, whatever the order.
+    fastest: bool,
     aid: (bool, Option<PathBuf>),
     /// The question has a page of a bank or of the government.
     pub guarded: bool,
@@ -235,12 +249,24 @@ pub struct Relay {
 }
 
 impl Relay {
-    pub fn new(first: Kind, folder: &Path) -> Option<Self> {
-        let mut kinds = vec![Kind::ChatGpt, Kind::Claude, Kind::Gemini, Kind::Groq, Kind::Router];
-        // The free ones are one choice: all of them come before the plans, or after.
-        kinds.sort_by_key(|kind| if first.costs_nothing() { !kind.costs_nothing() } else { *kind != first });
+    /// `None` begins with the fastest. `off` has the ones the person does not want.
+    pub fn new(first: Option<Kind>, off: &[Kind], folder: &Path) -> Option<Self> {
+        let mut kinds: Vec<Kind> = usage::KINDS.into_iter().filter(|kind| !off.contains(kind) && (*kind != Kind::Grok || grok::signed(folder))).collect();
+        match first {
+            // The free ones are one choice: all of them come before the plans, or after.
+            Some(first) => kinds.sort_by_key(|kind| if first.costs_nothing() { !kind.costs_nothing() } else { *kind != first }),
+            None => kinds.sort_by_key(|kind| usage::pace(*kind)),
+        }
         let list: Vec<Brain> = kinds.into_iter().filter_map(|kind| Some(Brain::new(kind, find(kind)?, folder.into()))).collect();
-        (!list.is_empty()).then(|| Self { list, at: 0, since: Instant::now(), aid: (false, None), guarded: false, note: None })
+        Self::of(list, first.is_none())
+    }
+
+    fn of(list: Vec<Brain>, fastest: bool) -> Option<Self> {
+        (!list.is_empty()).then(|| Self { asleep: vec![None; list.len()], list, at: 0, fastest, aid: (false, None), guarded: false, note: None })
+    }
+
+    fn awake(&self, index: usize) -> bool {
+        self.asleep[index].is_none_or(|until| Instant::now() >= until)
     }
 
     pub fn aid(&mut self, hard: bool, picture: Option<&Path>) {
@@ -253,10 +279,13 @@ impl Relay {
     }
 
     pub fn follow(&mut self, prompt: &str, stopped: &dyn Fn() -> bool, partial: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
+        let mut tried = vec![false; self.list.len()];
         loop {
+            tried[self.at] = true;
             let kind = self.list[self.at].kind;
-            let mut acted = false;
-            let result = if self.guarded && kind.costs_nothing() {
+            let (mut acted, began) = (false, Instant::now());
+            let refused = self.guarded && kind.costs_nothing();
+            let result = if refused {
                 Err("página de banco ou do governo não vai para IA grátis".into())
             } else {
                 self.list[self.at].follow(prompt, stopped, &mut |text| {
@@ -265,19 +294,29 @@ impl Relay {
                 })
             };
             let error = match result {
-                Ok(answer) => return Ok(answer),
+                Ok(answer) => {
+                    usage::answered(kind, began.elapsed());
+                    return Ok(answer);
+                }
                 Err(error) => error,
             };
-            if stopped() || self.at + 1 >= self.list.len() {
-                // For a page that is not protected, the first one has its chance again.
-                if self.guarded {
-                    self.at = 0;
+            if !stopped() && !refused && !error.contains("imagens") && !error.contains("grande demais") {
+                usage::failed(kind, &error);
+                if error.contains("limite") || error.contains("limit") {
+                    // The free ones count by the minute, the plans by the hour.
+                    self.asleep[self.at] = Some(Instant::now() + Duration::from_secs(if kind.costs_nothing() { 70 } else { 600 }));
                 }
-                return Err(error);
             }
-            self.note = Some(format!("{} não respondeu ({error}). Usei o {}.", kind.name(), self.list[self.at + 1].kind.name()));
-            self.at += 1;
-            self.since = Instant::now();
+            // The ones that rest have their turn only when nobody else is left.
+            let left: Vec<usize> = (0..self.list.len()).filter(|index| !tried[*index]).collect();
+            let next = left.iter().copied().find(|index| self.awake(*index)).or(left.first().copied());
+            let Some(next) = next.filter(|_| !stopped()) else {
+                // For a page that is not protected, the first one has its chance again.
+                self.at = (0..self.list.len()).find(|index| self.awake(*index)).unwrap_or(0);
+                return Err(error);
+            };
+            self.note = Some(format!("{} não respondeu ({error}). Usei o {}.", kind.name(), self.list[next].kind.name()));
+            self.at = next;
             let (hard, picture) = self.aid.clone();
             self.list[self.at].aid(hard, picture.as_deref());
             if acted {
@@ -287,15 +326,41 @@ impl Relay {
         }
     }
 
+    /// The free ones take turns: the one that answered goes to the end of its group.
+    fn turn(&mut self) {
+        let used = self.at;
+        if self.fastest {
+            let mut order: Vec<usize> = (0..self.list.len()).collect();
+            order.sort_by_key(|index| usage::pace(self.list[*index].kind));
+            self.sort(&order);
+        } else if self.list[used].kind.costs_nothing() {
+            let start = self.list.iter().position(|brain| brain.kind.costs_nothing()).unwrap_or(used);
+            let end = self.list.iter().rposition(|brain| brain.kind.costs_nothing()).unwrap_or(used);
+            self.list[start..=end].rotate_left(used + 1 - start);
+            self.asleep[start..=end].rotate_left(used + 1 - start);
+        }
+    }
+
+    fn sort(&mut self, order: &[usize]) {
+        let mut list: Vec<Option<Brain>> = std::mem::take(&mut self.list).into_iter().map(Some).collect();
+        self.asleep = order.iter().map(|index| self.asleep[*index]).collect();
+        self.list = order.iter().filter_map(|index| list[*index].take()).collect();
+    }
+
     /// Ready for the next request. The first one gets another chance after some time.
     pub fn rest(&mut self) {
-        if self.at > 0 && self.since.elapsed() > Duration::from_secs(600) {
-            self.at = 0;
-        }
+        let old = self.at;
+        self.list[old].aid(false, None);
+        self.list[old].reset();
+        self.turn();
+        self.at = (0..self.list.len()).find(|index| self.awake(*index)).unwrap_or(0);
         let brain = &mut self.list[self.at];
         brain.aid(false, None);
-        brain.reset();
         brain.warm();
+    }
+
+    pub fn now(&self) -> Kind {
+        self.list[self.at].kind
     }
 }
 
@@ -368,8 +433,12 @@ impl Brain {
             if self.chat.as_ref().is_none_or(|chat| !chat.alive()) {
                 self.chat = self.start_chat().ok();
             }
-        } else if self.kind == Kind::Claude && self.checked && self.claude.is_none() {
-            self.claude = self.start_claude().ok();
+        } else if self.kind == Kind::Claude && self.claude.is_none() {
+            // The sign-in is seen now, and not when the person already waits for the answer.
+            let began = Instant::now();
+            if self.check(&|| began.elapsed() > Duration::from_secs(5)).is_ok() {
+                self.claude = self.start_claude().ok();
+            }
         }
     }
 
@@ -386,6 +455,12 @@ impl Brain {
             Kind::Gemini => {
                 let picture = self.picture.take();
                 crate::gemini::ask(&self.program, &self.folder, self.hard, picture.as_deref(), prompt, stopped, partial)
+            }
+            Kind::Grok => {
+                if self.picture.take().is_some() {
+                    return Err("o Grok por aqui não vê imagens".into());
+                }
+                grok::ask(&self.program, &self.folder, self.hard, prompt, stopped, partial)
             }
             kind => crate::free::ask(kind, &self.program, &self.folder, self.picture.take().is_some(), prompt, stopped, partial),
         };
@@ -436,7 +511,7 @@ impl Brain {
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|_| "não consegui iniciar o Claude Code")?;
         let input = child.stdin.take().ok_or("sem entrada")?;
         let lines = reader(&mut child)?;
-        Ok(Claude { child, input, lines })
+        Ok(Claude { child, input, lines, limits: usage::of(Kind::Claude).windows })
     }
 
     fn ask_claude(&mut self, prompt: &str, stopped: &dyn Fn() -> bool, partial: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
@@ -451,6 +526,15 @@ impl Brain {
         loop {
             match claude.lines.recv_timeout(Duration::from_millis(50)) {
                 Ok(line) => {
+                    if line.contains("rate_limit_event") {
+                        let event = serde_json::from_str(&line).unwrap_or_default();
+                        if let Some(window) = usage::claude(&event)? {
+                            claude.limits.retain(|other| other.minutes != window.minutes);
+                            claude.limits.push(window);
+                            usage::windows(Kind::Claude, claude.limits.clone());
+                        }
+                        continue;
+                    }
                     if let Some(answer) = claude_line(&line)? {
                         return Ok(answer);
                     }

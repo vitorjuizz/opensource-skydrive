@@ -7,11 +7,11 @@ pub const EDGE: f32 = 26.0;
 /// Height of the island, and where what belongs to it begins below.
 pub const TALL: f32 = 36.0;
 pub const BELOW: f32 = TALL + 10.0;
-const ORANGE: u32 = 0xFFFF_8A1F;
-const DEEP: u32 = 0xFFF5_7A00;
-const INK: u32 = 0xFF1A_1205;
-const NIGHT: u32 = 0xFF1B_1F24;
-const WHITE: u32 = 0xFFFF_FFFF;
+pub const ORANGE: u32 = 0xFFFF_8A1F;
+pub const DEEP: u32 = 0xFFF5_7A00;
+pub const INK: u32 = 0xFF1A_1205;
+const NIGHT: u32 = 0xFF12_1B2A;
+pub const WHITE: u32 = 0xFFFF_FFFF;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -150,11 +150,15 @@ pub struct Theme {
     pub text: u32,
     pub soft: u32,
     pub line: u32,
+    /// The column of the panel and the boxes on its ground.
+    pub side: u32,
+    pub card: u32,
     bar: u32,
-    key: u32,
+    pub key: u32,
 }
-pub const LIGHT: Theme = Theme { ground: 0xFFF6_F8FA, field: WHITE, text: 0xFF17_1B21, soft: 0xFF56_606C, line: 0xFFDC_E2E8, bar: 0xF7FF_FFFF, key: 0xFFE9_EDF0 };
-pub const DARK: Theme = Theme { ground: 0xFF17_1B21, field: 0xFF24_2A32, text: 0xFFF4_F5F7, soft: 0xFFB4_BCC7, line: 0xFF36_3D46, bar: 0xF712_161B, key: 0xFF2B_323C };
+pub const LIGHT: Theme = Theme { ground: 0xFFF3_F5FA, field: 0xFFF5_F7FB, text: 0xFF14_1A24, soft: 0xFF56_637A, line: 0xFFD8_DFEA, side: 0xFFE9_EDF5, card: WHITE, bar: 0xF7FF_FFFF, key: 0xFFE4_E9F2 };
+pub const DARK: Theme =
+    Theme { ground: 0xFF0B_1018, field: 0xFF0D_1420, text: 0xFFEA_F0FA, soft: 0xFF97_A6BE, line: 0xFF25_334B, side: 0xFF0E_1521, card: 0xFF14_1D2C, bar: 0xF710_1826, key: 0xFF1E_2A3E };
 
 /// The microphone, as the bar shows it.
 #[derive(Debug, Clone, Copy, Default)]
@@ -173,7 +177,7 @@ fn wave(c: &Canvas, x: f32, y: f32, working: bool, level: f32, phase: f32) {
     }
 }
 
-fn microphone(c: &Canvas, x: f32, y: f32, color: u32) {
+pub fn microphone(c: &Canvas, x: f32, y: f32, color: u32) {
     c.round(area(x - 3.0, y - 8.0, 6.0, 10.0), 3.0, color);
     c.curve(&[[x - 5.5, y - 1.0, x - 5.5, y + 6.2, x + 5.5, y + 6.2, x + 5.5, y - 1.0]], 1.5, color);
     c.lines(&[(x, y + 4.4), (x, y + 8.0)], 1.5, color);
@@ -419,59 +423,4 @@ pub fn lesson(target: Area, screen: Area, words: &str, scale: f32) -> Option<(Lo
     c.round(bubble, 20.0, ORANGE);
     c.text(words, area(bubble.x + 21.0, bubble.y + 15.0, w + 2.0, h + 2.0), kind, INK);
     Some((Look { canvas: c, parts: Vec::new(), width, height }, left, top))
-}
-
-pub struct ButtonText<'a> {
-    pub name: &'a str,
-    pub note: &'a str,
-    pub focus: bool,
-    pub on: Option<bool>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Face {
-    Plain,
-    Strong,
-    Pill,
-    Switch,
-    Tab,
-}
-
-/// A button of the panel.
-pub fn button(c: &Canvas, a: Area, face: Face, text: &ButtonText, theme: Theme) {
-    let on = text.on == Some(true);
-    c.round(a, 0.1, theme.ground);
-    let radius = if matches!(face, Face::Switch) { 14.0 } else { a.h / 2.0 };
-    if text.focus {
-        c.round(a, radius, theme.text);
-        c.round(a.grow(-2.0), radius, theme.ground);
-    }
-    let inner = a.grow(-3.0);
-    match face {
-        Face::Strong => c.round(inner, radius, ORANGE),
-        Face::Plain => c.round(inner, radius, theme.key),
-        Face::Tab if on => c.round(inner, radius, theme.text),
-        Face::Pill => c.round(inner, radius, if on { theme.text } else { theme.key }),
-        Face::Tab | Face::Switch => {}
-    }
-    match face {
-        Face::Switch => {
-            let (left, room) = (0.0, a.w - 64.0);
-            c.text(text.name, area(a.x + left, a.y + 4.0, room, 22.0), style(15.0, true), theme.text);
-            c.text(text.note, area(a.x + left, a.y + 25.0, room, 20.0), style(13.0, false), theme.soft);
-            if face == Face::Switch {
-                let rail = area(a.x + a.w - 52.0, a.y + a.h / 2.0 - 14.0, 48.0, 28.0);
-                c.round(rail, 14.0, if on { 0xFFC2_5E00 } else { 0xFF7A_8592 });
-                c.disc(rail.x + if on { 34.0 } else { 14.0 }, rail.y + 14.0, 10.0, WHITE);
-            }
-        }
-        _ => {
-            let ink = match face {
-                Face::Strong => INK,
-                Face::Tab | Face::Pill if on => theme.ground,
-                _ => theme.text,
-            };
-            c.text(text.name, a, style(15.0, true).center(), ink);
-        }
-    }
 }

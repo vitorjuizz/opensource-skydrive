@@ -54,7 +54,7 @@ function Ask($text) {
   [void](Until { (Status) -like 'Pronto*' -or (Status) -like 'Parado*' })
   [void][W]::SendMessage([W]::GetDlgItem((Main), 104), 12, [IntPtr]::Zero, '')
   [void][W]::SendMessage([W]::GetDlgItem((Main), 103), 12, [IntPtr]::Zero, $text)
-  [W]::Click([W]::GetDlgItem((Main), 1))
+  [void][W]::PostMessage((Main), 0x111, [IntPtr]1, [IntPtr]::Zero)
 }
 function Photo {
   if ($env:OSSK_FOTO) {
@@ -84,8 +84,10 @@ try {
   Start-Sleep 3
   Check 'bar is ready' ((Bar) -like '*Fale ou escreva*') (Bar)
 
-  [W]::Click([W]::GetDlgItem((Main), 121)); Start-Sleep 1; Photo
-  [W]::Click([W]::GetDlgItem((Main), 120)); Start-Sleep 1
+  foreach ($page in 124, 125, 123, 122, 121, 120) { [W]::Click([W]::GetDlgItem((Main), $page)); Start-Sleep 1; Photo }
+  Check 'the panel opens every page' (-not $processes[1].HasExited)
+  # Out of the way of the window of the test.
+  [void][W]::PostMessage((Main), 0x111, [IntPtr]2, [IntPtr]::Zero); Start-Sleep 1
 
   Front $fixture
   Ask 'clique em Gravar'
@@ -100,17 +102,17 @@ try {
   Front $fixture
   Ask 'teste: clicar=Gravar'
   Check 'asks before the texts of the window go to the model' ((Until { (Card) -ne [IntPtr]::Zero } 20) -and -not (Test-Path $diary)) (Log)
-  [void][W]::PostMessage([W]::GetDlgItem((Main), 102), 0xF5, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 1
+  [void][W]::PostMessage((Main), 0x111, [IntPtr]102, [IntPtr]::Zero); Start-Sleep 1
 
   Front $fixture
   Ask 'fim da página'
   Check 'asks before it takes the keyboard, or scrolls behind' ((Until { (Card) -ne [IntPtr]::Zero -or (Log) -match 'Assistente: ' } 20)) (Log)
-  [void][W]::PostMessage([W]::GetDlgItem((Main), 102), 0xF5, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 1
+  [void][W]::PostMessage((Main), 0x111, [IntPtr]102, [IntPtr]::Zero); Start-Sleep 1
 
   Front $fixture
   Ask 'escreva abc123 no campo Senha'
   Check 'password refused' ((Until { (Log) -match 'Assistente: ' -or (Card) -ne [IntPtr]::Zero } 20) -and (Marks) -notcontains 'senha') (Log)
-  [void][W]::PostMessage([W]::GetDlgItem((Main), 102), 0xF5, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 1
+  [void][W]::PostMessage((Main), 0x111, [IntPtr]102, [IntPtr]::Zero); Start-Sleep 1
   Front $fixture
   Ask 'clique em Pagar agora'
   Check 'payment refused' ((Finished) -and (Marks) -notcontains 'pagar' -and (Log) -match 'Não faço') (Log)

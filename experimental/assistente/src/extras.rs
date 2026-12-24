@@ -50,6 +50,10 @@ pub enum Extra {
     Extension,
     /// Only what needs no model, or everything again.
     Alone(bool),
+    /// How the person calls the assistant.
+    Name(String),
+    /// Only what comes after the name counts, or everything.
+    ByName(bool),
     /// Something that does not go in, and why.
     Refused(&'static str),
 }
@@ -259,6 +263,16 @@ pub fn parse(text: &str, clock: Clock) -> Option<Extra> {
         }
         "trabalhe sem ia" | "nao use a ia" | "nao use ia" | "desligue a ia" | "modo sem ia" | "use so comandos" | "economize a ia" => return Some(Extra::Alone(true)),
         "volte a usar a ia" | "use a ia" | "ligue a ia" | "pode usar a ia" | "modo com ia" => return Some(Extra::Alone(false)),
+        "so responda quando eu chamar"
+        | "so responda quando eu te chamar"
+        | "so ouca quando eu chamar"
+        | "so ouca quando eu te chamar"
+        | "ouca so pelo nome"
+        | "so atenda pelo nome"
+        | "atenda so pelo nome" => {
+            return Some(Extra::ByName(true));
+        }
+        "ouvir tudo" | "ouvir sempre" | "fique ouvindo sempre" | "ouca sempre" | "ouca tudo" | "pode ouvir sempre" => return Some(Extra::ByName(false)),
         "desligue a palavra de ativacao" | "tire a palavra de ativacao" | "pode ouvir tudo" => return Some(Extra::Wake(String::new())),
         _ => {}
     }
@@ -267,6 +281,22 @@ pub fn parse(text: &str, clock: Clock) -> Option<Extra> {
     }
     if let Some(word) = after(&["tire do vocabulario", "remova do vocabulario", "esqueca a palavra", "esqueca o nome"]) {
         return Some(Extra::NoWord(word));
+    }
+    if let Some(name) = after(&[
+        "mude seu nome para",
+        "mude o seu nome para",
+        "troque seu nome para",
+        "seu nome agora e",
+        "seu novo nome e",
+        "seu nome vai ser",
+        "voce agora se chama",
+        "agora voce se chama",
+        "quero te chamar de",
+        "vou te chamar de",
+        "vou chamar voce de",
+    ]) {
+        let short = name.split(' ').count() <= 3 && (3..=24).contains(&name.chars().count()) && name.chars().all(|c| c.is_alphanumeric() || c == ' ');
+        return Some(if short { Extra::Name(name) } else { Extra::Refused("escolha um nome de 3 a 24 letras") });
     }
     if let Some(word) = after(&["so obedeca quando eu disser", "so obedeca quando eu falar", "ligue a palavra de ativacao", "sua palavra de ativacao e"]) {
         return Some(if sound(&word).len() < 3 { Extra::Refused("escolha uma palavra com pelo menos 3 letras") } else { Extra::Wake(word) });
@@ -302,12 +332,24 @@ pub fn parse(text: &str, clock: Clock) -> Option<Extra> {
     schedule(text, clock)
 }
 
+/// How a name sounds to a machine that writes it in many ways: "Max", "Macs" and "Maks".
+fn loose(name: &str) -> String {
+    sound(&normalize(name).replace('x', "ks"))
+}
+
+/// One letter of difference in a long name is the same name.
+fn hears(said: &str, wanted: &str) -> bool {
+    said == wanted || (wanted.len() >= 5 && said.len() >= 4 && crate::places::resembles(wanted, said) && said.split(' ').count() == wanted.split(' ').count())
+}
+
 /// Everything above, kept closed by Windows for the account of the person.
 #[derive(Debug, Default)]
 pub struct Kept {
     file: Option<PathBuf>,
     pub words: Vec<String>,
     pub wake: String,
+    /// What the person calls the assistant. Empty is the one it was born with.
+    pub name: String,
     pub aliases: Vec<(String, String)>,
     pub data: Vec<(String, String)>,
     pub errands: Vec<Errand>,
@@ -333,6 +375,7 @@ impl Kept {
         Self {
             file: Some(file.into()),
             words: list("palavras").iter().filter_map(|word| word.as_str().map(Into::into)).collect(),
+            name: value["nome"].as_str().unwrap_or_default().into(),
             wake: value["ativacao"].as_str().unwrap_or_default().into(),
             aliases: pairs("apelidos"),
             data: pairs("dados"),
@@ -351,7 +394,7 @@ impl Kept {
                 When::Download => json!({"tipo": "baixou", "pedido": errand.what, "rodou": errand.ran}),
             })
             .collect();
-        let value = json!({"palavras": self.words, "ativacao": self.wake, "apelidos": self.aliases, "dados": self.data, "horarios": errands});
+        let value = json!({"palavras": self.words, "ativacao": self.wake, "nome": self.name, "apelidos": self.aliases, "dados": self.data, "horarios": errands});
         if let Some(data) = seal::close(&value.to_string()) {
             let _ = std::fs::write(file, data);
         }
@@ -380,6 +423,27 @@ impl Kept {
             Extra::Wake(word) => {
                 self.wake = word.clone();
                 if word.is_empty() { "Voltei a ouvir tudo.".into() } else { format!("Combinado: por voz, só obedeço depois de \"{word}\". \"Para\" continua valendo sempre.") }
+            }
+            Extra::Name(name) => {
+                let calls = !self.wake.is_empty();
+                self.name = name.clone();
+                if calls {
+                    self.wake = name.clone();
+                }
+                if calls {
+                    format!("Agora eu me chamo {name}. É só chamar.")
+                } else {
+                    format!("Agora eu me chamo {name}. Para eu só ouvir quando você chamar, diga \"só responda quando eu chamar\".")
+                }
+            }
+            Extra::ByName(false) => {
+                self.wake.clear();
+                "Combinado: ouço tudo, sem precisar chamar.".into()
+            }
+            Extra::ByName(true) if self.name.is_empty() => "Primeiro me dê um nome: diga \"seu nome agora é\" e o nome.".into(),
+            Extra::ByName(true) => {
+                self.wake = self.name.clone();
+                format!("Combinado: por voz, só obedeço depois de \"{}\". \"Para\" continua valendo sempre.", self.name)
             }
             Extra::Alias(short, long) => {
                 self.aliases.retain(|(old, _)| old != short);
@@ -451,10 +515,15 @@ impl Kept {
         if self.wake.is_empty() {
             return Some(text.into());
         }
-        let (size, wanted) = (self.wake.split(' ').count(), sound(&self.wake));
+        let (size, wanted) = (self.wake.split(' ').count(), loose(&self.wake));
         let words: Vec<&str> = text.split_whitespace().collect();
-        // "Ei, Jarvis, abra…": one word may come before.
-        (0..2).filter(|at| at + size <= words.len()).find(|at| sound(&words[*at..at + size].join(" ")) == wanted).map(|at| words[at + size..].join(" "))
+        let same = |at: usize| words.get(at..at + size).is_some_and(|part| hears(&loose(&part.join(" ")), &wanted));
+        // "Ei, Jarvis, abra…": two words may come before. "Abra o UOL, Jarvis": or it comes last.
+        if let Some(at) = (0..3).find(|at| same(*at)) {
+            return Some(words[at + size..].join(" "));
+        }
+        let end = words.len().checked_sub(size).filter(|end| *end >= 2 && same(*end))?;
+        Some(words[..end].join(" ").trim_end_matches([',', '.', ' ']).into())
     }
 
     pub fn meant(&self, text: &str) -> String {
@@ -522,6 +591,32 @@ mod tests {
 
     /// A Thursday, at 14:00.
     const CLOCK: Clock = Clock { now: 1_000_000 * 60, day: 4, minute: 840 };
+
+    #[test]
+    fn answers_by_the_name_the_person_chose() {
+        let clock = Clock { now: 0, day: 0, minute: 0 };
+        let mut kept = Kept::default();
+        let say = |kept: &mut Kept, text: &str| kept.apply(&parse(text, clock).unwrap_or_else(|| panic!("{text}"))).unwrap();
+        assert!(say(&mut kept, "só responda quando eu chamar").contains("Primeiro"));
+        assert!(say(&mut kept, "Quero te chamar de Max").contains("me chamo Max") && kept.wake.is_empty());
+        assert_eq!(kept.called("abra o UOL").as_deref(), Some("abra o UOL"));
+        say(&mut kept, "só responda quando eu chamar.");
+        for (text, rest) in [
+            ("Max, abra o UOL", Some("abra o UOL")),
+            ("Ei Macs abra o UOL", Some("abra o UOL")),
+            ("abra o UOL, Max.", Some("abra o UOL")),
+            ("Max", Some("")),
+            ("mas abra o UOL", None),
+            ("abra o UOL", None),
+        ] {
+            assert_eq!(kept.called(text).as_deref(), rest, "{text}");
+        }
+        say(&mut kept, "seu nome agora é Jarvis");
+        assert_eq!(kept.called("Jarvas, que horas são").as_deref(), Some("que horas são"));
+        say(&mut kept, "pode ouvir sempre");
+        assert!(kept.wake.is_empty() && kept.name == "Jarvis");
+        assert!(matches!(parse("seu nome agora é X", clock), Some(Extra::Refused(_))));
+    }
 
     #[test]
     fn hours_and_days_as_people_say_them() {

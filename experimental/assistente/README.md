@@ -172,7 +172,7 @@ Com um cartão na tela, a voz aceita "permitir" e "permitir sempre", só como fr
 
 ## Mais de uma IA
 
-ChatGPT, Claude e Gemini, uma conta de cada. A escolhida responde primeiro; se falhar ou o limite acabar, a próxima responde, por dez minutos. "Grátis" nos Ajustes guarda chaves do Gemini, do Groq e do OpenRouter, cifradas pelo Windows, e só chama modelos sem preço. Chaves pagas (xAI, OpenAI, Anthropic) são recusadas. O site do ChatGPT não é automatizado: os termos da OpenAI proíbem extrair respostas por programa e contornar limites. No plano grátis, o Google usa o conteúdo para melhorar produtos, com revisão humana, e pede para não enviar dado pessoal ou confidencial. Não há rodízio de várias contas do mesmo serviço: os termos do Google e da xAI proíbem contornar limites.
+ChatGPT, Claude e Gemini, uma conta de cada. A escolhida responde primeiro; se falhar ou o limite acabar, a próxima responde, por dez minutos. "Grátis" nos Ajustes guarda chaves do Gemini, do Groq e do OpenRouter, cifradas pelo Windows, e só chama modelos sem preço. Chaves pagas (xAI, OpenAI, Anthropic, Cerebras) são recusadas. O site do ChatGPT não é automatizado: os termos da OpenAI proíbem extrair respostas por programa e contornar limites. No plano grátis, o Google usa o conteúdo para melhorar produtos, com revisão humana, e pede para não enviar dado pessoal ou confidencial. Não há rodízio de várias contas do mesmo serviço: os termos do Google e da xAI proíbem contornar limites.
 
 ## Sem IA
 
@@ -186,6 +186,16 @@ Rodam no PC, sem chamada nenhuma: abrir, fechar, minimizar, maximizar, restaurar
 - Rotinas e regras prontas entram uma única vez (`prontas=1` em `preferencias.txt`). O que a pessoa já tinha não muda e o que ela apagar não volta.
 - "Trabalhe sem IA" (`sem_ia=1`) impede qualquer chamada ao modelo para pedidos. A voz pelo ChatGPT é outro ajuste.
 - A espera por pop-ups depois de abrir um site (até 6 s) termina quando chega outro pedido, também o escrito.
+
+### Versão 1.3: painel novo, contas e nome
+
+- `src/app/panel.rs`: janela sem moldura do Windows, coluna de páginas e caixas desenhadas por `draw.rs`. Botões e campos continuam controles nativos, com teclado e leitor de tela. A conversa é desenhada a partir do mesmo texto que o relatório usa.
+- `src/connect.rs`: diz se cada programa oficial está instalado e com login, instala pelo endereço oficial da empresa depois de um "sim" e abre o login no navegador. A senha nunca passa pelo assistente.
+- `src/grok.rs`: Grok pelo Grok Build, com a conta da pessoa. Pasta própria (`grok/`), sem ferramentas, sem configurações de outros programas; o pedido e as sessões são apagados depois de cada resposta. Login com chave de API é recusado.
+- `src/free.rs`: Groq, Mistral e OpenRouter. A chave é testada no serviço antes de ser guardada e pode ser trocada ou excluída. Chaves da xAI, OpenAI, Anthropic e Cerebras são recusadas.
+- `src/usage.rs`: pedidos do dia, tempo médio e o limite que o próprio serviço informa. Sem o texto dos pedidos. Se o Claude avisar que passou a usar cobrança além do plano, o assistente para.
+- `brain::Relay`: as grátis se revezam a cada pedido; a que bateu no limite descansa (70 s nas grátis, 10 min nos planos). "Mais rápida" ordena pelo tempo medido.
+- O nome escolhido aparece no painel e serve para chamar. `extras::Kept::called` aceita o nome nas três primeiras palavras ou no fim, e grafias com o mesmo som ("Max", "Macs").
 
 ## Permitir sempre
 
