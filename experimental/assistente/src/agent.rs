@@ -1828,9 +1828,9 @@ impl<'a> Task<'a> {
                 match quiet {
                     Ok(()) => {}
                     Err(Hand::Failed(why)) => return Err(why),
-                    Err(Hand::Needed(_)) => {
+                    Err(Hand::Needed(quiet)) => {
                         self.may_take(&seen.window)?;
-                        let place = self.desktop.locate(seen, index)?;
+                        let place = self.desktop.locate(seen, index).map_err(|why| if quiet.is_empty() { why } else { format!("{why}; por trás: {quiet}") })?;
                         self.desktop.click(&seen.window, &place, false)?;
                         // The whole draft is replaced: a second try does not write it twice.
                         let field = &seen.elements[index];

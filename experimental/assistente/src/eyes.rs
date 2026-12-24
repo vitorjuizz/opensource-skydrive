@@ -153,7 +153,14 @@ impl Computer {
         self.borrow(hwnd);
         // SAFETY: asks Windows to bring a window forward and reads which one is.
         unsafe {
-            if GetForegroundWindow() != hwnd {
+            for turn in 0..4 {
+                if GetForegroundWindow() == hwnd {
+                    break;
+                }
+                // While the person types, Windows may refuse the first time.
+                if turn > 0 {
+                    hands::nudge();
+                }
                 let _ = SetForegroundWindow(hwnd);
                 for _ in 0..15 {
                     if GetForegroundWindow() == hwnd {
