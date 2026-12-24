@@ -240,6 +240,28 @@ impl Canvas {
         );
     }
 
+    /// The border of a box with round corners.
+    pub fn frame(&self, a: Area, radius: f32, width: f32, color: u32) {
+        let (r, b) = (a.x + a.w, a.y + a.h);
+        let q = radius.min(a.w / 2.0).min(a.h / 2.0) * 0.45;
+        let o = radius.min(a.w / 2.0).min(a.h / 2.0);
+        let line = |x1: f32, y1: f32, x2: f32, y2: f32| [x1, y1, x1, y1, x2, y2, x2, y2];
+        self.curve(
+            &[
+                line(a.x + o, a.y, r - o, a.y),
+                [r - o, a.y, r - q, a.y, r, a.y + q, r, a.y + o],
+                line(r, a.y + o, r, b - o),
+                [r, b - o, r, b - q, r - q, b, r - o, b],
+                line(r - o, b, a.x + o, b),
+                [a.x + o, b, a.x + q, b, a.x, b - q, a.x, b - o],
+                line(a.x, b - o, a.x, a.y + o),
+                [a.x, a.y + o, a.x, a.y + q, a.x + q, a.y, a.x + o, a.y],
+            ],
+            width,
+            color,
+        );
+    }
+
     /// A closed shape with round corners: filled, with a border of the same color.
     pub fn shape(&self, points: &[(f32, f32)], border: f32, color: u32) {
         let k = self.scale;

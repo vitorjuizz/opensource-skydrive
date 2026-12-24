@@ -29,6 +29,10 @@ COMO USAR
   "na área de trabalho, clique em Hibernar"
   "abra o UOL e pesquise notícias do dia" (começa antes de você terminar)
 - PDF e documentos: "resuma esse PDF", "leia o contrato guincho e diga o valor".
+- "mostre como funciona": demonstração rápida.
+- "envie" manda a mensagem que ele deixou escrita. Ou combine: "toda vez que eu estalar os
+  dedos, envie". Para cancelar: "pare de enviar quando eu estalar".
+- "liste na tela os passos", "marque onde fica cada botão". Para apagar: "limpe a tela".
 - O que precisar de raciocínio vai para o seu plano: "resuma esta página",
   "onde fica o filtro da planilha?".
 - Passe o mouse na ilha: o X fecha e desliga o microfone; os três pontos abrem conversa,
@@ -49,7 +53,7 @@ ROTINAS
 
 PERMISSÕES
 - Não: ele não faz.
-- Permitir uma vez: faz só agora.
+- Permitir uma vez: faz só agora. A tecla Tab faz o mesmo, menos em pagamento.
 - Permitir sempre: fica registrado e ele não pergunta mais para aquele botão, naquele programa.
   O cartão diz exatamente até onde vale. Para desfazer: três pontos > Permissões > Remover.
 - "Permitir tudo" (Ajustes): usa qualquer tecla, abre qualquer site e clica em Entrar sem

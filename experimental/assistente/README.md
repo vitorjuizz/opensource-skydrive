@@ -16,7 +16,8 @@ O modelo só propõe. O código em `src/guard.rs` decide:
 | usar o mouse, o teclado ou o foco da pessoa | cartão, uma vez por pedido |
 | enviar os textos de uma janela ao modelo | cartão, por programa |
 | "Permitir sempre" registrado para aquele passo | faz sem perguntar |
-| cartão respondido por outro programa, por voz ou depois de 30 s | não |
+| cartão respondido por outro programa ou depois de 30 s | não |
+| Tab com o cartão na tela, sem estar digitando | permite uma vez; não vale para pagamento |
 
 - Esc duas vezes para tudo. Quando um passo usa o mouse ou o teclado e a pessoa mexe neles, o passo é interrompido; o assistente espera ela parar por 1,5 s, lê a tela de novo e continua. Depois de 45 s de espera, encerra o pedido.
 - A cada passo o alvo é lido de novo e precisa ter o mesmo papel, o mesmo nome e estar visível.
@@ -85,6 +86,22 @@ O programa guarda os últimos 40 pedidos, o que foi feito em cada um e em que ja
 ## A ilha
 
 Uma pílula fina no topo da tela, no meio. O texto e o microfone ficam dentro dela, e a pessoa escreve ali mesmo. Com o mouse em cima aparecem o X e os três pontos. O X para o que estiver em andamento, desliga o microfone e tira a ilha da tela; o programa continua aberto para o atalho Ctrl+Alt+V ou o ícone trazerem de volta. Fechar de vez fica em Ajustes.
+
+Com o microfone ligado ou durante uma tarefa, a ilha encolhe: um ícone que se mexe com a voz e, embaixo, o que ele ouve ou o título da tarefa, com um botão que para. Passar o mouse traz a pílula de volta.
+
+## O que ele mostra na tela
+
+- A resposta aparece letra por letra. Uma pergunta no meio da tarefa aparece ao lado do que está em jogo.
+- **Anotações**: marcas ao lado de controles e uma lista de passos que ele risca quando termina. Os cliques passam por elas. "Limpe a tela" apaga; somem sozinhas depois de 10 minutos.
+- "Mostre como funciona" abre uma demonstração curta.
+
+## Combinar o envio
+
+O assistente guarda por 10 minutos a mensagem que escreveu e não enviou. "Envie" manda essa mensagem, sem IA, só se o campo ainda tiver texto. Depois de "toda vez que eu estalar os dedos, envie", um estalo faz o mesmo (`voice::Snaps`): som curto, agudo e isolado, sem tecla ou clique por perto. Palmas e outros sons parecidos também contam.
+
+## Planilhas
+
+`tabela` cola linhas e colunas de uma vez no Excel ou no Google Planilhas e devolve o que estava copiado. Fórmulas que chamam outro programa, um site ou outra planilha são recusadas.
 
 ## Permitir tudo
 

@@ -35,6 +35,107 @@ pub enum Part {
     Always,
 }
 
+/// The assistant while it hears or works: a small sign and what it is about.
+const SIGN: f32 = 38.0;
+const LABEL: f32 = 25.0;
+pub const COMPACT: f32 = SIGN + 5.0 + LABEL;
+
+pub fn compact(mode: Mode, words: &str, voice: Voice, phase: f32, theme: Theme, scale: f32) -> Option<Look> {
+    let kind = style(12.5, true);
+    let ruler = Canvas::new(1.0, 1.0, scale)?;
+    let most = if voice.words { 460.0 } else { 260.0 };
+    let mut words = words.to_string();
+    // While the person speaks, the end of the sentence is what matters.
+    while voice.words && ruler.measure(&words, 4_000.0, kind).0 > most {
+        let Some((_, rest)) = words.trim_start_matches("… ").split_once(' ') else { break };
+        words = format!("… {rest}");
+    }
+    let text = (ruler.measure(&words, 900.0, kind).0 + 4.0).clamp(30.0, most);
+    let label = area(0.0, EDGE + SIGN + 5.0, 13.0 + text + 6.0 + 17.0 + 5.0, LABEL);
+    let width = label.w.max(SIGN + 16.0) + 2.0 * EDGE;
+    let c = Canvas::new(width, COMPACT + 2.0 * EDGE, scale)?;
+    let label = area((width - label.w) / 2.0, label.y, label.w, label.h);
+    let middle = width / 2.0;
+    let sign = area(middle - SIGN / 2.0, EDGE, SIGN, SIGN);
+    // It breathes with the voice, and with the work.
+    let beat = if mode == Mode::Working { 0.5 + 0.5 * (phase * 4.0).sin() } else { voice.level };
+    c.round(sign.grow(1.5 + 4.0 * beat), 13.0 + 4.0 * beat, 0x38FF_8A1F);
+    c.round(sign, 12.0, DEEP);
+    c.round(area(sign.x, sign.y, SIGN, SIGN * 0.55), 12.0, 0x40FF_B25C);
+    let (x, y) = (sign.x + 9.5, sign.y + 8.5);
+    c.shape(&[(x, y), (x + 5.6, y + 16.5), (x + 8.4, y + 9.4), (x + 15.4, y + 7.2)], 1.8, WHITE);
+    let arc = |r: f32| [[x + r, y + r * 0.62, x + r * 0.97, y + r * 0.8, x + r * 0.8, y + r * 0.97, x + r * 0.62, y + r]];
+    let shine = |level: f32| ((90.0 + 165.0 * level.clamp(0.0, 1.0)) as u32) << 24 | 0x00FF_FFFF;
+    if voice.on || mode == Mode::Working {
+        c.curve(&arc(17.5 + beat), 2.0, shine(beat * 1.6));
+        c.curve(&arc(21.5 + 1.5 * beat), 1.8, shine(beat * 1.2 - 0.2));
+    }
+    c.round(label.grow(1.0), LABEL / 2.0 + 1.0, theme.line);
+    c.round(label, LABEL / 2.0, theme.bar);
+    let place = area(label.x + 13.0, label.y, text, LABEL);
+    c.text(&words, place, kind, theme.text);
+    let stop = area(label.x + label.w - 21.0, label.y + 4.0, 17.0, 17.0);
+    c.disc(stop.x + 8.5, stop.y + 8.5, 8.5, theme.text);
+    c.round(area(stop.x + 5.5, stop.y + 5.5, 6.0, 6.0), 1.4, theme.ground);
+    let ends = if mode == Mode::Idle { Part::Talk } else { Part::Stop };
+    Some(Look { canvas: c, parts: vec![(ends, stop.grow(3.0)), (Part::Talk, sign), (Part::Words, place)], width, height: COMPACT + 2.0 * EDGE })
+}
+
+/// What is written on the screen, for as long as the person wants.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Note {
+    pub place: Option<Area>,
+    pub text: String,
+    pub done: bool,
+}
+
+fn ticked(c: &Canvas, x: f32, y: f32) {
+    c.disc(x, y, 9.0, ORANGE);
+    c.lines(&[(x - 4.0, y), (x - 1.0, y + 3.5), (x + 4.5, y - 3.5)], 2.2, INK);
+}
+
+/// All the notes of a screen, from its corner. The clicks of the person go through.
+pub fn board(screen: Area, notes: &[Note], scale: f32) -> Option<Look> {
+    let c = Canvas::new(screen.w, screen.h, scale)?;
+    let kind = style(16.0, true);
+    for note in notes {
+        let Some(place) = note.place else { continue };
+        let ring = area(place.x - screen.x, place.y - screen.y, place.w, place.h).grow(5.0);
+        c.frame(ring, 9.0, 5.0, 0x90FF_FFFF);
+        c.frame(ring, 9.0, 3.0, DEEP);
+        let mark = if note.done { 20.0 } else { 0.0 };
+        let w = c.measure(&note.text, 360.0, kind).0 + 24.0 + mark;
+        // At the right, or at the left when there is no room.
+        let x = if ring.x + ring.w + 8.0 + w < screen.w { ring.x + ring.w + 8.0 } else { (ring.x - 8.0 - w).max(4.0) };
+        let tag = area(x, (ring.y + ring.h / 2.0 - 15.0).clamp(4.0, screen.h - 34.0), w, 30.0);
+        c.round(tag, 15.0, NIGHT);
+        if note.done {
+            ticked(&c, tag.x + 16.0, tag.y + 15.0);
+        }
+        c.text(&note.text, area(tag.x + 12.0 + mark, tag.y, w - 18.0 - mark, 30.0), kind, WHITE);
+    }
+    let list: Vec<&Note> = notes.iter().filter(|note| note.place.is_none()).collect();
+    if !list.is_empty() {
+        let kind = style(16.0, false).wrap();
+        let rows: Vec<f32> = list.iter().map(|note| c.measure(&note.text, 250.0, kind).1 + 10.0).collect();
+        let tall = rows.iter().sum::<f32>() + 26.0;
+        let sheet = area(screen.w - 336.0, ((screen.h - tall) / 3.0).max(20.0), 312.0, tall);
+        c.round(sheet, 20.0, 0xF01B_1F24);
+        let mut y = sheet.y + 15.0;
+        for (note, row) in list.iter().zip(rows) {
+            let (x, middle) = (sheet.x + 24.0, y + 11.0);
+            if note.done {
+                ticked(&c, x, middle);
+            } else {
+                c.ring(x, middle, 8.0, 1.8, 0xFF8A_94A0);
+            }
+            c.text(&note.text, area(x + 20.0, y, 254.0, row), kind, if note.done { 0xFF9A_A4B0 } else { WHITE });
+            y += row;
+        }
+    }
+    Some(Look { canvas: c, parts: Vec::new(), width: screen.w, height: screen.h })
+}
+
 pub struct Look {
     pub canvas: Canvas,
     pub parts: Vec<(Part, Area)>,
@@ -170,6 +271,13 @@ pub fn bar(mode: Mode, words: &str, voice: Voice, touch: Touch, phase: f32, them
 /// person have to reach the program below.
 pub fn shade(bar: &Look, scale: f32) -> Option<Canvas> {
     let c = Canvas::new(bar.width, bar.height, scale)?;
+    if bar.height > TALL + 2.0 * EDGE + 1.0 {
+        c.shadow(area((bar.width - SIGN) / 2.0, EDGE, SIGN, SIGN), 12.0, 10.0);
+        if let Some((_, words)) = bar.parts.iter().find(|(part, _)| *part == Part::Words) {
+            c.shadow(area(words.x - 13.0, words.y, words.w + 41.0, LABEL), LABEL / 2.0, 9.0);
+        }
+        return Some(c);
+    }
     c.shadow(area(EDGE, EDGE, bar.width - 2.0 * EDGE, bar.height - 2.0 * EDGE), TALL / 2.0, 14.0);
     Some(c)
 }
@@ -202,7 +310,8 @@ pub fn arrow(scale: f32) -> Option<Look> {
     Some(Look { canvas: c, parts: Vec::new(), width: 44.0, height: 44.0 })
 }
 
-pub fn answer(words: &str, scale: f32) -> Option<Look> {
+/// `shown` letters are already written; a dot goes ahead of the next one.
+pub fn answer(words: &str, shown: usize, scale: f32) -> Option<Look> {
     let kind = style(17.0, false).wrap();
     let (w, h) = Canvas::new(1.0, 1.0, scale)?.measure(words, 480.0, kind);
     let inside = area(EDGE, EDGE, w + 40.0, h.min(260.0) + 26.0);
@@ -210,7 +319,9 @@ pub fn answer(words: &str, scale: f32) -> Option<Look> {
     let c = Canvas::new(width, height, scale)?;
     c.shadow(inside, 20.0, 14.0);
     c.round(inside, 20.0, NIGHT);
-    c.text(words, area(inside.x + 20.0, inside.y + 13.0, w + 2.0, h.min(260.0) + 2.0), kind, WHITE);
+    let written: String = words.chars().take(shown).collect();
+    let written = if written.len() < words.len() { format!("{written}●") } else { written };
+    c.text(&written, area(inside.x + 20.0, inside.y + 13.0, w + 2.0, h.min(260.0) + 2.0), kind, WHITE);
     Some(Look { canvas: c, parts: Vec::new(), width, height })
 }
 
@@ -219,6 +330,8 @@ pub struct CardText<'a> {
     pub why: &'a str,
     pub always: Option<&'a str>,
     pub seconds: u64,
+    /// Tab answers. A payment takes a click.
+    pub tab: bool,
     pub focus: Option<Part>,
 }
 
@@ -227,7 +340,7 @@ pub fn card(text: &CardText, scale: f32) -> Option<Look> {
     let (title, small) = (style(17.0, true).wrap(), style(13.0, false).wrap());
     let ruler = Canvas::new(1.0, 1.0, scale)?;
     let what = format!("Posso fazer isto? {}", text.what);
-    let why = format!("Motivo do aviso: {}. Sem resposta em {} s, não faço.", text.why, text.seconds);
+    let why = format!("Motivo do aviso: {}. {}Sem resposta em {} s, não faço.", text.why, if text.tab { "Tab permite uma vez. " } else { "" }, text.seconds);
     let reach = match text.always {
         Some(label) => format!("“Permitir sempre” vale só para: {label}."),
         None => "Este tipo de ação pede permissão todas as vezes.".into(),

@@ -569,6 +569,29 @@ fn works_while_the_person_types() {
     let answer = app.ask("quais abas estão abertas");
     report.check("diz as abas", answer.contains("Trabalho") && answer.contains("OSSK"), &answer);
 
+    println!("\n14. Anotações, mensagem combinada e demonstração");
+    let board = || {
+        let (mut found, mut r) = (HWND::default(), RECT::default());
+        while let Ok(next) = unsafe { FindWindowExW(None, Some(found), w!("OsskMarca"), PCWSTR::null()) } {
+            found = next;
+            if unsafe { IsWindowVisible(found) }.as_bool() && unsafe { GetWindowRect(found, &raw mut r) }.is_ok() && r.right - r.left > 900 {
+                return true;
+            }
+        }
+        false
+    };
+    app.ask("teste: anotar=Pesquisar hotel; concluir=Pesquisar hotel");
+    report.check("anota na tela", until(5, || board().then_some(())).is_some(), app.text(LOG));
+    app.say("limpe a tela");
+    report.check("limpa a tela", until(5, || (!board()).then_some(())).is_some(), app.text(LOG));
+    rest();
+    app.ask("escreva chego já no campo Digite uma mensagem no perfil Trabalho");
+    report.check("escreve e espera", open("RASCUNHO chego já").is_some(), now(&office).title);
+    let answer = app.ask("envie");
+    report.check("envia quando a pessoa manda", until(4, || open("OSSK ENVIADA 2")).is_some() && answer.contains("Enviei"), format!("{answer} {}", now(&office).title));
+    app.say("mostre como funciona");
+    report.check("demonstração", until(5, || app.text(LOG).contains("Eu fico aqui em cima").then_some(())).is_some(), app.text(LOG));
+
     println!("\nmedidas:\n{}", std::fs::read_to_string(local.join("OSSK Assistente").join("medidas.csv")).unwrap_or_default());
     drop((app, typist));
     let _ = Command::new("taskkill").args(["/F", "/IM", "chrome.exe"]).stdout(Stdio::null()).stderr(Stdio::null()).status();

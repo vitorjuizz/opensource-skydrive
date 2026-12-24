@@ -112,6 +112,12 @@ enum ToWindow {
     Mark(Rect),
     Show(Rect, String),
     Aside(Rect),
+    Note(Option<Rect>, String),
+    Check(String),
+    Wipe,
+    Title(String),
+    /// A message is ready and was not sent.
+    Drafted(bool),
 }
 
 struct Errand {
@@ -216,6 +222,18 @@ struct State {
     goal: (f32, f32),
     leaves: Option<Instant>,
     answer_until: Option<Instant>,
+    /// The answer that is being written, where, since when and how much is there.
+    writing: Option<(String, (i32, i32), Instant, usize)>,
+    title: Option<String>,
+    /// Height of the island now.
+    tall: f32,
+    board: HWND,
+    notes: Vec<(Option<Rect>, String, bool)>,
+    notes_until: Option<Instant>,
+    /// A snap of the fingers sends the message that is ready.
+    snap: bool,
+    drafted: bool,
+    tour: Option<(usize, Instant)>,
     lesson_until: Option<Instant>,
     last: String,
 }
@@ -246,6 +264,15 @@ impl Stage for Screen {
         let _ = self.0.send(ToWindow::Aside(place.clone()));
         std::thread::sleep(Duration::from_millis(120));
     }
+    fn note(&self, place: Option<&Rect>, text: &str) {
+        let _ = self.0.send(ToWindow::Note(place.cloned(), text.into()));
+    }
+    fn check(&self, text: &str) {
+        let _ = self.0.send(ToWindow::Check(text.into()));
+    }
+    fn wipe(&self) {
+        let _ = self.0.send(ToWindow::Wipe);
+    }
 }
 
 struct Someone {
@@ -262,6 +289,9 @@ impl Person for Someone {
     fn say(&mut self, text: &str) {
         self.said = text.into();
         let _ = self.window.send(ToWindow::Say(text.into()));
+    }
+    fn title(&mut self, text: &str) {
+        let _ = self.window.send(ToWindow::Title(text.into()));
     }
     fn allows(&mut self, question: &Question) -> Answer {
         if ALLOW_ALL.load(Ordering::Relaxed) && !question.money {
@@ -336,6 +366,7 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
     let mut front_then = None;
     let mut doubt = None;
     let mut place: Option<(Window, Instant)> = None;
+    let mut draft: Option<((Window, String), Instant)> = None;
     if let Some(mut ready) = Relay::new(first, &folder) {
         ready.rest();
         (mind, chosen) = (Some(ready), Some(first));
@@ -362,6 +393,7 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
             task.around = Around { open_microphone: heard, recent: memory.lines(), instructions: errand.instructions.clone(), ..Around::default() };
             task.earlier = earlier.as_ref().filter(|(_, since)| since.elapsed() < Duration::from_secs(900)).map(|(window, _)| window.clone());
             task.same_front = front_then == Some(FRONT.load(Ordering::Relaxed));
+            task.draft = draft.take().filter(|(_, since)| since.elapsed() < Duration::from_secs(600)).map(|(draft, _)| draft);
             task.run(&text, mind.as_mut().map(|mind| mind as &mut dyn Mind));
             if task.stay {
                 place = task.target.take().map(|window| (window, Instant::now()));
@@ -373,6 +405,8 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
             let did = std::mem::take(&mut task.did);
             let (calls, acted, stopped, spent) = (task.calls, task.acted, STOP.now() != errand.started, task.spent);
             doubt = task.doubt.take();
+            draft = task.draft.take().map(|draft| (draft, Instant::now()));
+            tell(ToWindow::Drafted(draft.is_some()));
             measure(&folder, errand.asked, acted, calls, spent, stopped, &tell);
             if let Some(mind) = mind.as_mut().filter(|_| calls > 0) {
                 // A new conversation for the next request, already open.
@@ -483,8 +517,9 @@ pub fn run() {
         let mut outer = RECT { left: 0, top: 0, right: px(460.0), bottom: px(596.0) };
         let _ = AdjustWindowRectEx(&raw mut outer, frame, false, WINDOW_EX_STYLE(0));
         let through = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
-        let (Ok(panel), Ok(shade), Ok(bar), Ok(lesson), Ok(answer), Ok(pointer), Ok(entry)) = (
+        let (Ok(panel), Ok(board), Ok(shade), Ok(bar), Ok(lesson), Ok(answer), Ok(pointer), Ok(entry)) = (
             make(WINDOW_EX_STYLE(0), w!("OsskJanela"), NAME, frame, (outer.right - outer.left, outer.bottom - outer.top)),
+            make(through, w!("OsskMarca"), "", WS_POPUP, (1, 1)),
             make(through, w!("OsskMarca"), "", WS_POPUP, (1, 1)),
             // Clicks on the bar leave the program of the person in front.
             make(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("OsskBarra"), "Assistente OSSK", WS_POPUP, (1, 1)),
@@ -577,6 +612,15 @@ pub fn run() {
             goal: (0.0, 0.0),
             leaves: None,
             answer_until: None,
+            writing: None,
+            title: None,
+            tall: look::TALL,
+            board,
+            notes: Vec::new(),
+            notes_until: None,
+            snap: false,
+            drafted: false,
+            tour: None,
             lesson_until: None,
             last: String::new(),
             folder: folder.clone(),
@@ -1049,6 +1093,7 @@ fn after_stop() {
         }
     });
     agent::HOLD.store(false, Ordering::Relaxed);
+    with(|state| (state.title, state.tour) = (None, None));
     set_status("Parado.");
     set_mode(Mode::Ended, "Parei");
 }
@@ -1071,6 +1116,18 @@ fn route(text: &str) -> bool {
     if teaching {
         teach_step(text);
         return true;
+    }
+    if local::tour(text) {
+        with(|state| state.tour = Some((0, Instant::now())));
+        return true;
+    }
+    if let Some(on) = local::snapping(text) {
+        with(|state| state.snap = on);
+        // With the message in the same sentence, the model goes on from here.
+        if !on || normalize(text).split(' ').count() <= 18 {
+            say(if on { "Combinado: escrevo e espero. Estale os dedos, ou diga \"envie\", e eu mando." } else { "Combinado: o estalo não envia mais." });
+            return true;
+        }
     }
     if let Some(name) = routines::lesson(text) {
         begin_lesson(&name);
@@ -1115,13 +1172,16 @@ fn submit(text: String, heard: bool, asked: Instant) {
     let instructions = text_of(RULES).chars().take(500).collect();
     with(|state| {
         state.last = text.clone();
+        state.title = Some(local::title(&text));
+        state.tour = None;
         let kind = KINDS[state.plan];
         state.leaves = state.leaves.map(|_| Instant::now() + Duration::from_secs(1));
         state.busy = state.errands.send(Errand { text, heard, started: STOP.now(), kind, careful: state.careful, instructions, asked }).is_ok();
         let _ = state.voice.send(String::new());
         state.answer_until = Some(Instant::now());
     });
-    set_mode(Mode::Working, "Trabalhando");
+    let title = with(|state| state.title.clone()).flatten().unwrap_or_default();
+    set_mode(Mode::Working, &title);
 }
 
 fn send_from(id: i32) {
@@ -1298,7 +1358,7 @@ fn hear(event: Hear) {
         voice::pending(true);
     }
     // Only after the sentence was given to the task, so that it does not act before.
-    let _over = (!matches!(event, Hear::Words(..) | Hear::Open)).then_some(Over);
+    let _over = (!matches!(event, Hear::Words(..) | Hear::Open | Hear::Snap)).then_some(Over);
     match event {
         Hear::Open => {
             with(|state| {
@@ -1384,6 +1444,13 @@ fn hear(event: Hear) {
             log(&if busy { format!("Você (voz), junto: {text}") } else { format!("Você (voz): {text}") });
             begin(&text, busy);
         }
+        Hear::Snap => {
+            let ready = with(|state| state.snap && state.drafted && !state.busy && state.card.is_none()) == Some(true);
+            if ready && !hands::noisy() {
+                log("Você: (estalo)");
+                submit("envie".into(), true, Instant::now());
+            }
+        }
         Hear::Nothing => {
             with(|state| {
                 state.caption = None;
@@ -1444,16 +1511,123 @@ fn say(text: &str) {
     if speak {
         let _ = with(|state| state.voice.send(text.into()));
     }
+    // What was done is seen on the screen already.
+    if matches!(text, "Pronto." | "Parado." | "Fechei." | "Fechei a aba.") {
+        return;
+    }
     let short: String = text.chars().take(420).collect();
-    if let Some(drawing) = look::answer(&short, scale) {
-        let (w, h) = ((drawing.width * scale) as i32, (drawing.height * scale) as i32);
-        let edge = (EDGE * scale) as i32;
-        let work = work_area(Some((bar.0, bar.1)));
-        let under = bar.1 + (look::BELOW * scale) as i32 - edge;
-        let y = if under + h - edge > work.bottom { bar.1 - (8.0 * scale) as i32 - h + edge } else { under };
-        drawing.canvas.present(window, bar.0 - w / 2, y);
+    let Some(drawing) = look::answer(&short, 0, scale) else { return };
+    let (w, h) = ((drawing.width * scale) as i32, (drawing.height * scale) as i32);
+    let edge = (EDGE * scale) as i32;
+    // A question in the middle of the work is beside what it is about.
+    let near = with(|s| s.at.filter(|_| s.busy && short.ends_with('?') && !s.on_line).map(|at| (at.0 as i32, at.1 as i32))).flatten();
+    let work = work_area(Some(near.unwrap_or(bar)));
+    let below = (with(|s| s.tall).unwrap_or(look::TALL) + 10.0) * scale;
+    let under = bar.1 + below as i32 - edge;
+    let corner = match near {
+        Some((x, y)) => ((x + (34.0 * scale) as i32 - edge).min(work.right - w + edge), (y + (34.0 * scale) as i32 - edge).min(work.bottom - h + edge)),
+        None => (bar.0 - w / 2, if under + h - edge > work.bottom { bar.1 - (8.0 * scale) as i32 - h + edge } else { under }),
+    };
+    drawing.canvas.present(window, corner.0, corner.1);
+    raise(window);
+    with(|state| {
+        state.answer_until = Some(Instant::now() + Duration::from_millis(5_000 + 75 * short.chars().count() as u64));
+        state.writing = Some((short, corner, Instant::now(), 0));
+    });
+}
+
+/// The answer appears as someone writes it.
+fn write_answer() {
+    let Some((window, text, corner, shown, scale)) = with(|state| {
+        let (text, corner, since, shown) = state.writing.as_mut()?;
+        let all = text.chars().count();
+        let now = if state.calm { all } else { (since.elapsed().as_millis() as usize * 95 / 1_000 + 1).min(all) };
+        if now == *shown {
+            return None;
+        }
+        *shown = now;
+        let work = (state.answer, text.clone(), *corner, now, state.scale);
+        if now == all {
+            state.writing = None;
+        }
+        Some(work)
+    })
+    .flatten() else {
+        return;
+    };
+    if let Some(drawing) = look::answer(&text, shown, scale) {
+        drawing.canvas.present(window, corner.0, corner.1);
+    }
+}
+
+// ---- Notes -------------------------------------------------------------------
+
+fn change_notes(change: impl FnOnce(&mut Vec<(Option<Rect>, String, bool)>)) {
+    let Some((window, notes, scale, home)) = with(|state| {
+        change(&mut state.notes);
+        let more = state.notes.len().saturating_sub(24);
+        state.notes.drain(..more);
+        state.notes_until = Some(Instant::now() + Duration::from_secs(600));
+        (state.board, state.notes.clone(), state.scale, state.home)
+    }) else {
+        return;
+    };
+    if notes.is_empty() {
+        // SAFETY: our own window.
+        let _ = unsafe { ShowWindow(window, SW_HIDE) };
+        return;
+    }
+    let at = notes.iter().rev().find_map(|(place, ..)| place.as_ref()).map(hands::center).unwrap_or(home);
+    let work = work_area(Some(at));
+    let unit = |value: i32| value as f32 / scale;
+    let screen = area(unit(work.left), unit(work.top), unit(work.right - work.left), unit(work.bottom - work.top));
+    let notes: Vec<look::Note> =
+        notes.into_iter().map(|(place, text, done)| look::Note { place: place.map(|r| area(unit(r.x), unit(r.y), r.width as f32 / scale, r.height as f32 / scale)), text, done }).collect();
+    if let Some(drawing) = look::board(screen, &notes, scale) {
+        drawing.canvas.present(window, work.left, work.top);
         raise(window);
-        with(|state| state.answer_until = Some(Instant::now() + Duration::from_millis(4_500 + 70 * short.chars().count() as u64)));
+        // The island stays above.
+        if let Some((shade, bar)) = with(|state| (state.shade, state.bar)).filter(|_| with(|state| state.hidden.is_none()) == Some(true)) {
+            raise(shade);
+            raise(bar);
+        }
+    }
+}
+
+fn check_note(text: &str) {
+    let wanted = normalize(text);
+    change_notes(|notes| {
+        if let Some(note) = notes.iter_mut().find(|(_, text, done)| !done && (normalize(text).contains(&wanted) || wanted.contains(&normalize(text)))) {
+            note.2 = true;
+        }
+    });
+}
+
+// ---- Tour --------------------------------------------------------------------
+
+const TOUR: [&str; 7] = [
+    "Oi! Eu fico aqui em cima. Com o microfone ligado, é só falar normalmente.",
+    "Começo antes de você terminar: \"abra o UOL e pesquise notícias do dia\".",
+    "Mude de ideia no meio: \"não, são só 7 dias\". Eu corrijo na hora.",
+    "Embaixo do meu ícone aparece o que estou fazendo. O quadradinho para tudo, e Esc duas vezes também.",
+    "Pergunte \"onde clico para filtrar?\" e eu marco na tela. \"Limpe a tela\" apaga as marcas.",
+    "Escreva uma mensagem comigo e diga \"envie\". Ou combine: \"toda vez que eu estalar os dedos, envie\".",
+    "Pagamento sempre espera o seu clique. É isso: o que vamos fazer?",
+];
+
+fn move_tour() {
+    let next = with(|state| {
+        let (step, time) = state.tour?;
+        if Instant::now() < time {
+            return None;
+        }
+        let text = TOUR.get(step);
+        state.tour = text.map(|text| (step + 1, Instant::now() + Duration::from_millis(3_200 + 45 * text.chars().count() as u64)));
+        text
+    })
+    .flatten();
+    if let Some(text) = next {
+        say(text);
     }
 }
 
@@ -1491,7 +1665,10 @@ fn draw_bar() {
     if !changed.0 {
         return;
     }
-    let Some(drawing) = look::bar(mode, &words, live, touch, phase, theme, scale) else { return };
+    let small = !touch.over && !touch.typing && !matches!(mode, Mode::Showing | Mode::Ended) && (live.on || mode != Mode::Idle);
+    let drawing = if small { look::compact(mode, &words, live, phase, theme, scale) } else { look::bar(mode, &words, live, touch, phase, theme, scale) };
+    let Some(drawing) = drawing else { return };
+    with(|state| state.tall = if small { look::COMPACT } else { look::TALL });
     let edge = (EDGE * scale) as i32;
     drawing.canvas.present(bar, place.0 - (drawing.width * scale) as i32 / 2, place.1 - edge);
     let corner = (place.0 - (drawing.width * scale) as i32 / 2, place.1 - edge, (drawing.width * scale) as i32);
@@ -1617,6 +1794,7 @@ fn hide_bar() {
         return;
     };
     close_entry();
+    change_notes(Vec::clear);
     if busy {
         stop();
     }
@@ -1650,7 +1828,7 @@ fn feel_mouse() {
         let mut at = POINT::default();
         // SAFETY: only reads where the mouse is.
         let known = unsafe { GetCursorPos(&raw mut at) }.is_ok();
-        let (near, tall) = (((EDGE - 12.0) * state.scale) as i32, ((look::TALL + 2.0 * EDGE) * state.scale) as i32);
+        let (near, tall) = (((EDGE - 12.0) * state.scale) as i32, ((if state.touch.over { look::COMPACT } else { state.tall } + 2.0 * EDGE) * state.scale) as i32);
         state.touch.over = known && state.hidden.is_none() && state.shaded.is_some_and(|(x, y, w)| at.x > x + near && at.x < x + w - near && at.y > y + near && at.y < y + tall - near);
     });
 }
@@ -1665,7 +1843,7 @@ fn point_at(place: &Rect, stays: Duration) {
         state.goal = (place.x as f32 + w / 2.0 + limit(w / 3.0, 60.0), place.y as f32 + h / 2.0 + limit(h / 5.0, 6.0));
         if state.at.is_none() {
             let bar = bar_place(state);
-            state.at = Some((bar.0 as f32, bar.1 as f32 + look::BELOW * state.scale));
+            state.at = Some((bar.0 as f32, bar.1 as f32 + (state.tall + 10.0) * state.scale));
         }
         state.leaves = Some(Instant::now() + stays);
         state.on_line = false;
@@ -1730,7 +1908,7 @@ fn open_card(request: Request) {
         step_aside(place);
         point_at(place, CARD_TIME);
     }
-    let text = CardText { what: &request.what, why: &request.why, always: request.always.as_deref(), seconds: CARD_TIME.as_secs(), focus: None };
+    let text = CardText { what: &request.what, why: &request.why, always: request.always.as_deref(), seconds: CARD_TIME.as_secs(), tab: !request.money, focus: None };
     let Some(drawing) = look::card(&text, scale) else {
         let _ = request.answer.send(Answer::No);
         return;
@@ -1759,6 +1937,7 @@ fn open_card(request: Request) {
     };
     drawing.canvas.present(window, corner.0, corner.1);
     raise(window);
+    hands::CARD.store(!request.money, Ordering::Relaxed);
     with(|state| state.card = Some(Card { window, parts: drawing.parts, shown: Instant::now(), seconds: CARD_TIME.as_secs(), focus: None, corner, request }));
     set_mode(Mode::Waiting, "Esperando você");
 }
@@ -1768,7 +1947,7 @@ fn card_corner(drawing: &Look, place: Option<&Rect>, scale: f32) -> (i32, i32) {
     let (w, h, edge) = ((drawing.width * scale) as i32, (drawing.height * scale) as i32, (EDGE * scale) as i32);
     let Some(place) = place else {
         let bar = with(|state| bar_place(state)).unwrap_or_default();
-        return (bar.0 - w / 2, bar.1 + (look::BELOW * scale) as i32 - edge);
+        return (bar.0 - w / 2, bar.1 + ((with(|state| state.tall).unwrap_or(look::TALL) + 10.0) * scale) as i32 - edge);
     };
     let goal = with(|state| state.goal).unwrap_or_default();
     let (gx, gy) = (goal.0 as i32, goal.1 as i32);
@@ -1792,7 +1971,7 @@ fn card_corner(drawing: &Look, place: Option<&Rect>, scale: f32) -> (i32, i32) {
 fn redraw_card() {
     let Some((window, drawing, corner)) = with(|state| {
         let card = state.card.as_ref()?;
-        let text = CardText { what: &card.request.what, why: &card.request.why, always: card.request.always.as_deref(), seconds: card.seconds, focus: card.focus };
+        let text = CardText { what: &card.request.what, why: &card.request.why, always: card.request.always.as_deref(), seconds: card.seconds, tab: !card.request.money, focus: card.focus };
         Some((card.window, look::card(&text, state.scale)?, card.corner))
     })
     .flatten() else {
@@ -1815,11 +1994,13 @@ fn permit(always: bool) {
 
 fn close_card(answer: Answer) {
     if let Some(card) = with(|state| state.card.take()).flatten() {
+        hands::CARD.store(false, Ordering::Relaxed);
         let _ = card.request.answer.send(answer);
         // SAFETY: our own window.
         let _ = unsafe { DestroyWindow(card.window) };
         with(|state| state.leaves = Some(Instant::now() + Duration::from_millis(1_400)));
-        set_mode(Mode::Working, "Trabalhando");
+        let title = with(|state| state.title.clone()).flatten();
+        set_mode(Mode::Working, title.as_deref().unwrap_or("Trabalhando"));
     }
 }
 
@@ -1950,7 +2131,10 @@ fn idle_words(state: &State) -> String {
     if !state.reading.is_empty() {
         return state.reading.clone();
     }
-    let words = if state.mic.is_some() { "Pode falar" } else { "Fale ou escreva" };
+    if state.mic.is_some() && state.snap && state.drafted {
+        return "Aguardando estalo para enviar".into();
+    }
+    let words = if state.mic.is_some() { "Ouvindo" } else { "Fale ou escreva" };
     if ALLOW_ALL.load(Ordering::Relaxed) { format!("{words} · tudo liberado") } else { words.into() }
 }
 
@@ -1990,6 +2174,10 @@ fn tick() {
         // A stop that came from Esc or from the mouse.
         after_stop();
     }
+    if hands::card_tab() && with(|state| state.card.as_ref().is_some_and(|card| !card.request.money && card.shown.elapsed() > Duration::from_millis(700))) == Some(true) {
+        log("Você: Tab, permitir uma vez");
+        close_card(Answer::Once);
+    }
     let events: Vec<ToWindow> = with(|state| state.events.try_iter().collect()).unwrap_or_default();
     events.into_iter().for_each(handle);
 
@@ -2020,6 +2208,12 @@ fn tick() {
             hide_lesson();
         }
     }
+    if with(|state| state.notes_until.is_some_and(|time| Instant::now() > time) && !state.busy) == Some(true) {
+        change_notes(Vec::clear);
+        with(|state| state.notes_until = None);
+    }
+    move_tour();
+    write_answer();
     move_pointer();
     feel_mouse();
     draw_bar();
@@ -2057,7 +2251,10 @@ fn handle(event: ToWindow) {
             let mode = with(|state| state.mode).unwrap_or(Mode::Working);
             // The drawing on the screen and the card say more than the status.
             if !matches!(mode, Mode::Showing | Mode::Waiting | Mode::Ended) {
-                set_mode(Mode::Working, text.trim_end_matches('…'));
+                // The island says what it is about; each step is in the panel.
+                let title = with(|state| state.title.clone().filter(|_| state.busy)).flatten();
+                let step = text.starts_with("Baixando") || text.starts_with("Em pausa");
+                set_mode(Mode::Working, title.as_deref().filter(|_| !step).unwrap_or(text.trim_end_matches('…')));
             }
         }
         ToWindow::Say(text) => {
@@ -2078,7 +2275,8 @@ fn handle(event: ToWindow) {
                     }
                     // The microphone is open: ready at once for the next request.
                     _ if with(|state| state.mic.is_some()) == Some(true) => {
-                        set_mode(Mode::Idle, "Pode falar");
+                        let words = with(|state| idle_words(state)).unwrap_or_default();
+                        set_mode(Mode::Idle, &words);
                         with(|state| state.away = false);
                     }
                     _ => set_mode(Mode::Ended, "Pronto"),
@@ -2092,6 +2290,19 @@ fn handle(event: ToWindow) {
         ToWindow::Mark(place) => point_at(&place, Duration::from_millis(1_600)),
         ToWindow::Show(place, text) => show_lesson(&place, &text),
         ToWindow::Aside(place) => step_aside(&place),
+        ToWindow::Note(place, text) => {
+            log(&format!("Anotação: {text}"));
+            change_notes(|notes| notes.push((place, text, false)));
+        }
+        ToWindow::Check(text) => check_note(&text),
+        ToWindow::Wipe => change_notes(Vec::clear),
+        ToWindow::Title(text) => {
+            with(|state| state.title = Some(text.clone()));
+            if with(|state| state.mode) == Some(Mode::Working) {
+                set_mode(Mode::Working, &text);
+            }
+        }
+        ToWindow::Drafted(yes) => with(|state| state.drafted = yes).unwrap_or_default(),
     }
 }
 

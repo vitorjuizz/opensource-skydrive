@@ -143,6 +143,16 @@ impl Desktop for Room {
     fn picture(&mut self, _: &WindowRef) -> Option<assistente::agent::Picture> {
         self.eyes.then(|| assistente::agent::Picture { file: "nada.jpg".into(), left: 0, top: 0, scale: 0.5, width: 700, height: 400 })
     }
+    fn note(&mut self, place: Option<&Rect>, text: &str) {
+        self.log.push(format!("nota {text} {}", place.map_or(-1, |r| r.x)));
+    }
+    fn check(&mut self, text: &str) {
+        self.log.push(format!("feito {text}"));
+    }
+    fn table(&mut self, o: &Observation, cell: &str, text: &str) -> Result<(), String> {
+        self.log.push(format!("tabela em {} {cell}: {text}", o.window.id));
+        Ok(())
+    }
     fn copy_text(&mut self, text: &str) -> Result<(), String> {
         self.copied = Some(text.into());
         Ok(())
@@ -194,6 +204,7 @@ struct Someone {
     speaks: std::cell::Cell<u32>,
     free: bool,
     money: u32,
+    titles: Vec<String>,
 }
 impl Person for Someone {
     fn status(&mut self, _: &str) {}
@@ -208,6 +219,9 @@ impl Person for Someone {
         assert!(!question.money || question.always.is_none());
         self.asked.push(question.what.into());
         if self.answers.is_empty() { Answer::No } else { self.answers.remove(0) }
+    }
+    fn title(&mut self, text: &str) {
+        self.titles.push(text.into());
     }
     fn free(&self) -> bool {
         self.free
@@ -598,4 +612,43 @@ fn with_everything_allowed_only_a_payment_asks_every_time() {
         click(&mut room, &mut person, name);
     }
     assert!(room.log.len() == 3 && person.asked.is_empty());
+}
+
+#[test]
+fn notes_on_the_screen_and_a_whole_table_in_one_step() {
+    let mut room = room();
+    let mut person = Someone { answers: vec![Answer::Once; 2], ..Someone::default() };
+    let answer = r#"{"titulo":"Planilha da viagem","fala":"","fim":true,"acoes":[{"tipo":"anotar","texto":"Montar a tabela"},{"tipo":"anotar","alvo":"e1","texto":"Aqui"},{"tipo":"tabela","nome":"A1","texto":"Item\tValor\nHotel\t2100"},{"tipo":"concluir","texto":"Montar a tabela"}]}"#;
+    let mut mind = Script(vec![answer], vec![]);
+    let stop = StopSignal::default();
+    let mut task = Task::new(&mut room, &mut person, &stop, 0, false);
+    task.run("simule uma viagem nessa planilha, por favor", Some(&mut mind));
+    assert_eq!(task.calls, 1);
+    assert_eq!(room.log, ["nota Montar a tabela -1", "nota Aqui 0", "tabela em 3 A1: Item\tValor\nHotel\t2100", "feito Montar a tabela"]);
+    assert!(person.asked[0].starts_with("Preencher a planilha a partir de A1") && person.asked.len() == 2, "{:?}", person.asked);
+    assert_eq!(person.titles, ["Planilha da viagem"]);
+}
+
+#[test]
+fn a_message_waits_for_the_word_that_sends_it() {
+    let mut room = Room { chat: true, ..room() };
+    let mut person = Someone { answers: vec![Answer::Once; 4], ..Someone::default() };
+    let stop = StopSignal::default();
+    let mut task = Task::new(&mut room, &mut person, &stop, 0, false);
+    task.run("escreva oi, tudo bem? no campo Digite uma mensagem", None);
+    let draft = task.draft.take();
+    assert_eq!(draft.as_ref().map(|(window, field)| (window.handle, field.as_str())), Some((1, "Digite uma mensagem")));
+    assert!(!room.log.iter().any(|line| line.contains("enter")), "{:?}", room.log);
+    // The field is empty now: someone sent it or erased it.
+    let mut task = Task::new(&mut room, &mut person, &stop, 0, false);
+    task.draft = draft.clone();
+    task.run("envie", None);
+    assert!(!room.log.iter().any(|line| line.contains("enter")), "{:?}", room.log);
+    room.draft = Some("oi, tudo bem?".into());
+    let mut task = Task::new(&mut room, &mut person, &stop, 0, false);
+    task.draft = draft;
+    task.run("pode enviar", None);
+    assert_eq!((task.calls, task.draft.is_none()), (0, true));
+    assert_eq!(room.log.iter().filter(|line| line.contains("enter")).count(), 1, "{:?}", room.log);
+    assert_eq!(person.said.last().map(String::as_str), Some("Enviei."));
 }

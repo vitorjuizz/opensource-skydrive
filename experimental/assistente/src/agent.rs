@@ -141,6 +141,14 @@ pub trait Desktop {
     fn enter_behind(&mut self, _: &WindowRef) -> Result<(), Hand> {
         Err(Hand::Needed(String::new()))
     }
+    /// Puts a table in the sheet that is open, from a cell.
+    fn table(&mut self, _: &Observation, _: &str, _: &str) -> Result<(), String> {
+        Err("não consigo preencher planilhas aqui".into())
+    }
+    /// Notes on the screen: a new one, one that is done, or none.
+    fn note(&mut self, _: Option<&Rect>, _: &str) {}
+    fn check(&mut self, _: &str) {}
+    fn wipe(&mut self) {}
     /// Gives back the window and the place of the mouse that a step borrowed.
     fn give_back(&mut self) {}
     fn copy_text(&mut self, _: &str) -> Result<(), String> {
@@ -196,6 +204,8 @@ pub trait Desktop {
 pub trait Person {
     fn status(&mut self, text: &str);
     fn say(&mut self, text: &str);
+    /// The whole request in a few words.
+    fn title(&mut self, _: &str) {}
     /// Anything but `No` only after a physical click on the card.
     fn allows(&mut self, question: &Question) -> Answer;
     /// Everything is allowed, but money and passwords.
@@ -343,6 +353,8 @@ pub struct Task<'a> {
     /// What was done, for the next requests.
     pub did: Vec<String>,
     pub worked: Option<Window>,
+    /// A message that was written and not sent: its window and its field.
+    pub draft: Option<(Window, String)>,
     behind: bool,
     /// "Use o perfil X": the next tasks begin there too.
     pub stay: bool,
@@ -428,6 +440,7 @@ impl<'a> Task<'a> {
             closing: None,
             did: Vec::new(),
             worked: None,
+            draft: None,
             chosen: None,
             swap: None,
             typed_in: None,
@@ -853,6 +866,11 @@ impl<'a> Task<'a> {
                 }
                 Ok(if said.is_empty() { Local::Model } else { Local::Done(said.join(". ")) })
             }
+            Command::Wipe => {
+                self.desktop.wipe();
+                Ok(Local::Quiet)
+            }
+            Command::Send => self.send_draft(),
             Command::Sound(sound) => {
                 self.arrange("Mexer no som".into(), |desktop| desktop.sound(*sound))?;
                 Ok(Local::Quiet)
@@ -1216,6 +1234,9 @@ impl<'a> Task<'a> {
             if empty && plan.say.is_empty() && local::orders(&text) && self.did.is_empty() {
                 return self.person.say("Não entendi o que fazer nessa tela. Diga de outro jeito, ou o nome do que devo clicar.");
             }
+            if !plan.title.is_empty() {
+                self.person.title(&plan.title);
+            }
             if !plan.say.is_empty() {
                 self.person.say(&plan.say);
             }
@@ -1249,6 +1270,27 @@ impl<'a> Task<'a> {
             }
         }
         self.person.say("Parei: esse pedido passou do limite de passos.");
+    }
+
+    /// "Envie": the message that the assistant left ready, and nothing else.
+    fn send_draft(&mut self) -> Result<Local, Local> {
+        let Some((window, field)) = self.draft.clone() else { return Ok(Local::Model) };
+        self.target = Some(window);
+        let Some(observation) = self.look().0 else { return Ok(Local::Model) };
+        let ready = observation.elements.iter().position(|e| e.name == field).is_some_and(|index| self.desktop.written(&observation, index).is_some_and(|text| !text.is_empty()));
+        if !ready {
+            self.draft = None;
+            return Ok(Local::Model);
+        }
+        self.typed_in = Some(field);
+        Ok(match self.step(&Action::Key("enter".into()), Some(&observation)) {
+            Outcome::Done | Outcome::Changed => {
+                self.draft = None;
+                Local::Done("Enviei.".into())
+            }
+            Outcome::Failed(why) if !self.stopped() => Local::Refused(format!("Não enviei: {why}.")),
+            other => self.local(other),
+        })
     }
 
     /// One action of the model, with the rules and the card.
@@ -1301,6 +1343,7 @@ impl<'a> Task<'a> {
                 Action::CopyLink(target) => target.is_none(),
                 Action::Click { target, .. } => known(target) == Some(true),
                 Action::Type { .. } | Action::Show { .. } => false,
+                Action::Note { target, .. } => target.is_empty(),
                 _ => true,
             };
             if !free {
@@ -1313,7 +1356,7 @@ impl<'a> Task<'a> {
         }
         // A place of the picture: the control that is there, or only the place.
         let spot = match action {
-            Action::Click { target, .. } | Action::Type { target, .. } => self.around.picture.as_ref().and_then(|picture| picture.screen(target)),
+            Action::Click { target, .. } | Action::Type { target, .. } | Action::Note { target, .. } => self.around.picture.as_ref().and_then(|picture| picture.screen(target)),
             _ => None,
         };
         let spot = spot.and_then(|(x, y)| {
@@ -1342,6 +1385,7 @@ impl<'a> Task<'a> {
                 }
             }
             Action::Click { double, .. } if spot.is_some() => spot.map(|target| Action::Click { target, double: *double }),
+            Action::Note { text, .. } if spot.is_some() => spot.map(|target| Action::Note { target, text: text.clone() }),
             Action::Type { text, .. } if spot.is_some() => spot.map(|target| Action::Type { target, text: text.clone() }),
             Action::Paste { target, text } if target.is_empty() => {
                 let field = run.observation.as_ref().and_then(local::paste_field);
@@ -1419,14 +1463,14 @@ impl<'a> Task<'a> {
 
     fn element(&self, action: &Action, observation: Option<&Observation>) -> Option<usize> {
         let target = match action {
-            Action::Click { target, .. } | Action::Type { target, .. } => target.strip_prefix('#'),
+            Action::Click { target, .. } | Action::Type { target, .. } | Action::Note { target, .. } => target.strip_prefix('#'),
             _ => None,
         };
         if let Some(index) = target {
             return index.parse().ok().filter(|index| observation.is_some_and(|o| *index < o.elements.len()));
         }
         match action {
-            Action::Click { target, .. } | Action::Type { target, .. } | Action::Paste { target, .. } | Action::CopyLink(Some(target)) | Action::Show { target, .. } => {
+            Action::Click { target, .. } | Action::Type { target, .. } | Action::Paste { target, .. } | Action::CopyLink(Some(target)) | Action::Show { target, .. } | Action::Note { target, .. } => {
                 plan::index_of(target, observation?.elements.len())
             }
             _ => None,
@@ -1600,6 +1644,21 @@ impl<'a> Task<'a> {
         let seen = || observation.ok_or("nenhuma janela na frente");
         match action {
             Action::Look | Action::Wait | Action::ReadText(_) => {}
+            Action::Note { target, text } => {
+                let place = index.and_then(|index| observation?.elements.get(index)).map(|e| e.bounds.clone());
+                if place.is_none() && !target.is_empty() {
+                    return Err("esse controle não está na tela".into());
+                }
+                self.desktop.note(place.as_ref(), text);
+            }
+            Action::Check(text) => self.desktop.check(text),
+            Action::Wipe => self.desktop.wipe(),
+            Action::Table { cell, text } => {
+                let seen = seen()?;
+                self.may_take(&seen.window)?;
+                self.desktop.table(seen, cell, text)?;
+                return Ok(true);
+            }
             Action::Print => {
                 let said = self.desktop.print()?;
                 self.person.say(&said);
@@ -1783,6 +1842,10 @@ impl<'a> Task<'a> {
                     }
                 }
                 self.typed_in = Some(seen.elements[index].name.clone());
+                if guard::is_chat(&seen.elements[index].name) {
+                    let window = self.target.clone().or_else(|| self.desktop.windows().into_iter().find(|w| w.title == seen.window.title && w.process.eq_ignore_ascii_case(&seen.window.process)));
+                    self.draft = window.map(|window| (window, seen.elements[index].name.clone()));
+                }
                 if guard::is_search(&seen.elements[index].name) {
                     self.desktop.results();
                 }

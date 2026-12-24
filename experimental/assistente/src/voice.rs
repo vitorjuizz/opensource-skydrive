@@ -44,6 +44,44 @@ pub struct Stream {
     pub samples: Vec<i16>,
 }
 
+/// Finds a snap of the fingers: short, sharp and alone. A voice lasts longer, and a
+/// knock on the desk is deeper.
+#[derive(Default)]
+pub struct Snaps {
+    /// Loudness and sharpness of each piece of 5 ms, the newest at the end.
+    past: VecDeque<(f32, f32)>,
+    rest: u32,
+}
+
+impl Snaps {
+    pub fn push(&mut self, block: &[i16]) -> bool {
+        const PIECE: usize = RATE as usize / 200;
+        const BEFORE: usize = 24;
+        const AFTER: usize = 14;
+        let mut found = false;
+        for piece in block.chunks_exact(PIECE) {
+            let mean = |sum: f32| (sum / PIECE as f32).sqrt();
+            let loud = mean(piece.iter().map(|s| f32::from(*s).powi(2)).sum());
+            let sharp = mean(piece.windows(2).map(|pair| (f32::from(pair[1]) - f32::from(pair[0])).powi(2)).sum()) / loud.max(1.0);
+            self.past.push_back((loud, sharp));
+            self.rest = self.rest.saturating_sub(1);
+            if self.past.len() <= BEFORE + AFTER {
+                continue;
+            }
+            self.past.pop_front();
+            let (peak, edge) = self.past[BEFORE];
+            let most = |list: std::ops::Range<usize>| list.map(|at| self.past[at].0).fold(0.0, f32::max);
+            let quiet = most(0..BEFORE - 2);
+            // Loud against what came before, gone in a moment, and full of high sound.
+            if self.rest == 0 && peak > 2_500.0 && peak > quiet * 7.0 && peak >= most(BEFORE + 1..BEFORE + 4) && most(BEFORE + 9..BEFORE + AFTER) < peak * 0.18 && edge > 0.75 {
+                found = true;
+                self.rest = 160;
+            }
+        }
+        found
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     Quiet,
@@ -259,6 +297,8 @@ pub enum Hear {
     Sentence(String),
     /// The sound had no words.
     Nothing,
+    /// A snap of the fingers or a clap.
+    Snap,
     /// The voice of ChatGPT does not work now, and why.
     NoCall(String),
     Failed(String),
@@ -586,7 +626,14 @@ pub fn open_call(folder: PathBuf, on: Arc<AtomicBool>, tell: impl Fn(Hear) + Sen
     let (send, blocks) = std::sync::mpsc::channel();
     let (mine, say) = (on.clone(), tell.clone());
     std::thread::spawn(move || {
-        if let Err(error) = microphone(&mine, |block| drop(send.send(block.to_vec()))) {
+        let mut snaps = Snaps::default();
+        let listen = |block: &[i16]| {
+            if snaps.push(block) {
+                say(Hear::Snap);
+            }
+            drop(send.send(block.to_vec()));
+        };
+        if let Err(error) = microphone(&mine, listen) {
             say(Hear::Failed(error));
         }
     });
@@ -607,8 +654,12 @@ pub fn open_microphone(program: PathBuf, folder: PathBuf, on: Arc<AtomicBool>, t
         };
         let mut recognizer = Recognizer::start(quick, careful, tell.clone());
         let mut stream = Stream::default();
+        let mut snaps = Snaps::default();
         tell(Hear::Open);
         let result = microphone(&on, |block| {
+            if snaps.push(block) {
+                tell(Hear::Snap);
+            }
             let step = stream.push(block);
             recognizer.follow(step, &stream);
         });
@@ -671,6 +722,35 @@ mod tests {
             assert_eq!(after.last(), Some(&Step::Ended));
             assert!((28..=36).contains(&(s.samples.len() / BLOCK)), "{}", s.samples.len() / BLOCK);
         }
+    }
+
+    #[test]
+    fn a_snap_is_not_a_voice_nor_a_knock() {
+        // Noise that fades, with more or less high sound.
+        let mut seed = 7_u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) as f32 / 32_768.0 - 1.0
+        };
+        let mut hit = |fade: f32, smooth: usize| -> Vec<i16> {
+            let mut sound: Vec<f32> = (0..16_000).map(|_| noise() * 60.0).collect();
+            let raw: Vec<f32> = (0..6_000).map(|n| noise() * 24_000.0 * (-(n as f32) / fade).exp()).collect();
+            for n in 0..6_000_usize {
+                let from = n.saturating_sub(smooth);
+                sound[5_000 + n] += raw[from..=n].iter().sum::<f32>() / (n - from + 1) as f32 * (1.0 + smooth as f32).sqrt();
+            }
+            sound.into_iter().map(|s| s.clamp(-32_000.0, 32_000.0) as i16).collect()
+        };
+        let count = |sound: &[i16]| {
+            let mut snaps = Snaps::default();
+            sound.chunks(BLOCK).filter(|block| snaps.push(block)).count()
+        };
+        assert_eq!(count(&hit(120.0, 0)), 1, "a snap");
+        assert_eq!(count(&hit(120.0, 40)), 0, "a knock is deep");
+        assert_eq!(count(&hit(2_500.0, 0)), 0, "a hiss lasts");
+        let voice: Vec<i16> = (0..32_000).map(|n| ((n as f32 * 0.09).sin() * 9_000.0 * ((n as f32 / 3_000.0).sin().abs())) as i16).collect();
+        assert_eq!(count(&voice), 0, "a voice");
+        assert_eq!(count(&vec![0; 32_000]), 0);
     }
 
     #[test]

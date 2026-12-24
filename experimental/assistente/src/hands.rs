@@ -22,6 +22,9 @@ pub static SPEED: AtomicI32 = AtomicI32::new(1);
 static MOVED: AtomicI32 = AtomicI32::new(0);
 static LAST_X: AtomicI32 = AtomicI32::new(0);
 static LAST_Y: AtomicI32 = AtomicI32::new(0);
+/// A card is waiting: Tab answers it, and does not reach the program below.
+pub static CARD: AtomicBool = AtomicBool::new(false);
+static CARD_TAB: AtomicBool = AtomicBool::new(false);
 static LAST_ESC: AtomicU64 = AtomicU64::new(0);
 /// Last physical release of the left button and last physical Enter or Space.
 static CLICK: Mutex<Option<(Instant, i32, i32)>> = Mutex::new(None);
@@ -57,6 +60,10 @@ unsafe extern "system" fn keyboard(code: i32, message: WPARAM, data: LPARAM) -> 
                 if let Ok(mut press) = PRESS.try_lock() {
                     *press = Some(Instant::now());
                 }
+            }
+            if vk == VK_TAB.0 && CARD.load(Ordering::Relaxed) && !typing_within(1_500) {
+                CARD_TAB.store(true, Ordering::Relaxed);
+                return LRESULT(1);
             }
             TOUCH.store(key.time.into(), Ordering::Relaxed);
             TYPED.store(u64::from(key.time) + 1, Ordering::Relaxed);
@@ -148,12 +155,26 @@ pub fn pace(ms: u64) -> u64 {
     }
 }
 
+/// The hand of the person pressed Tab for the card.
+pub fn card_tab() -> bool {
+    CARD_TAB.swap(false, Ordering::Relaxed)
+}
+
+/// A key or a click also makes a short sound.
+pub fn noisy() -> bool {
+    typing_within(400) || last_click().is_some_and(|(age, _, _)| age < Duration::from_millis(400))
+}
+
 /// The person wrote something a moment ago.
 pub fn typing() -> bool {
+    typing_within(4_000)
+}
+
+fn typing_within(ms: u32) -> bool {
     let last = TYPED.load(Ordering::Relaxed);
     // SAFETY: only reads the clock that the hooks use.
     let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
-    last != 0 && now.wrapping_sub((last - 1) as u32) < 4_000
+    last != 0 && now.wrapping_sub((last - 1) as u32) < ms
 }
 
 /// Lets the next window come to the front: Windows allows it only to who gave the

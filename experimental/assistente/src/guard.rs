@@ -137,6 +137,7 @@ fn words(name: &str) -> (bool, bool, bool) {
 /// click, or it is a password and stays with the person.
 pub fn judge_free(action: &Action, element: Option<&AccessibleElement>, window: Option<&WindowRef>, typed_in: Option<&str>) -> Verdict {
     match action {
+        Action::Note { .. } => return Go,
         Action::OpenSite(address) => return if plain_site(address) { Go } else { Never("só abro endereços https") },
         Action::OpenApp(name) if scope::is_excluded(name) || has(name, &VAULTS) => return Never("esse programa guarda senhas"),
         _ => {}
@@ -165,6 +166,13 @@ pub fn judge_free(action: &Action, element: Option<&AccessibleElement>, window: 
                 Go
             } else {
                 Never("só escrevo em campo de texto")
+            }
+        }
+        (Action::Table { text, .. }, _, _) => {
+            if has_card(text) {
+                Never("número de cartão é só você quem digita")
+            } else {
+                Go
             }
         }
         (Action::Key(keys), _, _) if keys.contains("enter") || keys == "espaco" => {
@@ -212,9 +220,12 @@ pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Optio
         | Action::MoveTo { .. }
         | Action::SwitchWindow(_)
         | Action::Print
+        | Action::Check(_)
+        | Action::Wipe
         | Action::ReadText(_) => {
             return Go;
         }
+        Action::Note { .. } => return Go,
         Action::OpenItem(_) => return Ask("abre o que o ícone indica, e pode ser qualquer programa"),
         Action::OpenApp(name) => {
             return if scope::is_excluded(name) || has(name, &BANKS) || has(name, &VAULTS) {
@@ -237,6 +248,13 @@ pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Optio
     }
     let risky = risky_program(&window.process);
     match action {
+        Action::Table { text, .. } => {
+            if has_card(text) {
+                Never("o texto tem um número de cartão")
+            } else {
+                Ask("escreve por cima do que estiver nas células")
+            }
+        }
         Action::Scroll { .. } | Action::CopyLink(None) => Go,
         Action::CopyLink(Some(_)) => match element {
             Some(element) if element.name == PROTECTED => Never(LOGIN),
@@ -441,6 +459,10 @@ pub fn describe(action: &Action, element: Option<&AccessibleElement>, window: Op
         Action::Print => "Tirar um print da tela".into(),
         Action::ReadText(name) if name.is_empty() => "Ler o texto inteiro da janela".into(),
         Action::ReadText(name) => format!("Ler o arquivo \"{}\"", clean(name)),
+        Action::Note { text, .. } => format!("Anotar na tela: {}", clean(text)),
+        Action::Check(text) => format!("Marcar como feito: {}", clean(text)),
+        Action::Wipe => "Apagar as anotações da tela".into(),
+        Action::Table { cell, text } => format!("Preencher a planilha{}: {}", if cell.is_empty() { String::new() } else { format!(" a partir de {cell}") }, clean(&text.replace(['\t', '\n'], " · "))),
         Action::OpenItem(name) => format!("Abrir \"{}\" da área de trabalho", clean(name)),
         Action::CopyText(text) => format!("Copiar \"{}\"", clean(text)),
         Action::CloseTab(name) if name.is_empty() => format!("Fechar a aba que está à vista{place}"),

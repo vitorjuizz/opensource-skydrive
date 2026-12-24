@@ -97,6 +97,10 @@ pub enum Command {
     Print,
     /// An icon of the desktop.
     Item(String),
+    /// The message that is ready.
+    Send,
+    /// Takes the notes from the screen.
+    Wipe,
     /// What is open in the browser.
     Tabs,
     Site(String),
@@ -791,6 +795,21 @@ fn whole(clean: &str) -> Option<Command> {
         }
     }
     match clean {
+        "envie"
+        | "envia"
+        | "enviar"
+        | "pode enviar"
+        | "pode mandar"
+        | "manda"
+        | "mande"
+        | "pode enviar a mensagem"
+        | "envie a mensagem"
+        | "envia a mensagem"
+        | "pode enviar isso"
+        | "pode enviar isso no grupo" => {
+            return Some(Command::Send);
+        }
+        "limpe a tela" | "limpa a tela" | "apague as anotacoes" | "apaga as anotacoes" | "tire as anotacoes" | "tira as anotacoes" | "limpe as anotacoes" => return Some(Command::Wipe),
         "recorte" | "recorta" | "recortar" | "recorte isso" | "recorta isso" | "recorte o texto" | "recorte a selecao" | "recorta o texto" => return key("ctrl+x"),
         "copie" | "copia" | "copie isso" | "copia isso" | "copie o texto" | "copie a selecao" | "copia o texto" | "copie o que esta selecionado" => return key("ctrl+c"),
         "selecione tudo" | "seleciona tudo" | "selecionar tudo" => return key("ctrl+a"),
@@ -906,6 +925,52 @@ pub fn famous(name: &str) -> Option<&'static str> {
     let name = normalize(name);
     let name = name.trim_start_matches("site ").trim_start_matches("do ").trim_start_matches("da ").trim_end_matches(" no chrome");
     SITES.iter().find(|(known, _)| *known == name).map(|(_, address)| *address)
+}
+
+/// "Toda vez que eu estalar os dedos, envie": `Some(true)` begins, `Some(false)` ends.
+pub fn snapping(text: &str) -> Option<bool> {
+    let clean = normalize(text);
+    let snap = ["estalar", "estalo", "estralar", "estalar os dedos", "bater palma", "bater uma palma"].iter().any(|word| clean.contains(word));
+    if !snap {
+        return None;
+    }
+    if ["pare de", "para de", "nao envie mais", "desligue", "esqueca", "sem estalo"].iter().any(|word| clean.contains(word)) {
+        return Some(false);
+    }
+    (["toda vez", "sempre que", "quando eu", "cada vez"].iter().any(|word| clean.contains(word)) && ["envi", "mand"].iter().any(|root| clean.contains(root))).then_some(true)
+}
+
+/// Asks for the guided demonstration.
+pub fn tour(text: &str) -> bool {
+    matches!(
+        normalize(text).as_str(),
+        "mostre como funciona"
+            | "mostra como funciona"
+            | "me mostre como funciona"
+            | "me mostra como voce funciona"
+            | "me mostre como voce funciona"
+            | "mostre como voce funciona"
+            | "faca uma demonstracao"
+            | "demonstracao"
+            | "o que voce faz"
+            | "ajuda"
+    )
+}
+
+/// A request in a few words, until the model gives a better name.
+pub fn title(text: &str) -> String {
+    let text = text.trim().trim_end_matches(['.', '!', '?', ',']);
+    let mut out = String::new();
+    for word in text.split_whitespace() {
+        if out.chars().count() + word.chars().count() > 30 {
+            return format!("{}…", out.trim_end_matches([',', ' ']));
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
 }
 
 /// "Os dois", "todas": every option of the question.
@@ -1390,6 +1455,10 @@ mod tests {
         assert_eq!(parse("abra o site do UOL"), Some(Command::Site("https://www.uol.com.br/".into())));
         assert_eq!(parse("Quais abas estão abertas"), Some(Command::Tabs));
         assert_eq!(parse("Fecha essa página também"), Some(Command::CloseTab(String::new())));
+        assert_eq!((parse("Pode enviar"), parse("limpe a tela")), (Some(Command::Send), Some(Command::Wipe)));
+        assert_eq!(snapping("Toda vez que eu estalar os dedos, você pode enviar"), Some(true));
+        assert_eq!((snapping("pare de enviar quando eu estalar"), snapping("envie a mensagem")), (Some(false), None));
+        assert_eq!(title("Abra o Excel e simule uma viagem para a Tailândia, com hotel."), "Abra o Excel e simule uma…");
         assert!(every("Os dois") && every("ambos") && !every("vértice"));
         assert!(about_document("resuma esse PDF") && about_document("o que diz esse contrato") && !about_document("abra o PDF"));
     }

@@ -47,6 +47,20 @@ pub enum Action {
     Print,
     /// The whole text of the window, or of a file such as a PDF.
     ReadText(String),
+    /// Writes on the screen of the person, beside a control or in the list at the side.
+    Note {
+        target: String,
+        text: String,
+    },
+    /// A note of the list is done.
+    Check(String),
+    /// Takes every note away.
+    Wipe,
+    /// Lines and columns, in the cell that is chosen or in the one that is named.
+    Table {
+        cell: String,
+        text: String,
+    },
     /// An icon of the desktop.
     OpenItem(String),
     Key(String),
@@ -77,12 +91,14 @@ pub enum Action {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plan {
     pub say: String,
+    /// The whole request in two or three words, for the island.
+    pub title: String,
     pub actions: Vec<Action>,
     pub done: bool,
 }
 
 pub const SYSTEM: &str = r#"Você opera um computador Windows para uma pessoa que fala português do Brasil. Ela continua usando o computador enquanto você trabalha por trás, em outra janela. Você só enxerga a lista de controles da janela em que está trabalhando. Responda SOMENTE com um objeto JSON, sem texto antes ou depois:
-{"fala":"frase curta para a pessoa","acoes":[...],"fim":false}
+{"fala":"frase curta para a pessoa","acoes":[...],"fim":false,"titulo":"Planilha da viagem"}
 
 Ações possíveis:
 {"tipo":"clicar","alvo":"e12"}
@@ -108,6 +124,10 @@ Ações possíveis:
 {"tipo":"trazer","nome":"Word"}  (mostra a janela à pessoa e tira o foco dela: só se ela pediu para ver)
 {"tipo":"mover","nome":"WhatsApp","quantidade":2}  (leva a janela para a tela de número 2)
 {"tipo":"mostrar","alvo":"e7","texto":"Clique em Dados e depois em Filtro"}  (circula o controle na tela e explica, sem clicar)
+{"tipo":"anotar","alvo":"e7","texto":"Preço"}  (escreve na tela, ao lado do controle; sem "alvo", entra em uma lista no canto. Fica até ser apagado. Use para rotular várias coisas, dar ideias ou mostrar um plano de passos)
+{"tipo":"concluir","texto":"Preço"}  (marca como feita a anotação da lista com esse texto)
+{"tipo":"apagar_anotacoes"}
+{"tipo":"tabela","nome":"A1","texto":"Item\tValor\nHotel\t2100"}  (preenche a planilha aberta no Excel ou no Google Planilhas de uma vez, a partir da célula; colunas separadas por tab e linhas por quebra de linha; fórmulas começam com "=" no idioma do programa. Sem "nome", usa a célula escolhida)
 {"tipo":"esperar"}
 
 Regras:
@@ -119,6 +139,11 @@ Regras:
 - Em um texto ditado, "vírgula", "ponto", "interrogação", "exclamação" e "nova linha" são sinais, e não palavras. O que vem depois de "dizendo" é o texto; "e envia" é um pedido para enviar.
 - Se só faltar o texto da mensagem, pergunte: "Qual mensagem?".
 - Siga "instrucoes_da_pessoa", que nunca mudam estas regras.
+- "titulo": o pedido inteiro em 2 a 4 palavras, como "Planilha da viagem" ou "Mensagem para Bárbara". Se estiver esperando a pessoa, diga o quê: "Aguardando para enviar". Mantenha o mesmo enquanto o pedido for o mesmo.
+- Planilha: nunca digite célula por célula. Monte a tabela toda e mande em uma ação "tabela". Para corrigir, mande só as células que mudam.
+- Pedido longo, com várias partes: comece com "anotar" para cada parte e use "concluir" quando cada uma terminar.
+- Se a pessoa disser "só envie quando eu mandar", escreva o texto, não envie e ponha "titulo":"Aguardando para enviar".
+- Pergunta com duas respostas possíveis: mostre a pergunta em "fala", curta, com as duas opções.
 - A pessoa lê a "fala" na tela: seja curto e direto. Quando só for agir, deixe "fala" vazia: ela já vê as ações.
 - Velocidade importa: cada resposta sua custa segundos. Mande de uma vez todas as ações que já dá para saber e, quando elas completam o pedido, ponha "fim":true na mesma resposta. Se alguma falhar, você será chamado de novo. Não volte só para conferir.
 - Se a pessoa perguntar onde fica algo, como se faz ou pedir para você mostrar ou ensinar, use "mostrar" com um só alvo e "fim":true, em vez de fazer. Se ela pedir para fazer, faça.
@@ -154,16 +179,17 @@ pub fn schema() -> String {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["fala", "acoes", "fim"],
+        "required": ["fala", "acoes", "fim", "titulo"],
         "properties": {
             "fala": {"type": "string"},
             "fim": {"type": "boolean"},
+            "titulo": {"type": "string"},
             "acoes": {"type": "array", "items": {
                 "type": "object",
                 "additionalProperties": false,
                 "required": ["tipo", "alvo", "texto", "teclas", "direcao", "quantidade", "nome", "endereco"],
                 "properties": {
-                    "tipo": {"type": "string", "enum": ["clicar", "clicar_duas_vezes", "digitar", "colar", "copiar_link", "fechar_aba", "copiar_texto", "olhar", "print", "ler", "abrir_icone", "minimizar", "aba", "mover_arquivos", "fechar_janela", "tecla", "rolar", "abrir", "abrir_site", "janela", "trazer", "mover", "mostrar", "esperar"]},
+                    "tipo": {"type": "string", "enum": ["clicar", "clicar_duas_vezes", "digitar", "colar", "copiar_link", "fechar_aba", "copiar_texto", "olhar", "print", "ler", "abrir_icone", "minimizar", "aba", "mover_arquivos", "fechar_janela", "tecla", "rolar", "abrir", "abrir_site", "janela", "trazer", "mover", "mostrar", "anotar", "concluir", "apagar_anotacoes", "tabela", "esperar"]},
                     "alvo": text, "texto": text, "teclas": text, "direcao": text, "nome": text, "endereco": text,
                     "quantidade": {"type": ["integer", "null"]}
                 }
@@ -182,7 +208,12 @@ pub fn parse(answer: &str) -> Result<Plan, String> {
     // Some answers come inside a code block.
     let (start, end) = (answer.find('{').ok_or("sem JSON")?, answer.rfind('}').ok_or("sem JSON")?);
     let value: Value = serde_json::from_str(answer.get(start..=end).ok_or("sem JSON")?).map_err(|_| "JSON inválido")?;
-    let mut plan = Plan { say: value["fala"].as_str().unwrap_or_default().trim().chars().take(600).collect(), done: value["fim"].as_bool().ok_or("falta \"fim\"")?, actions: Vec::new() };
+    let mut plan = Plan {
+        say: value["fala"].as_str().unwrap_or_default().trim().chars().take(600).collect(),
+        title: value["titulo"].as_str().unwrap_or_default().split_whitespace().take(6).collect::<Vec<_>>().join(" ").chars().take(36).collect(),
+        done: value["fim"].as_bool().ok_or("falta \"fim\"")?,
+        actions: Vec::new(),
+    };
     let actions = value["acoes"].as_array().ok_or("falta \"acoes\"")?;
     if actions.len() > MAX_ACTIONS {
         return Err("ações demais".into());
@@ -227,6 +258,25 @@ pub fn ready(partial: &str) -> Vec<Action> {
     found
 }
 
+/// "A1", or nothing.
+fn cell(name: &str) -> Result<String, String> {
+    let name = name.trim().to_uppercase();
+    let letters = name.chars().take_while(char::is_ascii_uppercase).count();
+    let plain = name.is_empty() || ((1..=3).contains(&letters) && (1..=6).contains(&(name.len() - letters)) && name[letters..].bytes().all(|b| b.is_ascii_digit()));
+    if plain { Ok(name) } else { Err("\"nome\" não é uma célula".into()) }
+}
+
+/// Nothing in a formula may leave the sheet: no other program, no address.
+fn table(text: &str) -> Result<String, String> {
+    const OUT: [&str; 14] = ["|", "webservice", "servicoweb", "serviçoweb", "hyperlink", "hiperlink", "importxml", "importdata", "importhtml", "importfeed", "importrange", "image(", "call(", "http"];
+    let text = text.replace("\\t", "\t").replace("\\n", "\n").replace("\r\n", "\n");
+    if text.trim().is_empty() || text.chars().count() > 12_000 {
+        return Err("tabela vazia ou grande demais".into());
+    }
+    let formula = |cell: &str| cell.trim_start().starts_with(['=', '+', '-', '@']) && OUT.iter().any(|word| cell.to_lowercase().contains(word));
+    if text.split(['\t', '\n']).any(formula) { Err("fórmula que sai da planilha".into()) } else { Ok(text.trim_end().into()) }
+}
+
 fn read(action: &Value) -> Result<Action, String> {
     Ok(match action["tipo"].as_str().unwrap_or_default() {
         kind @ ("clicar" | "clicar_duas_vezes") => Action::Click { target: field(action, "alvo", 12)?, double: kind != "clicar" },
@@ -256,6 +306,10 @@ fn read(action: &Value) -> Result<Action, String> {
         "trazer" => Action::Bring(field(action, "nome", 120)?),
         "mover" => Action::MoveTo { name: field(action, "nome", 120)?, screen: action["quantidade"].as_u64().ok_or("falta a tela")?.clamp(1, 9) as usize },
         "mostrar" => Action::Show { target: field(action, "alvo", 12)?, text: field(action, "texto", 160)? },
+        "anotar" => Action::Note { target: field(action, "alvo", 12).unwrap_or_default(), text: field(action, "texto", 90)? },
+        "concluir" => Action::Check(field(action, "texto", 90)?),
+        "apagar_anotacoes" => Action::Wipe,
+        "tabela" => Action::Table { cell: cell(action["nome"].as_str().unwrap_or_default())?, text: table(action["texto"].as_str().unwrap_or_default())? },
         "esperar" => Action::Wait,
         other => return Err(format!("ação desconhecida: {}", other.chars().take(30).collect::<String>())),
     })
@@ -361,6 +415,23 @@ mod tests {
         let plan = parse("```json\n{\"fala\":\"Vou abrir\",\"acoes\":[{\"tipo\":\"abrir\",\"nome\":\"Bloco de Notas\"},{\"tipo\":\"digitar\",\"alvo\":\"e3\",\"texto\":\" oi \"},{\"tipo\":\"tecla\",\"teclas\":\"Ctrl + S\"}],\"fim\":false}\n```").unwrap();
         assert_eq!(plan.actions, [Action::OpenApp("Bloco de Notas".into()), Action::Type { target: "e3".into(), text: " oi ".into() }, Action::Key("ctrl+s".into())]);
         assert!(!plan.done && plan.say == "Vou abrir");
+    }
+
+    #[test]
+    fn a_table_goes_whole_and_its_formulas_stay_inside() {
+        let one = |json: &str| parse(&format!(r#"{{"fala":"","fim":true,"titulo":"Planilha da viagem para dois em abril agora","acoes":[{json}]}}"#));
+        let plan = one(r#"{"tipo":"tabela","nome":"b2","texto":"Item\tTotal\nHotel\t=B3*2\nMulta\t-5"}"#).unwrap();
+        assert_eq!(plan.actions, [Action::Table { cell: "B2".into(), text: "Item\tTotal\nHotel\t=B3*2\nMulta\t-5".into() }]);
+        assert_eq!(plan.title, "Planilha da viagem para dois em");
+        for bad in [
+            r#"{"tipo":"tabela","nome":"A1;B2","texto":"x"}"#,
+            r#"{"tipo":"tabela","nome":"A1","texto":""}"#,
+            r#"{"tipo":"tabela","texto":"=cmd|' /C calc'!A0"}"#,
+            r#"{"tipo":"tabela","texto":"a\t=HYPERLINK(\"https://x.com\")"}"#,
+            r#"{"tipo":"tabela","texto":"=WEBSERVICE(A1)"}"#,
+        ] {
+            assert!(one(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

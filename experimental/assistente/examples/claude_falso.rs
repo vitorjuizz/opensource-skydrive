@@ -41,6 +41,7 @@ pub fn answer(prompt: &Value) -> Value {
             let Some(found) = found else { return end(format!("FALHA sem o controle {first}")) };
             json!({"tipo": kind, "alvo": found.split(' ').next(), "texto": second})
         }
+        "anotar" | "concluir" => json!({"tipo": kind, "texto": first}),
         "tecla" => json!({"tipo": kind, "teclas": first}),
         "rolar" => json!({"tipo": kind, "direcao": first, "quantidade": 4}),
         "abrir_site" => json!({"tipo": kind, "endereco": first}),

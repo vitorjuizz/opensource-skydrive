@@ -40,6 +40,9 @@ pub trait Stage {
     fn show(&self, place: &Rect, text: &str);
     /// Our window covers the target: it moves to another corner.
     fn step_aside(&self, place: &Rect);
+    fn note(&self, place: Option<&Rect>, text: &str);
+    fn check(&self, text: &str);
+    fn wipe(&self);
 }
 
 pub struct Computer {
@@ -112,7 +115,7 @@ impl Computer {
 
     pub fn begin(&mut self, started: u64) {
         self.started = started;
-        (self.lent, self.wrote) = (None, None);
+        self.lent = None;
     }
 
     fn borrow(&mut self, target: HWND) {
@@ -357,6 +360,46 @@ impl Desktop for Computer {
         let root = handle(&window.id).filter(|root| self.wrote.take() == Some(root.0 as isize)).ok_or(Hand::Needed("não escrevi aqui".into()))?;
         let page = mail::page(root).ok_or(Hand::Needed("não é uma página".into()))?;
         if mail::key(page, 13) { Ok(()) } else { Err(Hand::Needed("a página não recebeu".into())) }
+    }
+
+    fn note(&mut self, place: Option<&Rect>, text: &str) {
+        self.stage.note(place, text);
+    }
+
+    fn check(&mut self, text: &str) {
+        self.stage.check(text);
+    }
+
+    fn wipe(&mut self) {
+        self.stage.wipe();
+    }
+
+    fn table(&mut self, observation: &Observation, cell: &str, text: &str) -> Result<(), String> {
+        let window = &observation.window;
+        if !cell.is_empty() {
+            let named = |e: &&AccessibleElement| matches!(e.role.as_str(), "Edit" | "ComboBox") && ["caixa de nome", "name box"].iter().any(|name| normalize(&e.name).contains(name));
+            let place = observation.elements.iter().find(named).ok_or("não achei a caixa que diz a célula; abra a planilha na frente")?;
+            let root = handle(&window.id).ok_or("a janela fechou")?;
+            let quiet = self.quiet.as_ref().ok_or("sem acessibilidade")?;
+            let live = quiet.find(root, &place.id)?;
+            self.at_front(window)?;
+            // SAFETY: gives the keyboard to the field of the program that is in front.
+            unsafe { live.SetFocus() }.map_err(|_| "a planilha não deixou escolher a célula")?;
+            std::thread::sleep(Duration::from_millis(80));
+            hands::key(self.started, "ctrl+a")?;
+            self.type_text(window, cell)?;
+            hands::key(self.started, "enter")?;
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        let before = crate::clip::read().ok().flatten();
+        crate::clip::write(text)?;
+        let done = self.key(window, "ctrl+v");
+        // The program takes a moment to read what is copied.
+        std::thread::sleep(Duration::from_millis(500));
+        if let Some(before) = before {
+            let _ = crate::clip::write(&before);
+        }
+        done
     }
 
     fn print(&mut self) -> Result<String, String> {

@@ -66,7 +66,7 @@ pub fn scope(action: &Action, element: Option<&AccessibleElement>, window: Optio
         Action::Minimize(_) => return make(&["minimizar"], "Minimizar janelas".into()),
         Action::CloseTab(_) => return make(&["fechar_aba"], "Fechar abas do Chrome".into()),
         Action::OpenItem(name) => return make(&["icone", &normalize(name)], format!("Abrir \"{}\" da área de trabalho", guard::clean(name))),
-        Action::Wait | Action::Look | Action::Show { .. } | Action::Print | Action::ReadText(_) => return None,
+        Action::Wait | Action::Look | Action::Show { .. } | Action::Print | Action::ReadText(_) | Action::Note { .. } | Action::Check(_) | Action::Wipe => return None,
         _ => {}
     }
     let window = window?;
@@ -117,6 +117,7 @@ pub fn scope(action: &Action, element: Option<&AccessibleElement>, window: Optio
             make(&["enter", &program, &title, &field], format!("Apertar Enter{after}{at}"))
         }
         Action::Key(keys) => make(&["tecla", &program, &title, keys], format!("Apertar {keys}{at}")),
+        Action::Table { .. } => make(&["tabela", &program], format!("Preencher células de planilhas em {program}")),
         Action::Scroll { .. } => make(&["rolar", &program, &title], format!("Rolar a tela{at}")),
         _ => None,
     }
