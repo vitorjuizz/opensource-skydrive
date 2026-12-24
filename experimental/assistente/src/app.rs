@@ -793,6 +793,13 @@ pub fn run() {
         std::thread::spawn(move || eyes::load_apps(&loader));
         bridge::register(&data_folder());
         bridge::listen();
+        std::thread::spawn(|| {
+            // Chrome takes a moment to change to the new one.
+            for wait in [5, 60, 600] {
+                std::thread::sleep(Duration::from_secs(wait));
+                bridge::sweep();
+            }
+        });
         std::thread::spawn(move || worker(receive, apps, folder, plan, Shared { window: send_event, grants, news, book, reader }));
         log("Assistente: Olá! Diga ou escreva o que você quer fazer. Por exemplo: \"abra o YouTube\", \"pesquise receitas de bolo\" ou \"onde fica o filtro da planilha?\".");
         if !hotkey {

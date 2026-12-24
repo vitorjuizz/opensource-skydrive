@@ -83,6 +83,7 @@ jobs:
           $env:OSSK_CHROME = (Get-ChildItem "$env:RUNNER_TEMP/cft" -Recurse -Filter chrome.exe | Select-Object -First 1).FullName
           $env:OSSK_EXTENSAO = "$env:LOCALAPPDATA/Programs/Assistente OSSK/extensao"
           $env:OSSK_TESTE_EXTENSAO = "1"
+          $env:OSSK_INSTALADOR = "$env:RUNNER_TEMP/entrega/Assistente-OSSK-Instalador.exe"
           $env:OSSK_APP = "$env:LOCALAPPDATA/Programs/Assistente OSSK/assistente.exe"
           & "$env:RUNNER_TEMP/entrega/testes/extensao.exe" --ignored --nocapture
           exit $LASTEXITCODE

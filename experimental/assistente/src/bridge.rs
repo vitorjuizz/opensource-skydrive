@@ -47,7 +47,19 @@ fn give(to: &mut impl Write, data: &[u8]) -> std::io::Result<()> {
     to.flush()
 }
 
-/// The program at the other side of the pipe has to be this same one.
+/// The version before this one, that Chrome may still be running after an update.
+fn before(path: &Path) -> bool {
+    path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.to_lowercase().starts_with("assistente-antigo-") && name.to_lowercase().ends_with(".exe"))
+}
+
+/// Erases what an update left, when nobody uses it any more.
+pub fn sweep() {
+    let folder = std::env::current_exe().ok().and_then(|mine| std::fs::read_dir(mine.parent()?).ok());
+    folder.into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| before(path)).for_each(|path| drop(std::fs::remove_file(path)));
+}
+
+/// The program at the other side of the pipe has to be this same one, or the one that an
+/// update put aside in the same folder.
 fn same_program(id: u32) -> bool {
     let mut path = [0_u16; 1_000];
     let mut size = path.len() as u32;
@@ -59,7 +71,11 @@ fn same_program(id: u32) -> bool {
         result.is_ok()
     };
     let other = String::from_utf16_lossy(&path[..size as usize]).to_lowercase();
-    found && std::env::current_exe().is_ok_and(|mine| mine.to_string_lossy().trim_start_matches(r"\\?\").to_lowercase() == other)
+    found
+        && std::env::current_exe().is_ok_and(|mine| {
+            let mine = mine.to_string_lossy().trim_start_matches(r"\\?\").to_lowercase();
+            mine == other || (before(Path::new(&other)) && Path::new(&mine).parent() == Path::new(&other).parent())
+        })
 }
 
 /// Chrome started this program: what comes from the assistant goes to the extension, and

@@ -34,8 +34,24 @@ BrandingText "Experimental, sem assinatura digital"
   ${EndIf}
 !macroend
 
+; With the extension on, Chrome keeps the program running as a relay. A program that runs
+; cannot be written over, but it can take another name; the new one erases it later.
+!macro StepAside
+  Delete "$INSTDIR\assistente-antigo-*.exe"
+  ${If} ${FileExists} "$INSTDIR\assistente.exe"
+    System::Call 'kernel32::GetTickCount()i.r1'
+    ClearErrors
+    Delete "$INSTDIR\assistente.exe"
+    ${If} ${FileExists} "$INSTDIR\assistente.exe"
+      Rename "$INSTDIR\assistente.exe" "$INSTDIR\assistente-antigo-$1.exe"
+    ${EndIf}
+    ClearErrors
+  ${EndIf}
+!macroend
+
 Section
   !insertmacro CloseRunning
+  !insertmacro StepAside
   SetOutPath "$INSTDIR\voz"
   Delete "$INSTDIR\voz\whisper-cli.exe"
   File "${FILES}\voz\*"
@@ -48,7 +64,7 @@ Section
   CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\assistente.exe"
   CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\assistente.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "${NAME} (experimental)"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "1.3.0"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "1.3.1"
   WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\assistente.exe"
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\desinstalar.exe"'
@@ -64,7 +80,13 @@ Section "Uninstall"
   Delete "$INSTDIR\extensao\*"
   RMDir "$INSTDIR\extensao"
   DeleteRegKey HKCU "Software\Google\Chrome\NativeMessagingHosts\br.ossk.assistente"
-  Delete "$INSTDIR\assistente.exe"
+  !insertmacro StepAside
+  FindFirst $2 $3 "$INSTDIR\assistente-antigo-*.exe"
+  ${DoWhile} $3 != ""
+    Rename "$INSTDIR\$3" "$TEMP\$3"
+    FindNext $2 $3
+  ${Loop}
+  FindClose $2
   Delete "$INSTDIR\LICENCAS.txt"
   Delete "$INSTDIR\LEIA-ME.txt"
   Delete "$INSTDIR\desinstalar.exe"

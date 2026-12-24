@@ -222,6 +222,22 @@ fn moves_the_page_by_the_extension() {
     let panel = until(15, || desk::windows().into_iter().find(|w| w.title.contains("Settings") || w.title.contains("Configura")));
     check("abre as configurações do Windows", panel.is_some(), app.text(LOG));
     check("a janela da pessoa ficou na frente", lost.is_empty(), format!("{lost:?}"));
+    if let Some(installer) = std::env::var_os("OSSK_INSTALADOR") {
+        // An update while Chrome still runs the program as a relay.
+        let program = std::path::PathBuf::from(std::env::var_os("OSSK_APP").unwrap());
+        let old = std::fs::metadata(&program).unwrap().len();
+        std::fs::OpenOptions::new().write(true).open(&program).map(drop).expect_err("Chrome should be using the program");
+        let done = Command::new(installer).arg("/S").status().unwrap();
+        let aside = std::fs::read_dir(program.parent().unwrap()).unwrap().flatten().any(|entry| entry.file_name().to_string_lossy().starts_with("assistente-antigo-"));
+        check("instala por cima com o Chrome aberto", done.success() && aside && std::fs::metadata(&program).is_ok_and(|new| new.len() == old), format!("{done} {aside}"));
+        let app = App::start();
+        let back = until(45, || {
+            app.say("a extensão está ligada?");
+            wait(700);
+            app.text(LOG).contains("ativa em 1 perfil").then_some(())
+        });
+        check("a extensão volta depois da atualização", back.is_some(), app.text(LOG));
+    }
     println!("medidas:\n{}", std::fs::read_to_string(prefs.with_file_name("medidas.csv")).unwrap_or_default().lines().rev().take(12).collect::<Vec<_>>().join("\n"));
     drop(app);
     let _ = (chrome.kill(), notes.kill());
