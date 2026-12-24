@@ -82,6 +82,10 @@ O modelo rápido começa o pedido. O que pensa mais entra sozinho quando há ima
 
 O programa guarda os últimos 40 pedidos, o que foi feito em cada um e em que janela, por até 12 horas. Os 8 mais recentes vão com cada pedido que precisa da IA, para que "ela", "essa conversa" e "de novo" tenham sentido. O arquivo `memoria.dat` fica cifrado pelo Windows para a conta da pessoa. Pedidos que citam senha, código ou cartão não são guardados. "Esqueça a conversa" apaga tudo.
 
+## A ilha
+
+Uma pílula fina no topo da tela, no meio. O texto e o microfone ficam dentro dela, e a pessoa escreve ali mesmo. Com o mouse em cima aparecem o X e os três pontos. O X para o que estiver em andamento, desliga o microfone e tira a ilha da tela; o programa continua aberto para o atalho Ctrl+Alt+V ou o ícone trazerem de volta. Fechar de vez fica em Ajustes.
+
 ## Permitir tudo
 
 Um botão nos Ajustes desliga todos os cartões, por decisão do dono. Ligar exige um clique ou tecla de verdade; desligar funciona também por voz ("pare de permitir tudo"). A barra mostra "tudo liberado" enquanto estiver ligado. Pagamento, senha, número de cartão e janelas de banco continuam recusados, porque não têm cartão.

@@ -24,7 +24,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
@@ -192,8 +192,11 @@ struct State {
     /// Middle of the bar and its top, in pixels.
     home: (i32, i32),
     away: bool,
+    /// Closed with the X: `true` when the microphone was on.
+    hidden: Option<bool>,
+    touch: look::Touch,
     parts: Vec<(Part, draw::Area)>,
-    drawn: Option<(Mode, String, u32, bool)>,
+    drawn: Option<(Mode, String, u32, bool, look::Touch)>,
     born: Instant,
     level: f32,
     /// Last drawing of the pointer.
@@ -468,7 +471,7 @@ pub fn run() {
             make(through, w!("OsskMarca"), "", WS_POPUP, (1, 1)),
             make(through, w!("OsskMarca"), "", WS_POPUP, (1, 1)),
             make(through, w!("OsskMarca"), "", WS_POPUP, (1, 1)),
-            make(WS_EX_TOOLWINDOW, w!("OsskEntrada"), "Escrever um pedido", WS_POPUP | WS_CLIPCHILDREN, (px(380.0), px(52.0))),
+            make(WS_EX_TOOLWINDOW, w!("OsskEntrada"), "Escrever um pedido", WS_POPUP | WS_CLIPCHILDREN, (px(330.0), px(22.0))),
         ) else {
             return;
         };
@@ -485,9 +488,9 @@ pub fn run() {
         let on = |name: &str| setting(&folder, name).as_deref() != Some("0");
         let chatgpt = brain::find(Kind::ChatGpt).is_some();
         let first = if chatgpt { 0 } else { 2 };
-        let home = setting(&folder, "barra").and_then(|text| text.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))).filter(|(x, y)| {
+        let home = setting(&folder, "ilha").and_then(|text| text.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))).filter(|(x, y)| {
             let near = work_area(Some((*x, *y)));
-            *x > near.left && *x < near.right && *y >= near.top && *y < near.bottom - 60
+            *x > near.left && *x < near.right && *y >= near.top && *y < near.bottom - 40
         });
         let state = State {
             panel,
@@ -538,8 +541,10 @@ pub fn run() {
             mode: Mode::Idle,
             words: "Fale ou escreva".into(),
             back_to_idle: None,
-            home: home.unwrap_or(((work.left + work.right) / 2, work.top + px(14.0))),
+            home: home.unwrap_or(((work.left + work.right) / 2, work.top + px(16.0))),
             away: false,
+            hidden: None,
+            touch: look::Touch::default(),
             parts: Vec::new(),
             drawn: None,
             born: Instant::now(),
@@ -596,7 +601,7 @@ pub fn run() {
                     continue;
                 }
                 if key == VK_ESCAPE.0 {
-                    let _ = ShowWindow(entry, SW_HIDE);
+                    close_entry();
                     continue;
                 }
             }
@@ -741,7 +746,7 @@ unsafe fn build(panel: HWND, entry: HWND, scale: f32) {
         button("Remover todas", CLEAR, [234.0, 500.0, 206.0, 50.0]);
         control(panel, w!("STATIC"), "", SS_ENDELLIPSIS, STATUS, [20.0, 562.0, 420.0, 22.0], small);
 
-        let text = control(entry, w!("EDIT"), "", ES_AUTOHSCROLL as u32, ENTRY, [20.0, 15.0, 340.0, 24.0], normal);
+        let text = control(entry, w!("EDIT"), "", ES_AUTOHSCROLL as u32, ENTRY, [0.0, 1.0, 330.0, 20.0], small);
         SendMessageW(text, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(w!("Escreva e aperte Enter").as_ptr() as isize)));
     }
 }
@@ -768,8 +773,6 @@ fn paint_theme() {
         for window in [panel, entry] {
             let _ = DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const is_dark).cast(), 4);
         }
-        let corners = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(entry, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const corners).cast(), 4);
         for id in [LOG, GRANTS, ROUTINES, ROUTINE_STEPS] {
             if let Some(control) = item(id) {
                 let _ = SetWindowTheme(control, if is_dark.as_bool() { w!("DarkMode_Explorer") } else { w!("Explorer") }, None);
@@ -930,7 +933,7 @@ fn save() {
     let Some((folder, text)) = with(|s| {
         let flag = u8::from;
         let mut text = format!(
-            "aceito=1\nmodelo={}\ntudo={}\ncuidadoso={}\nvoz={}\nmicrofone={}\nvoz_chatgpt={}\nvelocidade={}\nbarra={},{}\n",
+            "aceito=1\nmodelo={}\ntudo={}\ncuidadoso={}\nvoz={}\nmicrofone={}\nvoz_chatgpt={}\nvelocidade={}\nilha={},{}\n",
             s.plan,
             flag(ALLOW_ALL.load(Ordering::Relaxed)),
             flag(s.careful),
@@ -1093,16 +1096,14 @@ fn submit(text: String, heard: bool, asked: Instant) {
 
 fn send_from(id: i32) {
     let (Some(input), text) = (item(id), text_of(id)) else { return };
-    let Some((busy, downloading, entry)) = with(|state| (state.busy, state.words.starts_with("Baixando"), state.entry)) else { return };
+    let Some((busy, downloading)) = with(|state| (state.busy, state.words.starts_with("Baixando"))) else { return };
     if text.is_empty() || (busy && downloading) {
         return;
     }
-    // SAFETY: our own controls.
-    unsafe {
-        let _ = SetWindowTextW(input, w!(""));
-        if id == ENTRY {
-            let _ = ShowWindow(entry, SW_HIDE);
-        }
+    // SAFETY: our own control.
+    let _ = unsafe { SetWindowTextW(input, w!("")) };
+    if id == ENTRY {
+        close_entry();
     }
     log(&format!("Você: {text}"));
     if local::parse(&text) == Some(Command::Stop) && with(|state| state.teaching) == Some(false) {
@@ -1395,7 +1396,7 @@ fn say(text: &str) {
         let (w, h) = ((drawing.width * scale) as i32, (drawing.height * scale) as i32);
         let edge = (EDGE * scale) as i32;
         let work = work_area(Some((bar.0, bar.1)));
-        let under = bar.1 + (64.0 * scale) as i32 - edge;
+        let under = bar.1 + (look::BELOW * scale) as i32 - edge;
         let y = if under + h - edge > work.bottom { bar.1 - (8.0 * scale) as i32 - h + edge } else { under };
         drawing.canvas.present(window, bar.0 - w / 2, y);
         raise(window);
@@ -1412,11 +1413,11 @@ fn bar_place(state: &State) -> (i32, i32) {
     }
     let work = work_area(Some(state.home));
     let high = state.home.1 < (work.top + work.bottom) / 2;
-    (state.home.0, if high { work.bottom - (74.0 * state.scale) as i32 } else { work.top + (14.0 * state.scale) as i32 })
+    (state.home.0, if high { work.bottom - (52.0 * state.scale) as i32 } else { work.top + (16.0 * state.scale) as i32 })
 }
 
 fn draw_bar() {
-    let Some((bar, mode, words, live, phase, theme, scale, place, changed)) = with(|s| {
+    let Some((bar, mode, words, live, phase, theme, scale, place, changed, touch)) = with(|s| {
         if s.caption.as_ref().is_some_and(|(_, until)| Instant::now() > *until) {
             s.caption = None;
         }
@@ -1426,18 +1427,18 @@ fn draw_bar() {
         let live = look::Voice { on: s.mic.is_some(), level: if s.mic.is_some() && !s.calm { s.level } else { 0.0 }, words: s.caption.is_some() };
         let words = s.caption.as_ref().map_or(&s.words, |(text, _)| text).clone();
         let beat = if moves { (phase * 30.0) as u32 } else { (live.level * 24.0) as u32 * 2 + u32::from(s.away) };
-        let now = (s.mode, words.clone(), beat, live.on);
+        let now = (s.mode, words.clone(), beat, live.on, s.touch);
         let changed = s.drawn.as_ref() != Some(&now);
         let named = !live.words && s.drawn.as_ref().is_none_or(|before| before.1 != words);
         s.drawn = Some(now);
-        (s.bar, s.mode, words, live, phase, s.theme, s.scale, bar_place(s), (changed, named))
+        (s.bar, s.mode, words, live, phase, s.theme, s.scale, bar_place(s), (changed, named), s.touch)
     }) else {
         return;
     };
     if !changed.0 {
         return;
     }
-    let Some(drawing) = look::bar(mode, &words, live, phase, theme, scale) else { return };
+    let Some(drawing) = look::bar(mode, &words, live, touch, phase, theme, scale) else { return };
     let edge = (EDGE * scale) as i32;
     drawing.canvas.present(bar, place.0 - (drawing.width * scale) as i32 / 2, place.1 - edge);
     let corner = (place.0 - (drawing.width * scale) as i32 / 2, place.1 - edge, (drawing.width * scale) as i32);
@@ -1445,6 +1446,9 @@ fn draw_bar() {
         if let Some(canvas) = look::shade(&drawing, scale) {
             canvas.present(shade, corner.0, corner.1);
         }
+    }
+    if touch.typing {
+        lay_entry(corner.0, corner.1, &drawing.parts, scale);
     }
     with(|state| state.parts = drawing.parts);
     if changed.1 {
@@ -1479,11 +1483,13 @@ fn press_bar(window: HWND, l: LPARAM) {
                 state.home = ((r.left + r.right) / 2, r.top + (EDGE * state.scale) as i32);
                 state.away = false;
             });
+            redraw_bar();
             return save();
         }
     }
     match part {
         Some(Part::Talk) => talk(),
+        Some(Part::Close) => hide_bar(),
         Some(Part::Stop) => stop(),
         Some(Part::More) => open_panel(if with(|state| state.tab) == Some(2) { 2 } else { 0 }),
         Some(Part::DoIt) => {
@@ -1496,20 +1502,104 @@ fn press_bar(window: HWND, l: LPARAM) {
     }
 }
 
+/// The person writes inside the island itself.
 fn open_entry() {
-    let Some((entry, place, scale)) = with(|state| (state.entry, bar_place(state), state.scale)) else { return };
-    let (w, h) = ((380.0 * scale) as i32, (52.0 * scale) as i32);
-    let work = work_area(Some(place));
-    let y = place.1 + (64.0 * scale) as i32;
-    // SAFETY: our own window, after a click of the person on the bar.
+    let Some(entry) = with(|state| {
+        state.touch.typing = true;
+        state.answer_until = Some(Instant::now());
+        state.entry
+    }) else {
+        return;
+    };
+    redraw_bar();
+    raise(entry);
+    // SAFETY: our own window, after a click of the person on the island.
     unsafe {
-        let _ = SetWindowPos(entry, Some(HWND_TOPMOST), place.0 - w / 2, if y + h > work.bottom { place.1 - h - (8.0 * scale) as i32 } else { y }, w, h, SWP_SHOWWINDOW);
         let _ = SetForegroundWindow(entry);
         if let Some(text) = item(ENTRY) {
             let _ = SetFocus(Some(text));
         }
     }
-    with(|state| state.answer_until = Some(Instant::now()));
+}
+
+fn lay_entry(x: i32, y: i32, parts: &[(Part, draw::Area)], scale: f32) {
+    let (Some(entry), Some((_, words))) = (with(|state| state.entry), parts.iter().find(|(part, _)| *part == Part::Words)) else { return };
+    let px = |value: f32| (value * scale).round() as i32;
+    // SAFETY: moves our own window.
+    let _ = unsafe { SetWindowPos(entry, None, x + px(words.x), y + px(words.y + 7.0), px(words.w), px(22.0), SWP_NOACTIVATE | SWP_NOZORDER) };
+}
+
+/// The program where the person was gets the keyboard back.
+fn close_entry() {
+    let Some((entry, bar, shown)) = with(|state| {
+        state.touch.typing = false;
+        (state.entry, state.bar, state.hidden.is_none())
+    }) else {
+        return;
+    };
+    // SAFETY: our own window, and only the front goes back to the other one.
+    unsafe {
+        if !IsWindowVisible(entry).as_bool() {
+            return;
+        }
+        let before = HWND(FRONT.load(Ordering::Relaxed) as *mut c_void);
+        if GetForegroundWindow() == entry && IsWindow(Some(before)).as_bool() {
+            let _ = SetForegroundWindow(before);
+        }
+        let _ = ShowWindow(entry, SW_HIDE);
+    }
+    if shown {
+        raise(bar);
+    }
+}
+
+/// The X: stops what is running, closes the microphone and leaves the screen.
+fn hide_bar() {
+    let Some((bar, shade, mic, busy)) = with(|state| {
+        let mic = state.hidden.unwrap_or(state.mic.is_some());
+        state.hidden = Some(mic);
+        state.touch = look::Touch::default();
+        (state.bar, state.shade, mic, state.mode != Mode::Idle || state.busy)
+    }) else {
+        return;
+    };
+    close_entry();
+    if busy {
+        stop();
+    }
+    if mic {
+        set_mic(false);
+    }
+    // SAFETY: our own windows.
+    unsafe {
+        let _ = ShowWindow(bar, SW_HIDE);
+        let _ = ShowWindow(shade, SW_HIDE);
+    }
+    say("Fechei, com o microfone desligado. Para voltar: Ctrl+Alt+V ou o ícone do assistente.");
+}
+
+/// `false` when the island was already on the screen.
+fn show_bar(talk: bool) -> bool {
+    let Some((mic, bar, shade)) = with(|state| state.hidden.take().map(|mic| (mic, state.bar, state.shade))).flatten() else { return false };
+    redraw_bar();
+    // SAFETY: our own window.
+    let _ = unsafe { ShowWindow(shade, SW_SHOWNOACTIVATE) };
+    raise(bar);
+    if mic || talk {
+        set_mic(true);
+    }
+    true
+}
+
+/// The X and the three dots only show with the mouse on the island.
+fn feel_mouse() {
+    with(|state| {
+        let mut at = POINT::default();
+        // SAFETY: only reads where the mouse is.
+        let known = unsafe { GetCursorPos(&raw mut at) }.is_ok();
+        let (near, tall) = (((EDGE - 12.0) * state.scale) as i32, ((look::TALL + 2.0 * EDGE) * state.scale) as i32);
+        state.touch.over = known && state.hidden.is_none() && state.shaded.is_some_and(|(x, y, w)| at.x > x + near && at.x < x + w - near && at.y > y + near && at.y < y + tall - near);
+    });
 }
 
 // ---- Pointer, card and lesson ------------------------------------------------
@@ -1522,7 +1612,7 @@ fn point_at(place: &Rect, stays: Duration) {
         state.goal = (place.x as f32 + w / 2.0 + limit(w / 2.0, 90.0), place.y as f32 + h / 2.0 + limit(h / 2.0, 26.0));
         if state.at.is_none() {
             let bar = bar_place(state);
-            state.at = Some((bar.0 as f32, bar.1 as f32 + 60.0 * state.scale));
+            state.at = Some((bar.0 as f32, bar.1 as f32 + look::BELOW * state.scale));
         }
         state.leaves = Some(Instant::now() + stays);
         state.on_line = false;
@@ -1624,7 +1714,7 @@ fn card_corner(drawing: &Look, place: Option<&Rect>, scale: f32) -> (i32, i32) {
     let (w, h, edge) = ((drawing.width * scale) as i32, (drawing.height * scale) as i32, (EDGE * scale) as i32);
     let Some(place) = place else {
         let bar = with(|state| bar_place(state)).unwrap_or_default();
-        return (bar.0 - w / 2, bar.1 + (64.0 * scale) as i32 - edge);
+        return (bar.0 - w / 2, bar.1 + (look::BELOW * scale) as i32 - edge);
     };
     let goal = with(|state| state.goal).unwrap_or_default();
     let (gx, gy) = (goal.0 as i32, goal.1 as i32);
@@ -1870,6 +1960,7 @@ fn tick() {
         }
     }
     move_pointer();
+    feel_mouse();
     draw_bar();
 }
 
@@ -1945,7 +2036,11 @@ fn handle(event: ToWindow) {
 
 fn command(id: i32, note: u32) {
     match id {
-        OPEN => open_panel(0),
+        OPEN => {
+            if !show_bar(false) {
+                open_panel(0)
+            }
+        }
         QUIT => quit(),
         CANCEL => {
             if let Some(panel) = with(|state| state.panel) {
@@ -2285,6 +2380,7 @@ unsafe extern "system" fn bar_window(window: HWND, message: u32, w: WPARAM, l: L
     match message {
         WM_LBUTTONDOWN => press_bar(window, l),
         WM_RBUTTONUP => open_panel(1),
+        WM_CLOSE => hide_bar(),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         // SAFETY: the default answer of Windows.
         _ => return unsafe { DefWindowProcW(window, message, w, l) },
@@ -2322,7 +2418,7 @@ unsafe extern "system" fn entry_window(window: HWND, message: u32, w: WPARAM, l:
             return LRESULT(1);
         },
         WM_ACTIVATE if w.0 & 0xFFFF == 0 => {
-            let _ = unsafe { ShowWindow(window, SW_HIDE) };
+            close_entry();
         }
         // SAFETY: the default answer of Windows.
         _ => return unsafe { DefWindowProcW(window, message, w, l) },
@@ -2333,7 +2429,11 @@ unsafe extern "system" fn entry_window(window: HWND, message: u32, w: WPARAM, l:
 unsafe extern "system" fn panel_window(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match message {
         WM_TIMER => tick(),
-        WM_HOTKEY => talk(),
+        WM_HOTKEY => {
+            if !show_bar(true) {
+                talk()
+            }
+        }
         WM_COMMAND => command((w.0 & 0xFFFF) as i32, (w.0 >> 16) as u32),
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => return dye(w, l),
         WM_MEASUREITEM => {

@@ -22,7 +22,7 @@ fn main() {
             ("agindo", Mode::Working, "Clicar em \"Enviar\" em Nova mensagem, com um nome de janela bem comprido", live),
             ("mostrando", Mode::Showing, "Mostrando o caminho", Voice { level: 0.0, ..live }),
         ] {
-            save(&format!("barra-{tone}-{name}"), &look::bar(mode, words, voice, 0.3, theme, 1.5).unwrap());
+            save(&format!("barra-{tone}-{name}"), &look::bar(mode, words, voice, look::Touch { over: mode == Mode::Idle, typing: false }, 0.3, theme, 1.5).unwrap());
         }
     }
     save("ponteiro", &look::pointer(1.5, 0.4).unwrap());

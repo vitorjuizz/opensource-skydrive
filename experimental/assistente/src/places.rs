@@ -190,7 +190,12 @@ pub fn find_profile(name: &str, profiles: &[Profile]) -> Found<Profile> {
 pub fn is_program(name: &str, window: &Window) -> bool {
     let known = PROGRAMS.iter().any(|(file, known)| *file == window.process && sound(known) == sound(name));
     let last = parts(&window.title).pop().unwrap_or_default();
-    known || normalize(name).contains("perfil") || resembles(name, &last) || resembles(name, window.process.trim_end_matches(".exe")) || sound(&window.title) == sound(name)
+    known
+        || normalize(name).contains("perfil")
+        || resembles(name, &last)
+        || resembles(name, window.process.trim_end_matches(".exe"))
+        || sound(&window.title) == sound(name)
+        || (window.process == "explorer.exe" && fits(name, &window.title) > 0)
 }
 
 /// The name of the profile is worth a little more than the others.
@@ -529,5 +534,22 @@ mod tests {
         let area = place(0, 100, 600, 400);
         let lines = join_lines(vec![place(40, 130, 100, 20), place(145, 131, 200, 19), place(40, 160, 300, 20), place(40, 90, 300, 20), place(700, 130, 50, 20)], &area);
         assert_eq!(lines, [place(40, 130, 305, 20), place(40, 160, 300, 20)]);
+    }
+
+    #[test]
+    fn closes_a_folder_by_its_name() {
+        let window = |process: &str, title: &str| Window {
+            handle: 1,
+            title: title.into(),
+            process: process.into(),
+            profile: None,
+            minimized: false,
+            monitor: 0,
+            maximized: false,
+            covered: false,
+            bounds: place(0, 0, 800, 600),
+        };
+        assert!(is_program("cofre ossk", &window("explorer.exe", "Cofre OSSK - File Explorer")));
+        assert!(!is_program("cofre ossk", &window("chrome.exe", "Cofre OSSK - Drive - Google Chrome")));
     }
 }

@@ -9,11 +9,11 @@ ANTES DE USAR
    Sem o ChatGPT, ele baixa os modelos de voz deste computador (250 MB).
 
 COMO USAR
-- A barra fica no alto da tela. Botão laranja: o microfone está ligado, é só falar.
-  O texto aparece na barra enquanto você fala, e a resposta aparece embaixo dela.
+- A ilha fica no topo da tela. Botão laranja: o microfone está ligado, é só falar.
+  O texto aparece na ilha enquanto você fala, e a resposta aparece embaixo dela.
 - Clique no botão laranja, ou use Ctrl+Alt+V, para desligar e ligar o microfone.
 - Pode falar enquanto ele trabalha: "não, o outro", "agora salva". Ele muda o que está fazendo.
-- Prefere escrever? Clique no texto da barra.
+- Prefere escrever? Clique no texto da ilha, escreva ali mesmo e aperte Enter.
 - Exemplos sem IA, na hora:
   "abra o perfil João Vitor"            "mostre o WhatsApp"
   "mova o Chrome perfil João Vitor para a tela 2"
@@ -27,7 +27,8 @@ COMO USAR
   "use o perfil João Vitor" (trabalha lá por 10 minutos; "use a janela da frente" volta)
 - O que precisar de raciocínio vai para o seu plano: "resuma esta página",
   "onde fica o filtro da planilha?".
-- Arraste a barra para mudar de lugar. Os três pontos abrem conversa, ajustes e permissões.
+- Passe o mouse na ilha: o X fecha e desliga o microfone; os três pontos abrem conversa,
+  ajustes e permissões. Para voltar: Ctrl+Alt+V ou o ícone do assistente. Arraste para mudar de lugar.
 
 ENQUANTO VOCÊ USA O COMPUTADOR
 - Ele age por trás: seu cursor, seu teclado e a janela em uso continuam com você.
@@ -54,7 +55,7 @@ PARA PARAR
 - Esc duas vezes, em qualquer lugar.
 - Fale "para".
 - "Pausa" e "continue" seguram e retomam a tarefa.
-- O botão Parar da barra.
+- O botão Parar da ilha.
 
 O QUE ELE NÃO FAZ
 - Não paga, não compra e não digita senha, código, cartão ou documento.

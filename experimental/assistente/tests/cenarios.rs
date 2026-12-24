@@ -438,7 +438,18 @@ fn works_while_the_person_types() {
     let closed = explorer.map(|window| desk::close(&window));
     report.check("fecha a janela do Explorador", closed == Some(Ok(())), format!("{closed:?}"));
 
-    println!("\n8c. Pastas, arquivos e abas sem IA");
+    println!("\n9. Pedido que precisa do modelo");
+    app.say("teste: clicar=Marcar");
+    report.check("pede antes de enviar os textos da janela", App::card() && !model.exists(), app.text(LOG));
+    app.say("para");
+    wait(500);
+    report.check("a pessoa não sentiu", typist.check("cartão"), "");
+
+    println!("\n10. Pastas, arquivos e abas sem IA");
+    // A folder that is asked for comes to the front, so nobody types here.
+    typist.on.store(false, Ordering::Relaxed);
+    let calls = || std::fs::metadata(&model).map_or(0, |file| file.len());
+    let before = calls();
     let documents = assistente::files::known().into_iter().find(|(name, _)| *name == "documentos").unwrap().1;
     let vault = documents.join("Cofre OSSK");
     std::fs::create_dir_all(vault.join("Arquivo Morto")).unwrap();
@@ -465,14 +476,19 @@ fn works_while_the_person_types() {
     let answer = app.ask("próxima aba no perfil Trabalho");
     report.check("próxima aba", until(5, || open("OSSK Copia")).is_some(), &answer);
     app.ask("feche a aba Copia no perfil Trabalho");
-    report.check("zero chamadas ao modelo até aqui", !model.exists(), "");
+    report.check("zero chamadas ao modelo nas pastas e abas", calls() == before, "");
 
-    println!("\n9. Pedido que precisa do modelo");
-    app.say("teste: clicar=Marcar");
-    report.check("pede antes de enviar os textos da janela", App::card() && !model.exists(), app.text(LOG));
-    app.say("para");
-    wait(500);
-    report.check("a pessoa não sentiu", typist.check("cartão"), "");
+    println!("\n11. A ilha");
+    let island = unsafe { FindWindowW(w!("OsskBarra"), PCWSTR::null()) }.unwrap();
+    let seen = || unsafe { IsWindowVisible(island) }.as_bool();
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(island, &raw mut r) }.unwrap();
+    let middle = unsafe { GetSystemMetrics(SM_CXSCREEN) } / 2;
+    report.check("fica no topo, no meio", seen() && r.top < 40 && ((r.left + r.right) / 2 - middle).abs() < 4, format!("{r:?}"));
+    unsafe { SendMessageW(island, WM_CLOSE, None, None) };
+    report.check("o X tira da tela", !seen(), app.text(LOG));
+    app.press(110);
+    report.check("volta pelo ícone", seen(), "");
 
     println!("\nmedidas:\n{}", std::fs::read_to_string(local.join("OSSK Assistente").join("medidas.csv")).unwrap_or_default());
     drop((app, typist));

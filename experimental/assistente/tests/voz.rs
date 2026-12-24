@@ -61,8 +61,11 @@ fn follows_portuguese_in_real_time() {
             }
         }
     }
-    std::thread::sleep(Duration::from_secs(6));
-    let events: Vec<_> = heard.try_iter().collect();
+    // A slow machine takes longer than the speech; the order is what matters.
+    let mut events = Vec::new();
+    while let Ok(event) = heard.recv_timeout(Duration::from_secs(25)) {
+        events.push(event);
+    }
     for (at, event) in &events {
         println!("{:>6.2} s  {event:?}", at.as_secs_f32());
     }

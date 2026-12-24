@@ -4,6 +4,9 @@ use crate::draw::{Area, Canvas, area, style};
 
 /// Room around each drawing for its shadow.
 pub const EDGE: f32 = 26.0;
+/// Height of the island, and where what belongs to it begins below.
+pub const TALL: f32 = 36.0;
+pub const BELOW: f32 = TALL + 10.0;
 const ORANGE: u32 = 0xFFFF_8A1F;
 const DEEP: u32 = 0xFFF5_7A00;
 const INK: u32 = 0xFF1A_1205;
@@ -23,6 +26,7 @@ pub enum Mode {
 pub enum Part {
     Talk,
     Words,
+    Close,
     Stop,
     More,
     DoIt,
@@ -61,77 +65,104 @@ pub struct Voice {
 }
 
 fn wave(c: &Canvas, x: f32, y: f32, working: bool, level: f32, phase: f32) {
-    for (i, tall) in [10.0, 17.0, 25.0, 17.0, 10.0].into_iter().enumerate() {
+    for (i, tall) in [6.0, 10.0, 15.0, 10.0, 6.0].into_iter().enumerate() {
         let rest = if working { 0.55 + 0.22 * (phase * 5.0 - i as f32 * 0.9).sin() } else { 0.45 };
-        let h = (tall * (rest + level * 0.8)).clamp(5.0, 30.0);
-        c.round(area(x - 14.0 + i as f32 * 6.0, y - h / 2.0, 4.0, h), 2.0, INK);
+        let h = (tall * (rest + level * 0.8)).clamp(3.0, 18.0);
+        c.round(area(x - 8.0 + i as f32 * 3.5, y - h / 2.0, 2.2, h), 1.1, INK);
     }
 }
 
 fn microphone(c: &Canvas, x: f32, y: f32, color: u32) {
-    c.round(area(x - 4.5, y - 11.0, 9.0, 14.0), 4.5, color);
-    c.curve(&[[x - 8.0, y - 1.0, x - 8.0, y + 9.0, x + 8.0, y + 9.0, x + 8.0, y - 1.0]], 2.2, color);
-    c.lines(&[(x, y + 5.5), (x, y + 11.0)], 2.2, color);
+    c.round(area(x - 3.0, y - 8.0, 6.0, 10.0), 3.0, color);
+    c.curve(&[[x - 5.5, y - 1.0, x - 5.5, y + 6.2, x + 5.5, y + 6.2, x + 5.5, y - 1.0]], 1.5, color);
+    c.lines(&[(x, y + 4.4), (x, y + 8.0)], 1.5, color);
 }
 
-pub fn bar(mode: Mode, words: &str, voice: Voice, phase: f32, theme: Theme, scale: f32) -> Option<Look> {
-    let kind = style(15.0, true);
+/// What the hand of the person is doing on the island.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Touch {
+    pub over: bool,
+    pub typing: bool,
+}
+
+const SMALL: f32 = 26.0;
+
+pub fn bar(mode: Mode, words: &str, voice: Voice, touch: Touch, phase: f32, theme: Theme, scale: f32) -> Option<Look> {
+    let kind = style(13.5, false);
     let ruler = Canvas::new(1.0, 1.0, scale)?;
-    let most = if voice.words { 460.0 } else { 380.0 };
     let mut words = words.to_string();
     if voice.words {
-        while ruler.measure(&words, 4_000.0, kind).0 > most {
+        while ruler.measure(&words, 4_000.0, kind).0 > 420.0 {
             let Some((_, rest)) = words.trim_start_matches("… ").split_once(' ') else { break };
             words = format!("… {rest}");
         }
     }
     let words = words.as_str();
-    let text = ruler.measure(words, 900.0, kind).0.clamp(40.0, most) + 4.0;
+    let least = if touch.typing { 330.0 } else { 170.0 };
+    let text = (ruler.measure(words, 900.0, kind).0 + 4.0).clamp(least, 424.0);
     let act = "Faz para mim";
-    let end = match mode {
-        Mode::Working | Mode::Waiting => 44.0,
-        Mode::Showing => ruler.measure(act, 300.0, kind).0 + 36.0 + 40.0,
-        Mode::Idle | Mode::Ended => 40.0,
+    let extra = match mode {
+        Mode::Working | Mode::Waiting => SMALL + 6.0,
+        Mode::Showing => ruler.measure(act, 300.0, kind).0 + 24.0 + 6.0,
+        Mode::Idle | Mode::Ended => 0.0,
     };
-    let inside = area(EDGE, EDGE, 6.0 + 44.0 + 12.0 + text + 10.0 + end + 6.0, 56.0);
-    let (width, height) = (inside.w + 2.0 * EDGE, inside.h + 2.0 * EDGE);
+    let inside = area(EDGE, EDGE, 16.0 + text + 8.0 + extra + SMALL + 5.0, TALL);
+    let (width, height) = (inside.w + 2.0 * EDGE, TALL + 2.0 * EDGE);
     let c = Canvas::new(width, height, scale)?;
-    c.round(inside, 28.0, theme.bar);
-    let talk = area(inside.x + 6.0, inside.y + 6.0, 44.0, 44.0);
-    // Orange only while the microphone is open.
-    let (x, y) = (talk.x + 22.0, talk.y + 22.0);
-    if voice.on {
-        c.disc(x, y, 22.0, ORANGE);
-        wave(&c, x, y, mode == Mode::Working, voice.level, phase);
+    let round = TALL / 2.0;
+    if touch.over || touch.typing {
+        c.round(inside.grow(2.0), round + 2.0, ORANGE);
     } else {
-        c.disc(x, y, 22.0, theme.key);
-        microphone(&c, x, y, theme.text);
+        c.round(inside.grow(1.0), round + 1.0, theme.line);
     }
-    let label = area(talk.x + 56.0, inside.y, text, 56.0);
-    c.text(words, label, kind, theme.text);
-    let mut parts = vec![(Part::Talk, talk), (Part::Words, label)];
-    let mut x = label.x + text + 10.0;
+    c.round(inside, round, if touch.typing { theme.field } else { theme.bar });
+    let label = area(inside.x + 16.0, inside.y, text, TALL);
+    if !touch.typing {
+        c.text(words, label, kind, theme.text);
+    }
+    let top = inside.y + (TALL - SMALL) / 2.0;
+    let mut parts = Vec::new();
+    let x = label.x + text + 8.0;
     match mode {
         Mode::Working | Mode::Waiting => {
-            let (ground, mark) = if theme == DARK { (theme.key, WHITE) } else { (NIGHT, WHITE) };
-            c.disc(x + 22.0, inside.y + 28.0, 22.0, ground);
-            c.round(area(x + 15.0, inside.y + 21.0, 14.0, 14.0), 4.0, mark);
-            parts.push((Part::Stop, area(x, inside.y + 6.0, 44.0, 44.0)));
+            let button = area(x, top, SMALL, SMALL);
+            c.disc(x + 13.0, top + 13.0, 13.0, if theme == DARK { theme.key } else { NIGHT });
+            c.round(area(x + 8.5, top + 8.5, 9.0, 9.0), 2.5, WHITE);
+            parts.push((Part::Stop, button));
         }
-        _ => {
-            if mode == Mode::Showing {
-                let button = area(x, inside.y + 6.0, end - 40.0, 44.0);
-                c.round(button, 22.0, theme.key);
-                c.text(act, button, kind.center(), theme.text);
-                parts.push((Part::DoIt, button));
-                x += button.w;
-            }
-            for i in 0..3 {
-                c.disc(x + 13.0 + i as f32 * 7.0, inside.y + 28.0, 2.0, theme.soft);
-            }
-            parts.push((Part::More, area(x, inside.y + 6.0, 40.0, 44.0)));
+        Mode::Showing => {
+            let button = area(x, top, extra - 6.0, SMALL);
+            c.round(button, 13.0, theme.key);
+            c.text(act, button, kind.center(), theme.text);
+            parts.push((Part::DoIt, button));
         }
+        Mode::Idle | Mode::Ended => {}
     }
+    let talk = area(x + extra, top, SMALL, SMALL);
+    let (x, y) = (talk.x + 13.0, talk.y + 13.0);
+    // Orange only while the microphone is open.
+    if voice.on {
+        c.disc(x, y, 13.0, ORANGE);
+        wave(&c, x, y, mode == Mode::Working, voice.level, phase);
+    } else {
+        microphone(&c, x, y, theme.text);
+    }
+    if touch.over || touch.typing {
+        let (right, left, y) = (inside.x + inside.w - 5.0, inside.x + 5.0, inside.y + 1.0);
+        for x in [right, left] {
+            c.disc(x, y, 10.0, theme.soft);
+            c.disc(x, y, 9.0, theme.ground);
+        }
+        c.lines(&[(right - 3.5, y - 3.5), (right + 3.5, y + 3.5)], 1.6, theme.text);
+        c.lines(&[(right + 3.5, y - 3.5), (right - 3.5, y + 3.5)], 1.6, theme.text);
+        for i in 0..3 {
+            c.disc(left - 4.0 + i as f32 * 4.0, y, 1.3, theme.text);
+        }
+        parts.push((Part::Close, area(right - 11.0, y - 11.0, 22.0, 22.0)));
+        parts.push((Part::More, area(left - 11.0, y - 11.0, 22.0, 22.0)));
+    }
+    parts.push((Part::Talk, talk));
+    parts.push((Part::Words, label));
     Some(Look { canvas: c, parts, width, height })
 }
 
@@ -139,7 +170,7 @@ pub fn bar(mode: Mode, words: &str, voice: Voice, phase: f32, theme: Theme, scal
 /// person have to reach the program below.
 pub fn shade(bar: &Look, scale: f32) -> Option<Canvas> {
     let c = Canvas::new(bar.width, bar.height, scale)?;
-    c.shadow(area(EDGE, EDGE, bar.width - 2.0 * EDGE, bar.height - 2.0 * EDGE), 28.0, 16.0);
+    c.shadow(area(EDGE, EDGE, bar.width - 2.0 * EDGE, bar.height - 2.0 * EDGE), TALL / 2.0, 14.0);
     Some(c)
 }
 
