@@ -49,6 +49,7 @@ pub struct Models {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Choice {
     model: Option<String>,
+    effort: Option<String>,
     tier: Option<String>,
 }
 
@@ -227,7 +228,7 @@ impl Server {
             "isolatedDynamicTools": true,
             "dynamicTools": [],
         }))?;
-        Ok(Conversation { thread })
+        Ok(Conversation { thread, effort: choice.effort.clone().unwrap_or("low".into()) })
     }
 
     /// Starts a voice call and gives the answer to the offer. The conversation behind
@@ -311,7 +312,7 @@ fn choose(list: &Value) -> Models {
     let list = list.as_array().map(Vec::as_slice).unwrap_or_default();
     let named = |name: &str| list.iter().find(|model| model["id"].as_str().is_some_and(|id| id.contains(name)));
     let default = list.iter().find(|model| model["isDefault"] == true);
-    let choice = |model: Option<&Value>| {
+    let choice = |model: Option<&Value>, light: bool| {
         let model = model.or(default);
         // The faster service only where it does not spend more of the plan.
         let tier = model
@@ -319,9 +320,13 @@ fn choose(list: &Value) -> Models {
             .into_iter()
             .flatten()
             .find(|tier| tier["id"] == "priority" && tier["description"].as_str().is_some_and(|text| !text.contains("usage")));
-        Choice { model: model.and_then(|model| model["id"].as_str()).map(Into::into), tier: tier.and_then(|tier| tier["id"].as_str()).map(Into::into) }
+        // How much it thinks before the first action: the least that the light one accepts.
+        let efforts: Vec<&str> =
+            model.and_then(|model| model["supportedReasoningEfforts"].as_array()).into_iter().flatten().filter_map(|effort| effort["reasoningEffort"].as_str().or(effort.as_str())).collect();
+        let effort = if light { ["none", "minimal", "low"].into_iter().find(|effort| efforts.contains(effort)) } else { None };
+        Choice { effort: effort.map(Into::into), model: model.and_then(|model| model["id"].as_str()).map(Into::into), tier: tier.and_then(|tier| tier["id"].as_str()).map(Into::into) }
     };
-    Models { fast: choice(named("luna")), best: choice(named("sol")) }
+    Models { fast: choice(named("luna"), true), best: choice(named("sol"), false) }
 }
 
 pub struct Thread {
@@ -358,6 +363,7 @@ impl Drop for Thread {
 
 pub struct Conversation {
     thread: Thread,
+    effort: String,
 }
 
 impl Conversation {
@@ -365,26 +371,41 @@ impl Conversation {
         self.thread.server.alive()
     }
 
-    pub fn ask(&self, prompt: &str, picture: Option<&Path>, schema: &Value, limit: Duration, stopped: &dyn Fn() -> bool) -> Result<String, String> {
+    pub fn ask(&self, prompt: &str, picture: Option<&Path>, schema: &Value, limit: Duration, stopped: &dyn Fn() -> bool, partial: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
         let thread = &self.thread;
         let mut input = vec![json!({"type": "text", "text": prompt, "text_elements": []})];
         if let Some(picture) = picture {
             input.push(json!({"type": "localImage", "path": picture}));
         }
-        let turn = thread.server.call("turn/start", json!({"threadId": thread.id, "input": input, "effort": "low", "outputSchema": schema}))?;
-        let result = self.wait(limit, stopped);
+        let turn = thread.server.call("turn/start", json!({"threadId": thread.id, "input": input, "effort": self.effort, "outputSchema": schema}))?;
+        let result = self.wait(limit, stopped, partial);
         if result.is_err() {
             thread.interrupt(&json!({"params": turn}));
         }
         result
     }
 
-    fn wait(&self, limit: Duration, stopped: &dyn Fn() -> bool) -> Result<String, String> {
-        let deadline = Instant::now() + limit;
+    fn wait(&self, limit: Duration, stopped: &dyn Fn() -> bool, partial: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
+        let (mut item, mut written) = (Value::Null, String::new());
+        let mut deadline = Instant::now() + limit;
         let mut answer = None;
         loop {
             match self.thread.events.recv_timeout(Duration::from_millis(50)) {
                 Ok(event) => {
+                    if event["method"] == "item/agentMessage/delta" {
+                        if let Some(more) = event["params"]["delta"].as_str() {
+                            if item != event["params"]["itemId"] {
+                                item = event["params"]["itemId"].clone();
+                                written.clear();
+                            }
+                            written.push_str(more);
+                            let before = Instant::now();
+                            partial(&written);
+                            // A card may wait for the person in the middle.
+                            deadline += before.elapsed();
+                        }
+                        continue;
+                    }
                     if turn_event(&event, &mut answer)? {
                         return answer.ok_or("o Codex terminou sem responder".into());
                     }
@@ -487,12 +508,12 @@ mod tests {
         let list = json!([
             {"id": "gpt-9-astra", "isDefault": true, "serviceTiers": tier("2x speed, increased usage")},
             {"id": "gpt-9-sol", "serviceTiers": tier("2x speed, increased usage")},
-            {"id": "gpt-9-luna", "serviceTiers": tier("1.5x speed")},
+            {"id": "gpt-9-luna", "serviceTiers": tier("1.5x speed"), "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "minimal"}]},
             {"id": "gpt-8-luna"},
         ]);
         let models = choose(&list);
-        assert_eq!(models.fast, Choice { model: Some("gpt-9-luna".into()), tier: Some("priority".into()) });
-        assert_eq!(models.best, Choice { model: Some("gpt-9-sol".into()), tier: None });
+        assert_eq!(models.fast, Choice { effort: Some("minimal".into()), model: Some("gpt-9-luna".into()), tier: Some("priority".into()) });
+        assert_eq!(models.best, Choice { effort: None, model: Some("gpt-9-sol".into()), tier: None });
         assert_eq!(choose(&json!([{"id": "outro", "isDefault": true}])).fast.model.as_deref(), Some("outro"));
         assert_eq!(choose(&Value::Null), Models::default());
     }

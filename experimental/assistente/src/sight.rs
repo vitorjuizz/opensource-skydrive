@@ -13,6 +13,48 @@ static JPEG: GUID = GUID::from_u128(0x557cf401_1a04_11d3_9a73_0000f81ef32e);
 const FULL: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
 const WIDEST: i32 = 1_400;
 
+/// The monitor of a window, as it is seen. Goes to a PNG file and to the clipboard.
+pub fn print(window: HWND, file: &Path) -> Result<(), String> {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Graphics::Gdi::{BitBlt, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow, SRCCOPY};
+    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    static PNG: GUID = GUID::from_u128(0x557cf406_1a04_11d3_9a73_0000f81ef32e);
+    let path: Vec<u16> = file.as_os_str().to_string_lossy().encode_utf16().chain([0]).collect();
+    // SAFETY: every object is made here and freed once; the picture belongs to Windows
+    // after it is in the clipboard.
+    unsafe {
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY), &raw mut info).as_bool() {
+            return Err("não achei a tela".into());
+        }
+        let r = info.rcMonitor;
+        let (width, height) = (r.right - r.left, r.bottom - r.top);
+        let screen = GetDC(None);
+        let (memory, bitmap) = (CreateCompatibleDC(Some(screen)), CreateCompatibleBitmap(screen, width, height));
+        let old = SelectObject(memory, bitmap.into());
+        let drawn = BitBlt(memory, 0, 0, width, height, Some(screen), r.left, r.top, SRCCOPY).is_ok();
+        SelectObject(memory, old);
+        let mut picture: *mut GpBitmap = std::ptr::null_mut();
+        GdipCreateBitmapFromHBITMAP(bitmap, HPALETTE::default(), &raw mut picture);
+        let saved = drawn && !picture.is_null() && GdipSaveImageToFile(picture.cast(), PCWSTR(path.as_ptr()), &raw const PNG, std::ptr::null()) == Status(0);
+        if !picture.is_null() {
+            GdipDisposeImage(picture.cast());
+        }
+        let _ = DeleteDC(memory);
+        ReleaseDC(None, screen);
+        let mut given = false;
+        if saved && OpenClipboard(None).is_ok() {
+            const BITMAP: u32 = 2;
+            given = EmptyClipboard().is_ok() && SetClipboardData(BITMAP, Some(HANDLE(bitmap.0))).is_ok();
+            let _ = CloseClipboard();
+        }
+        if !given {
+            let _ = DeleteObject(bitmap.into());
+        }
+        if saved { Result::Ok(()) } else { Err("não consegui guardar o print".into()) }
+    }
+}
+
 pub fn take(window: HWND, file: &Path) -> Option<Picture> {
     let mut place = RECT::default();
     // SAFETY: writes to a local value.

@@ -26,6 +26,7 @@ fn main() {
         }
     }
     save("ponteiro", &look::pointer(1.5, 0.4).unwrap());
+    save("ponteiro-grande", &look::pointer(1.5, 1.0).unwrap());
     save("resposta", &look::answer("Abri o Bloco de Notas e escrevi banana, tomate, coentro e ovos. Quer que eu salve?", 1.5).unwrap());
     let what = "Clicar em \"Enviar\" em Nova mensagem (outlook.exe)";
     let card = CardText { what, why: "pode enviar, apagar, instalar ou confirmar algo", always: Some("Clicar em \"Enviar\" em outlook.exe"), seconds: 24, focus: None };

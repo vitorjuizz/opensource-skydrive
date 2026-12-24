@@ -46,7 +46,8 @@ fn site(title: &str) -> String {
 pub fn scope(action: &Action, element: Option<&AccessibleElement>, window: Option<&WindowRef>, typed_in: Option<&str>) -> Option<Scope> {
     let verdict = guard::judge(action, element, window, typed_in);
     let strong = match &verdict {
-        Verdict::Never(_) => return None,
+        // Money is never released for good.
+        Verdict::Never(_) | Verdict::Pay(_) => return None,
         Verdict::Ask(_) => true,
         Verdict::Go => false,
     };
@@ -64,7 +65,8 @@ pub fn scope(action: &Action, element: Option<&AccessibleElement>, window: Optio
         Action::Tab(_) => return make(&["aba"], "Trocar de aba no Chrome".into()),
         Action::Minimize(_) => return make(&["minimizar"], "Minimizar janelas".into()),
         Action::CloseTab(_) => return make(&["fechar_aba"], "Fechar abas do Chrome".into()),
-        Action::Wait | Action::Look | Action::Show { .. } => return None,
+        Action::OpenItem(name) => return make(&["icone", &normalize(name)], format!("Abrir \"{}\" da área de trabalho", guard::clean(name))),
+        Action::Wait | Action::Look | Action::Show { .. } | Action::Print | Action::ReadText(_) => return None,
         _ => {}
     }
     let window = window?;

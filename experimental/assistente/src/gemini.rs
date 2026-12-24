@@ -9,8 +9,9 @@ use std::time::Duration;
 
 const ADDRESS: &str = "https://generativelanguage.googleapis.com/v1beta/models";
 const LIMIT: Duration = Duration::from_secs(65);
-const FAST: &str = "gemini-3.5-flash-lite";
-const HARD: &str = "gemini-3.8-flash";
+/// Each model has its own free limit in the same account.
+const FAST: [&str; 3] = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"];
+const HARD: [&str; 3] = ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"];
 
 fn file(folder: &Path) -> PathBuf {
     folder.join("gemini.dat")
@@ -54,9 +55,9 @@ fn body(system: &str, prompt: &str, schema: &Value, picture: Option<&Path>) -> V
 }
 
 /// What curl reads: quotes and bars have to be escaped.
-fn config(address: &str, key: &str, body: &Value) -> String {
+pub(crate) fn config(address: &str, key: &str, body: &Value) -> String {
     let quoted = body.to_string().replace('\\', "\\\\").replace('"', "\\\"");
-    format!("url = \"{address}\"\nheader = \"x-goog-api-key: {key}\"\nheader = \"Content-Type: application/json\"\ndata-raw = \"{quoted}\"\nsilent\nmax-time = 60\n")
+    format!("url = \"{address}\"\nheader = \"{key}\"\nheader = \"Content-Type: application/json\"\ndata-raw = \"{quoted}\"\nsilent\nno-buffer\nmax-time = 60\n")
 }
 
 fn answer(text: &str) -> Result<String, String> {
@@ -72,21 +73,36 @@ fn answer(text: &str) -> Result<String, String> {
     Ok(parts.iter().filter(|part| part["thought"] != true).filter_map(|part| part["text"].as_str()).collect())
 }
 
-pub fn ask(curl: &Path, folder: &Path, hard: bool, picture: Option<&Path>, prompt: &str, stopped: &dyn Fn() -> bool) -> Result<String, String> {
+pub fn ask(curl: &Path, folder: &Path, hard: bool, picture: Option<&Path>, prompt: &str, stopped: &dyn Fn() -> bool, partial: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
     let schema = serde_json::from_str(&plan::schema()).map_err(|_| "formato inválido")?;
     let key = std::fs::read(file(folder)).ok().and_then(|data| seal::open(&data)).ok_or("não achei a chave do Gemini")?;
     let address = std::env::var("OSSK_GEMINI_TESTE").ok().filter(|address| cfg!(debug_assertions) && address.starts_with("http://127.0.0.1:")).unwrap_or(ADDRESS.into());
     let body = body(plan::SYSTEM, prompt, &schema, picture);
     let mut last = String::new();
-    for model in if hard { [HARD, FAST] } else { [FAST, HARD] } {
+    for model in if hard { HARD } else { FAST } {
         let mut command = brain::command(curl, folder);
         command.args(["-K", "-"]);
-        let mut text = String::new();
-        brain::run(command, Some(&config(&format!("{address}/{model}:generateContent"), &key, &body)), LIMIT, stopped, |line| {
-            text.push_str(line);
-            text.push('\n');
+        let (mut text, mut said) = (String::new(), String::new());
+        brain::run(command, Some(&config(&format!("{address}/{model}:streamGenerateContent?alt=sse"), &format!("x-goog-api-key: {key}"), &body)), LIMIT, stopped, |line| {
+            match line.strip_prefix("data:") {
+                Some(piece) => {
+                    if let Ok(more) = answer(piece) {
+                        said.push_str(&more);
+                        partial(&said);
+                    } else if said.is_empty() {
+                        text = piece.into();
+                    }
+                }
+                None => {
+                    text.push_str(line);
+                    text.push('\n');
+                }
+            }
             Ok(())
         })?;
+        if !said.trim().is_empty() {
+            return Ok(said);
+        }
         match answer(&text) {
             Ok(said) => return Ok(said),
             Err(error) => last = error,
@@ -147,10 +163,10 @@ mod tests {
         // SAFETY: no other test reads this name.
         unsafe { std::env::set_var("OSSK_GEMINI_TESTE", format!("http://127.0.0.1:{port}")) };
         let prompt = "e1 Button \"Salvar\" C:\\Notas\\ção\nlinha 2 \t fim";
-        let said = ask(Path::new("curl"), &folder, false, None, prompt, &|| false);
+        let said = ask(Path::new("curl"), &folder, false, None, prompt, &|| false, &mut |_| false);
         assert_eq!(said.as_deref(), Ok("certo"));
         let list = seen.join().unwrap();
-        assert!(list[0].0.contains(FAST) && list[1].0.contains(HARD) && list[0].0.contains("x-goog-api-key: AIza"));
+        assert!(list[0].0.contains(FAST[0]) && list[1].0.contains(FAST[1]) && list[0].0.contains("x-goog-api-key: AIza"));
         assert_eq!(list[1].1["contents"][0]["parts"][0]["text"], prompt);
         std::fs::remove_dir_all(&folder).unwrap();
     }

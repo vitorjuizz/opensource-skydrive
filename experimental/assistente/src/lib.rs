@@ -10,6 +10,7 @@ pub mod draw;
 #[cfg(windows)]
 pub mod eyes;
 pub mod files;
+pub mod free;
 pub mod gemini;
 pub mod grants;
 pub mod guard;
@@ -19,7 +20,10 @@ pub mod live;
 pub mod local;
 #[cfg(windows)]
 pub mod look;
+#[cfg(windows)]
+pub mod mail;
 pub mod memory;
+pub mod papers;
 pub mod places;
 pub mod plan;
 #[cfg(windows)]

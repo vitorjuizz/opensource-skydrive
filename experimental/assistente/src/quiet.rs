@@ -240,10 +240,20 @@ impl Quiet {
             unsafe { tab.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).and_then(|pattern| pattern.CurrentIsSelected()) }.is_ok_and(|yes| yes.as_bool())
         };
         let fits: Vec<_> = tabs.iter().filter(|tab| if name.is_empty() { seen(tab) } else { crate::places::resembles(name, &called(tab)) }).collect();
+        // "A aba Google" is the one called only so, before the ones that also have the word.
+        let exact: Vec<_> =
+            fits.iter().filter(|tab| !name.is_empty() && crate::places::sound(&crate::places::parts(&called(tab)).first().cloned().unwrap_or_default()) == crate::places::sound(name)).collect();
+        // The page in sight may be known by its address, that the title does not have.
+        let here = || self.page(window).and_then(|(_, address)| address).is_some_and(|address| crate::places::same_site(name, &address));
         let tab = match fits[..] {
+            [] if !name.is_empty() && here() => tabs.iter().find(|tab| seen(tab)).ok_or("não achei a aba atual")?,
             [] => return Ok(None),
             [one] => one,
-            _ => fits.iter().find(|tab| seen(tab)).ok_or("há mais de uma aba com esse nome; diga outra parte do título")?,
+            _ if exact.len() == 1 => exact[0],
+            _ => fits
+                .iter()
+                .find(|tab| seen(tab))
+                .ok_or_else(|| format!("há mais de uma aba assim: {}. Diga outra parte do título", fits.iter().map(|tab| crate::guard::clean(&called(tab))).collect::<Vec<_>>().join("; ")))?,
         };
         if tabs.len() == 1 {
             return Err("é a única aba, e fechá-la fecharia o navegador".into());
@@ -281,6 +291,34 @@ impl Quiet {
         };
         let address = self.value(&element).filter(|text| !text.is_empty());
         Some((element, address))
+    }
+
+    /// All the text of the page or of the document, seen or not.
+    pub fn whole_text(&self, window: HWND) -> Option<String> {
+        const MOST: i32 = 60_000;
+        let read = |element: &IUIAutomationElement| {
+            // SAFETY: only reads.
+            unsafe {
+                let text = element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok()?.DocumentRange().ok()?.GetText(MOST).ok()?;
+                Some(String::from_utf16_lossy(&text)).filter(|text| !text.trim().is_empty())
+            }
+        };
+        let mut best = String::new();
+        for id in [UIA_DocumentControlTypeId, UIA_EditControlTypeId] {
+            let kind = variant(VT_I4.0, |inner| inner.lVal = id.0);
+            // SAFETY: only reads.
+            let list = unsafe {
+                let condition = self.client.CreatePropertyCondition(UIA_ControlTypePropertyId, &kind).ok()?;
+                self.root(window).ok()?.FindAll(TreeScope_Subtree, &condition).ok()?
+            };
+            // SAFETY: only reads.
+            let texts = unsafe { (0..list.Length().unwrap_or(0).min(20)).filter_map(|index| list.GetElement(index).ok()) }.filter_map(|element| read(&element));
+            best = texts.fold(best, |best, text| if text.len() > best.len() { text } else { best });
+            if best.len() > 200 {
+                break;
+            }
+        }
+        (!best.is_empty()).then_some(best)
     }
 
     pub fn value(&self, element: &IUIAutomationElement) -> Option<String> {

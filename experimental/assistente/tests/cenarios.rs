@@ -490,6 +490,74 @@ fn works_while_the_person_types() {
     unsafe { SendMessageW(app.panel, WM_COMMAND, Some(WPARAM(110)), None) };
     report.check("volta pelo ícone", seen(), "");
 
+    println!("\n12. Teclado e mouse próprios");
+    let office = now(&office);
+    let page = std::env::current_dir().unwrap().join("testes").join("conversa.html").to_string_lossy().replace('\\', "/");
+    let _ = Command::new(desk::chrome().unwrap()).args(["--profile-directory=Default", &format!("file:///{page}")]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    until(15, || open("OSSK Conversa web")).expect("the chat");
+    wait(1_500);
+    put_at(&office, 380, 0, 640, 700);
+    put_at(&typist.window, 0, 0, 380, 700);
+    let rest = || {
+        // The person is in the other window, with the mouse there.
+        desk::bring(&typist.window).unwrap();
+        let _ = unsafe { SetCursorPos(190, 400) };
+        wait(500);
+    };
+    let kept = || (desk::front() == typist.window.handle, cursor());
+    rest();
+    let started = Instant::now();
+    let answer = app.ask("escreva bom dia, João no campo Digite uma mensagem no perfil Trabalho");
+    println!("  mensagem em {:?}; frente e mouse {:?}", started.elapsed(), kept());
+    report.check("escreve na conversa sem o teclado da pessoa", open("RASCUNHO bom dia, João").is_some(), format!("{answer} {}", now(&office).title));
+    report.check("sem tirar a janela nem o mouse da pessoa", kept() == (true, (190, 400)), format!("{:?}", kept()));
+
+    println!("\n13. Permitir tudo");
+    drop(app);
+    let prefs = local.join("OSSK Assistente").join("preferencias.txt");
+    let old = std::fs::read_to_string(&prefs).unwrap();
+    std::fs::write(&prefs, old.lines().filter(|line| !line.starts_with("tudo=")).chain(["tudo=1"]).collect::<Vec<_>>().join("\n")).unwrap();
+    let app = App::start();
+    rest();
+    let answer = app.ask("aperte enter no perfil Trabalho");
+    report.check("envia uma vez, sem cartão", until(4, || open("ENVIADA 1 bom dia, João").or(open("ENVIADA 1 "))).is_some(), format!("{answer} {}", now(&office).title));
+    report.check("devolve a janela e o mouse", until(3, || (kept() == (true, (190, 400))).then_some(())).is_some(), format!("{:?}", kept()));
+    app.ask("aperte control a no perfil Trabalho");
+    report.check("usa atalho com ctrl e devolve", until(3, || (kept() == (true, (190, 400))).then_some(())).is_some(), format!("{:?} {}", kept(), app.text(LOG)));
+    app.say("clique em Pagar com Pix no perfil Trabalho");
+    report.check("pagamento pergunta mesmo com tudo permitido", App::card() && open("OSSK PAGOU").is_none(), app.text(LOG));
+    app.say("para");
+    wait(600);
+    let pictures = assistente::files::known().into_iter().find(|(name, _)| *name == "imagens").unwrap().1;
+    let started = Instant::now();
+    let answer = app.ask("tira print dessa tela");
+    let prints: Vec<u64> = ["Capturas de tela", "Screenshots"]
+        .iter()
+        .flat_map(|name| std::fs::read_dir(pictures.join(name)).into_iter().flatten().flatten())
+        .filter_map(|file| Some(file.metadata().ok()?.len()))
+        .collect();
+    println!("  print em {:?}: {prints:?} bytes", started.elapsed());
+    report.check("tira e guarda o print", prints.iter().any(|size| *size > 15_000), &answer);
+    let desktop = assistente::files::known().into_iter().find(|(name, _)| *name == "area de trabalho").unwrap().1;
+    std::fs::create_dir_all(&desktop).unwrap();
+    std::fs::write(desktop.join("Hibernar teste.txt"), "x").unwrap();
+    let answer = app.ask("na área de trabalho, clique em Hibernar teste");
+    report.check("abre um ícone da área de trabalho", until(15, || open("Hibernar teste")).is_some(), &answer);
+    if let Some(window) = open("Hibernar teste") {
+        let _ = desk::close(&window);
+    }
+    let _ = std::fs::remove_file(desktop.join("Hibernar teste.txt"));
+    let quiet = assistente::quiet::Quiet::new().unwrap();
+    let text = quiet.whole_text(handle(&joao)).unwrap_or_default();
+    report.check("lê a página inteira, até o que não aparece", text.contains("Parágrafo 1.") && text.contains("Parágrafo 120."), text.len());
+    rest();
+    let started = Instant::now();
+    app.ask("role para baixo no perfil João Vitor e minimize o perfil João Vitor");
+    report.check("dois pedidos em uma frase", until(3, || now(&joao).minimized.then_some(())).is_some(), app.text(LOG));
+    println!("  dois pedidos em {:?}", started.elapsed());
+    let answer = app.ask("quais abas estão abertas");
+    report.check("diz as abas", answer.contains("Trabalho") && answer.contains("OSSK"), &answer);
+
     println!("\nmedidas:\n{}", std::fs::read_to_string(local.join("OSSK Assistente").join("medidas.csv")).unwrap_or_default());
     drop((app, typist));
     let _ = Command::new("taskkill").args(["/F", "/IM", "chrome.exe"]).stdout(Stdio::null()).stderr(Stdio::null()).status();

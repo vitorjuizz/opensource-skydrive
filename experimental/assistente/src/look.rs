@@ -177,14 +177,20 @@ pub fn shade(bar: &Look, scale: f32) -> Option<Canvas> {
 /// The pointer. Its middle is `POINTER` from the corner of the drawing.
 pub const POINTER: f32 = 22.0;
 pub fn pointer(scale: f32, big: f32) -> Option<Look> {
-    let c = Canvas::new(44.0, 44.0, scale)?;
-    let r = 14.0 + 3.0 * big;
-    c.disc(POINTER, POINTER, r, 0x38FF_8A1F);
-    c.ring(POINTER, POINTER, r, 7.0, WHITE);
-    c.ring(POINTER, POINTER, r, 3.5, DEEP);
-    c.disc(POINTER, POINTER, 5.0, WHITE);
-    c.disc(POINTER, POINTER, 3.6, DEEP);
-    Some(Look { canvas: c, parts: Vec::new(), width: 44.0, height: 44.0 })
+    let c = Canvas::new(66.0, 66.0, scale)?;
+    c.disc(POINTER, POINTER, 12.0 + 6.0 * big, 0x30FF_8A1F);
+    // The tip is in the middle of the halo; two short waves say whose hand it is.
+    let hand = |by: f32| [(0.0, 0.0), (7.2, 22.5), (9.6, 11.6), (20.0, 8.2)].map(|(x, y)| (POINTER + x + by, POINTER + y + by));
+    c.shape(&hand(1.2), 5.0, 0x3000_0000);
+    c.shape(&hand(0.0), 5.0, WHITE);
+    c.shape(&hand(0.0), 1.4, DEEP);
+    for (reach, width) in [(24.0, 2.6), (30.0, 2.2)] {
+        let r = reach + 1.5 * big;
+        let arc = [[POINTER + r, POINTER + r * 0.62, POINTER + r * 0.97, POINTER + r * 0.8, POINTER + r * 0.8, POINTER + r * 0.97, POINTER + r * 0.62, POINTER + r]];
+        c.curve(&arc, width + 2.2, WHITE);
+        c.curve(&arc, width, DEEP);
+    }
+    Some(Look { canvas: c, parts: Vec::new(), width: 66.0, height: 66.0 })
 }
 
 /// A small arrow at the start of the line being read. Its tip is in the middle.

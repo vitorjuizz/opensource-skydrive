@@ -4,7 +4,7 @@ use crate::agent::{Desktop, Hand, POINT_ID, Picture};
 use crate::files::{self, Job};
 use crate::places::{Monitor, Profile, Window};
 use crate::quiet::Quiet;
-use crate::{desk, guard, hands, local};
+use crate::{desk, guard, hands, local, mail, papers};
 use ossk_core_types::{AccessibleElement, Observation, Rect, WindowRef};
 use ossk_driver_api::{DesktopDriver, DriverError};
 use ossk_policy::dictionary::normalize;
@@ -56,6 +56,10 @@ pub struct Computer {
     /// What was open before the last opening, and what came after it.
     before: Vec<isize>,
     fresh: Option<Window>,
+    /// What the person had in front, where the mouse was, and what came forward.
+    lent: Option<(isize, POINT, isize)>,
+    /// The page where a text was written behind the person.
+    wrote: Option<isize>,
 }
 
 fn handle(id: &str) -> Option<HWND> {
@@ -90,11 +94,36 @@ impl Computer {
                 let _ = client.SetTransactionTimeout(1_000);
             }
         }
-        Ok(Self { driver: WindowsDriver::new().map_err(explain)?, client, apps, started: 0, stage, quiet: Quiet::new().ok(), read: Vec::new(), moves: Vec::new(), before: Vec::new(), fresh: None })
+        Ok(Self {
+            driver: WindowsDriver::new().map_err(explain)?,
+            client,
+            apps,
+            started: 0,
+            stage,
+            quiet: Quiet::new().ok(),
+            read: Vec::new(),
+            moves: Vec::new(),
+            before: Vec::new(),
+            fresh: None,
+            lent: None,
+            wrote: None,
+        })
     }
 
     pub fn begin(&mut self, started: u64) {
         self.started = started;
+        (self.lent, self.wrote) = (None, None);
+    }
+
+    fn borrow(&mut self, target: HWND) {
+        let mut at = POINT::default();
+        // SAFETY: only reads which window is in front and where the mouse is.
+        let front = unsafe {
+            let _ = GetCursorPos(&raw mut at);
+            GetForegroundWindow()
+        };
+        let (front, at) = self.lent.map_or((front.0 as isize, at), |(front, at, _)| (front, at));
+        self.lent = Some((front, at, target.0 as isize));
     }
 
     /// Menus and lists that the window opened on top of itself.
@@ -116,13 +145,19 @@ impl Computer {
         }
     }
 
-    fn at_front(&self, window: &WindowRef) -> Result<HWND, String> {
+    fn at_front(&mut self, window: &WindowRef) -> Result<HWND, String> {
         let hwnd = handle(&window.id).ok_or("janela desconhecida")?;
+        self.borrow(hwnd);
         // SAFETY: asks Windows to bring a window forward and reads which one is.
         unsafe {
             if GetForegroundWindow() != hwnd {
                 let _ = SetForegroundWindow(hwnd);
-                std::thread::sleep(Duration::from_millis(150));
+                for _ in 0..15 {
+                    if GetForegroundWindow() == hwnd {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
             }
             if GetForegroundWindow() == hwnd { Ok(hwnd) } else { Err("não consegui trazer a janela para a frente".into()) }
         }
@@ -234,6 +269,7 @@ impl Desktop for Computer {
     fn click(&mut self, _: &WindowRef, place: &Rect, double: bool) -> Result<(), String> {
         let (x, y) = hands::center(place);
         let root = hands::window_at(x, y);
+        self.borrow(root);
         hands::click(self.started, place, double, || hands::window_at(x, y) == root)
     }
 
@@ -244,8 +280,126 @@ impl Desktop for Computer {
     }
 
     fn key(&mut self, window: &WindowRef, keys: &str) -> Result<(), String> {
-        self.at_front(window)?;
+        // "win+d" is for Windows, and with nothing in front a key is for the desktop.
+        if !window.id.is_empty() {
+            self.at_front(window)?;
+        }
         hands::key(self.started, keys)
+    }
+
+    fn give_back(&mut self) {
+        let Some((front, at, target)) = self.lent.take() else { return };
+        // SAFETY: only reads which window is in front.
+        let now = unsafe { GetForegroundWindow() }.0 as isize;
+        if hands::taken() || hands::STOP.now() != self.started {
+            return;
+        }
+        if front != target && now == target {
+            if let Some(window) = desk::windows().into_iter().find(|w| w.handle == front && !w.minimized) {
+                let _ = desk::bring(&window);
+            }
+        }
+        hands::put(at.x, at.y);
+    }
+
+    fn write_behind(&mut self, observation: &Observation, index: usize, text: &str) -> Result<(), Hand> {
+        let needed = |why: &str| Hand::Needed(why.into());
+        let root = handle(&observation.window.id).ok_or(needed("janela desconhecida"))?;
+        let page = mail::page(root).ok_or(needed("não é uma página"))?;
+        let quiet = self.quiet.as_ref().ok_or(needed("sem acessibilidade"))?;
+        let wanted = observation.elements.get(index).ok_or(needed("alvo desconhecido"))?;
+        let live = quiet.find(root, &wanted.id).map_err(|why| needed(&why))?;
+        let plain = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let read = || quiet.value(&live).map(|value| plain(&value)).unwrap_or_default();
+        // An old draft has to be selected first, and that takes the real keyboard.
+        let before = read();
+        if text.contains(['\n', '\r']) || !(before.is_empty() || before == plain(&wanted.name)) {
+            return Err(needed("já há um texto no campo"));
+        }
+        let place = Quiet::bounds(&live).ok_or(needed("o campo não está à vista"))?;
+        self.point(root, &place);
+        let (x, y) = hands::center(&place);
+        if !mail::click(page, x, y) || !mail::text(page, text) {
+            return Err(needed("a página não recebeu"));
+        }
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(25));
+            if read() == plain(text) {
+                self.wrote = Some(root.0 as isize);
+                return Ok(());
+            }
+        }
+        if read() == before { Err(needed("a página ignorou")) } else { Err(Hand::Failed("o campo ficou com outro texto".into())) }
+    }
+
+    fn enter_behind(&mut self, window: &WindowRef) -> Result<(), Hand> {
+        let root = handle(&window.id).filter(|root| self.wrote.take() == Some(root.0 as isize)).ok_or(Hand::Needed("não escrevi aqui".into()))?;
+        let page = mail::page(root).ok_or(Hand::Needed("não é uma página".into()))?;
+        if mail::key(page, 13) { Ok(()) } else { Err(Hand::Needed("a página não recebeu".into())) }
+    }
+
+    fn print(&mut self) -> Result<String, String> {
+        let pictures = files::known().into_iter().find(|(name, _)| *name == "imagens").map(|(_, path)| path).ok_or("não achei a pasta Imagens")?;
+        let folder = ["Capturas de tela", "Screenshots"].iter().map(|name| pictures.join(name)).find(|path| path.is_dir()).unwrap_or_else(|| pictures.join("Capturas de tela"));
+        std::fs::create_dir_all(&folder).map_err(|_| "não consegui abrir a pasta Imagens")?;
+        // SAFETY: only reads the clock.
+        let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        let name = format!("Print {:04}-{:02}-{:02} {:02}{:02}{:02}-{:03}.png", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds);
+        crate::sight::print(HWND(FRONT.load(Ordering::Relaxed) as *mut c_void), &folder.join(&name))?;
+        Ok(format!("Print copiado e salvo em Imagens: {name}. Para colar, diga \"cole aqui\" ou Ctrl+V."))
+    }
+
+    fn read_text(&mut self, window: Option<&WindowRef>, name: &str) -> Result<String, String> {
+        let here = desk::windows().iter().filter(|w| w.process == "explorer.exe" && !w.minimized).find_map(|w| files::explorer_folder(w.handle));
+        let folders = || {
+            let mut list: Vec<PathBuf> =
+                here.clone().into_iter().chain(files::known().into_iter().filter(|(name, _)| matches!(*name, "downloads" | "documentos" | "area de trabalho")).map(|(_, path)| path)).collect();
+            list.dedup();
+            list
+        };
+        if !name.is_empty() {
+            return papers::read(&papers::find(name, &folders()).ok_or(format!("não achei {name} em Downloads, Documentos nem na área de trabalho"))?);
+        }
+        let window = window.ok_or("nenhuma janela na frente")?;
+        let root = handle(&window.id).ok_or("a janela fechou")?;
+        let quiet = self.quiet.as_ref().ok_or("sem acessibilidade")?;
+        // A PDF of this computer, in Chrome or in its own program.
+        let address = if BROWSERS.contains(&window.process.to_lowercase().as_str()) { quiet.page(root).and_then(|(_, address)| address) } else { None };
+        let file = address.filter(|address| address.to_lowercase().ends_with(".pdf")).and_then(|address| files::from_url(&address)).filter(|path| path.is_file());
+        let named = || {
+            window
+                .title
+                .to_lowercase()
+                .find(".pdf")
+                .and_then(|end| window.title.get(..end + 4))
+                .and_then(|name| papers::find(name.rsplit(['\\', '/']).next()?.trim_start_matches(['*', ' ']), &folders()))
+        };
+        if let Some(path) = file.or_else(named) {
+            return papers::read(&path);
+        }
+        quiet.whole_text(root).ok_or("essa janela não informa o texto; use olhar".into())
+    }
+
+    fn open_item(&mut self, name: &str) -> Result<String, String> {
+        let public = std::env::var_os("PUBLIC").map(|path| PathBuf::from(path).join("Desktop"));
+        let desktops = files::known().into_iter().filter(|(name, _)| *name == "area de trabalho").map(|(_, path)| path).chain(public);
+        let wanted = crate::places::sound(name);
+        let mut found: Vec<(bool, PathBuf)> = desktops
+            .flat_map(|folder| std::fs::read_dir(folder).into_iter().flatten().flatten())
+            .filter_map(|entry| {
+                let title = crate::places::sound(entry.path().file_stem()?.to_str()?);
+                (title == wanted || format!(" {title} ").contains(&format!(" {wanted} "))).then(|| (title != wanted, entry.path()))
+            })
+            .collect();
+        found.sort();
+        let path = match &found[..] {
+            [] => return Err(format!("não achei {name} na área de trabalho")),
+            [(_, one)] | [(false, one), ..] => one.clone(),
+            _ => return Err(format!("há mais de um ícone com {name}; diga o nome inteiro")),
+        };
+        self.remember();
+        Command::new(system("explorer.exe")).arg(&path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|_| "o Windows não abriu")?;
+        Ok(name.into())
     }
 
     fn scroll(&mut self, window: &WindowRef, down: bool, amount: u32) -> Result<(), String> {
@@ -286,6 +440,7 @@ impl Desktop for Computer {
             .find(|w| !wanted.is_empty() && !crate::guard::private_window(w) && normalize(&w.title).contains(&wanted))
             .ok_or("não achei essa janela aberta")?;
         let hwnd = self.at_front(&window)?;
+        self.lent = None;
         FRONT.store(hwnd.0 as isize, Ordering::Relaxed);
         Ok(())
     }
@@ -388,7 +543,7 @@ impl Desktop for Computer {
     }
 
     fn results(&mut self) {
-        std::thread::sleep(Duration::from_millis(900));
+        std::thread::sleep(Duration::from_millis(500));
     }
 
     fn tabs(&mut self, window: &Window, choose: Option<&str>) -> Result<Vec<String>, String> {
@@ -479,6 +634,7 @@ impl Desktop for Computer {
     }
 
     fn bring(&mut self, window: &Window) -> Result<(), String> {
+        self.lent = None;
         desk::bring(window)
     }
 
@@ -536,7 +692,7 @@ impl Desktop for Computer {
             }
             std::thread::sleep(Duration::from_millis(60));
         }
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 

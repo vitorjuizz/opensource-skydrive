@@ -34,7 +34,7 @@ fn asks_and_stops() {
     let started = Instant::now();
     let chat = server.conversation(plan::SYSTEM, false).unwrap();
     for text in ["primeiro", "segundo"] {
-        let answer = chat.ask(text, None, &schema, Duration::from_secs(30), &|| false).unwrap();
+        let answer = chat.ask(text, None, &schema, Duration::from_secs(30), &|| false, &mut |_| false).unwrap();
         println!("{:?} {answer}", started.elapsed());
         assert!(answer.contains(text) && plan::parse(&answer).is_ok());
     }
@@ -45,11 +45,11 @@ fn asks_and_stops() {
     ];
     let file = std::env::temp_dir().join(format!("ossk-ponto-{}.png", std::process::id()));
     std::fs::write(&file, dot).unwrap();
-    let answer = chat.ask("terceiro", Some(&file), &schema, Duration::from_secs(30), &|| false).unwrap();
+    let answer = chat.ask("terceiro", Some(&file), &schema, Duration::from_secs(30), &|| false, &mut |_| false).unwrap();
     std::fs::remove_file(&file).unwrap();
     assert!(answer.contains("terceiro com imagem"), "{answer}");
     let started = Instant::now();
-    assert_eq!(chat.ask("lento", None, &schema, Duration::from_secs(30), &|| started.elapsed() > Duration::from_secs(1)), Err("parado".into()));
+    assert_eq!(chat.ask("lento", None, &schema, Duration::from_secs(30), &|| started.elapsed() > Duration::from_secs(1), &mut |_| false), Err("parado".into()));
     assert!(started.elapsed() < Duration::from_secs(2));
 }
 

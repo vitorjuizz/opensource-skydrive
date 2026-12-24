@@ -25,10 +25,14 @@ COMO USAR
   "vá para a aba do Gmail"              "minimize tudo"
   "copie o link da página"              "cole o link no WhatsApp" (cola, não envia)
   "use o perfil João Vitor" (trabalha lá por 10 minutos; "use a janela da frente" volta)
+  "tira print"                          "recorte isso"  "aperte control shift t"
+  "na área de trabalho, clique em Hibernar"
+  "abra o UOL e pesquise notícias do dia" (começa antes de você terminar)
+- PDF e documentos: "resuma esse PDF", "leia o contrato guincho e diga o valor".
 - O que precisar de raciocínio vai para o seu plano: "resuma esta página",
   "onde fica o filtro da planilha?".
 - Passe o mouse na ilha: o X fecha e desliga o microfone; os três pontos abrem conversa,
-  ajustes e permissões. Para voltar: Ctrl+Alt+V ou o ícone do assistente. Arraste para mudar de lugar.
+  ajustes e permissões. Para voltar: Ctrl+Alt+V, Ctrl+Shift+Espaço ou o ícone do assistente. Arraste para mudar de lugar.
 
 ENQUANTO VOCÊ USA O COMPUTADOR
 - Ele age por trás: seu cursor, seu teclado e a janela em uso continuam com você.
@@ -48,7 +52,9 @@ PERMISSÕES
 - Permitir uma vez: faz só agora.
 - Permitir sempre: fica registrado e ele não pergunta mais para aquele botão, naquele programa.
   O cartão diz exatamente até onde vale. Para desfazer: três pontos > Permissões > Remover.
-- Excluir e instalar perguntam sempre. Pagamento e senha ele nunca faz.
+- "Permitir tudo" (Ajustes): usa qualquer tecla, abre qualquer site e clica em Entrar sem
+  perguntar. Pagamento sempre pede o seu clique. Senha e cartão só você digita, ou o
+  Chrome, se estiver salva. Para voltar: "pare de permitir tudo".
 - O Modo cuidadoso pergunta antes de cada passo. Desligue nos Ajustes quando confiar.
 
 PARA PARAR
@@ -58,7 +64,7 @@ PARA PARAR
 - O botão Parar da ilha.
 
 O QUE ELE NÃO FAZ
-- Não paga, não compra e não digita senha, código, cartão ou documento.
+- Não digita senha, código recebido nem número de cartão. Não paga sem o seu clique.
 - Não funciona em programas abertos como administrador.
 - Só entende o que o programa informa ao Windows como botão, campo ou texto. Jogos,
   desenhos e alguns programas não informam nada.
@@ -69,7 +75,7 @@ PRIVACIDADE
 - Com ela desligada nos Ajustes, o som vira texto neste computador e não é gravado.
 - Pedido que precisa de IA vai em texto para o plano escolhido. Os outros ficam no computador.
 - Os textos de uma janela só vão para o Claude ou para o ChatGPT quando o pedido precisa de IA
-  e depois que você permite para aquele programa. Não use com banco aberto.
+  e depois que você permite para aquele programa. Com "Permitir tudo", isso inclui página de banco.
 - O assistente não tem servidor próprio e não guarda a conversa.
 
 PARA REMOVER

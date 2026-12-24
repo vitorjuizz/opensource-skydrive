@@ -122,6 +122,27 @@ pub trait Desktop {
     fn pointer(&mut self) -> Option<(i32, i32)> {
         None
     }
+    /// The whole screen in a file, that is also copied. Says where it is.
+    fn print(&mut self) -> Result<String, String> {
+        Err("não consigo tirar print aqui".into())
+    }
+    /// All the text of the window, or of the file with this name.
+    fn read_text(&mut self, _: Option<&WindowRef>, _: &str) -> Result<String, String> {
+        Err("não consigo ler esse documento".into())
+    }
+    /// Opens an icon of the desktop.
+    fn open_item(&mut self, _: &str) -> Result<String, String> {
+        Err("não achei esse ícone na área de trabalho".into())
+    }
+    /// Writes in the field of a chat, or presses Enter after it, without the keyboard.
+    fn write_behind(&mut self, _: &Observation, _: usize, _: &str) -> Result<(), Hand> {
+        Err(Hand::Needed(String::new()))
+    }
+    fn enter_behind(&mut self, _: &WindowRef) -> Result<(), Hand> {
+        Err(Hand::Needed(String::new()))
+    }
+    /// Gives back the window and the place of the mouse that a step borrowed.
+    fn give_back(&mut self) {}
     fn copy_text(&mut self, _: &str) -> Result<(), String> {
         Err("não consegui copiar".into())
     }
@@ -177,6 +198,10 @@ pub trait Person {
     fn say(&mut self, text: &str);
     /// Anything but `No` only after a physical click on the card.
     fn allows(&mut self, question: &Question) -> Answer;
+    /// Everything is allowed, but money and passwords.
+    fn free(&self) -> bool {
+        false
+    }
     /// What the person said since the last time, while the task runs.
     fn news(&mut self) -> Vec<String> {
         Vec::new()
@@ -197,6 +222,8 @@ pub struct Question<'a> {
     pub why: &'a str,
     /// How far "Permitir sempre" would go, when it is offered.
     pub always: Option<&'a str>,
+    /// Money: only a hand answers it, even with everything allowed.
+    pub money: bool,
     /// Control that would be touched.
     pub place: Option<Rect>,
 }
@@ -260,11 +287,24 @@ fn under(observation: &Observation, (x, y): (i32, i32)) -> Option<usize> {
 pub trait Mind {
     /// For the next question: think more, and see a picture.
     fn aid(&mut self, _hard: bool, _picture: Option<&std::path::Path>) {}
+    /// The next question has what a free service may not receive.
+    fn guarded(&mut self, _: bool) {}
     fn ask(&mut self, prompt: &str, stopped: &dyn Fn() -> bool) -> Result<String, String>;
+    /// `partial` gets what was written until now, and tells whether something was done
+    /// with it: then nobody else may answer the same question.
+    fn follow(&mut self, prompt: &str, stopped: &dyn Fn() -> bool, _partial: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
+        self.ask(prompt, stopped)
+    }
 }
 impl Mind for crate::brain::Relay {
     fn aid(&mut self, hard: bool, picture: Option<&std::path::Path>) {
         Self::aid(self, hard, picture);
+    }
+    fn guarded(&mut self, yes: bool) {
+        self.guarded = yes;
+    }
+    fn follow(&mut self, prompt: &str, stopped: &dyn Fn() -> bool, partial: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
+        Self::follow(self, prompt, stopped, partial)
     }
     fn ask(&mut self, prompt: &str, stopped: &dyn Fn() -> bool) -> Result<String, String> {
         Self::ask(self, prompt, stopped)
@@ -328,6 +368,28 @@ enum Local {
     Refused(String),
     /// The model may still do it.
     Model,
+}
+
+/// The work of one answer of the model.
+#[derive(Default)]
+struct Run {
+    observation: Option<Observation>,
+    history: Vec<String>,
+    eyes: bool,
+    hard: bool,
+    /// Everything was done, in order.
+    whole: bool,
+    /// The person changed something: this plan is old.
+    changed: bool,
+    /// The screen is another: the list of controls is old.
+    moved: bool,
+}
+
+enum Flow {
+    Next,
+    /// Plan again.
+    Break,
+    End,
 }
 
 enum Outcome {
@@ -399,7 +461,7 @@ impl<'a> Task<'a> {
                 None => return (None, "nenhuma janela aberta na frente".into()),
             },
         };
-        if guard::private_window(&window) {
+        if guard::closed_window(&window, self.person.free()) {
             return (None, "essa janela é de banco, pagamento ou senhas: não leio nem mexo nela".into());
         }
         match self.desktop.observe(&window) {
@@ -409,6 +471,22 @@ impl<'a> Task<'a> {
     }
 
     pub fn run(&mut self, text: &str, mind: Option<&mut dyn Mind>) {
+        self.go(text, mind);
+        self.desktop.give_back();
+    }
+
+    fn go(&mut self, text: &str, mind: Option<&mut dyn Mind>) {
+        // "Minimize os dois".
+        if let Some(doubt) = self.doubt.as_ref().filter(|doubt| local::every(text) && !doubt.windows.is_empty()).cloned() {
+            self.doubt = None;
+            for window in doubt.windows {
+                self.chosen = Some(window);
+                if let Local::Refused(why) = self.run_local(&doubt.request, false) {
+                    return self.person.say(&why);
+                }
+            }
+            return self.person.say("Pronto.");
+        }
         if let Some(request) = self.choose(text) {
             return self.finish_local(&request);
         }
@@ -416,7 +494,9 @@ impl<'a> Task<'a> {
         if let Some(routine) = routine {
             return self.run_routine(&routine);
         }
-        if let Some(request) = local::request(text) {
+        let parts = local::parts(text);
+        let cut = parts.len() > 1 && local::request(&parts[0]).is_some();
+        if let Some(request) = local::request(text).filter(|_| !cut) {
             if request.command == Command::Stop {
                 return self.person.say("Parado.");
             }
@@ -424,6 +504,25 @@ impl<'a> Task<'a> {
                 Local::Done(answer) | Local::Refused(answer) => return self.person.say(&answer),
                 Local::Quiet => return,
                 Local::Model => {}
+            }
+        }
+        // "Abra o Chrome e pesquise notícias": each part at once, and the model only for
+        // what is left.
+        let mut first = 0;
+        if cut {
+            while let Some(request) = parts.get(first).and_then(|part| local::request(part)).filter(|request| request.command != Command::Stop) {
+                self.hear(&mut String::new());
+                match self.run_local(&request, first > 0) {
+                    Local::Done(_) | Local::Quiet => first += 1,
+                    Local::Refused(answer) => return self.person.say(&answer),
+                    Local::Model => break,
+                }
+                if self.stopped() {
+                    return self.person.say("Parado.");
+                }
+            }
+            if first == parts.len() {
+                return self.person.say("Pronto.");
             }
         }
         let Some(mind) = mind else { return self.person.say("Para esse pedido preciso do ChatGPT (Codex) ou do Claude Code instalado e com o login do seu plano.") };
@@ -495,6 +594,11 @@ impl<'a> Task<'a> {
         let (windows, profiles) = (self.desktop.windows(), self.desktop.profiles());
         // Work that only needs a place may take the closest name and the one in sight.
         let easy = matches!(request.command, Command::Use(_) | Command::Paste(_) | Command::CopyLink | Command::CloseTab(_));
+        // Only what is there to minimize, and only what is hidden to show.
+        let windows: Vec<Window> = match request.command {
+            Command::Minimize(_) if windows.iter().any(|w| !w.minimized) => windows.into_iter().filter(|w| !w.minimized).collect(),
+            _ => windows,
+        };
         let found = match places::find_window(name, &windows, &profiles) {
             Found::None if easy && !name.contains("perfil") => places::find_loose(name, &windows),
             other => other,
@@ -628,7 +732,7 @@ impl<'a> Task<'a> {
         if let Some(name) = &request.target {
             // A page for a profile that is closed opens the profile with it.
             if let (Some(address), Some(profile)) = (&site, name.strip_prefix("perfil ")) {
-                if let Verdict::Go = guard::judge(&Action::OpenSite(address.clone()), None, None, None) {
+                if let Verdict::Go = self.judge(&Action::OpenSite(address.clone()), None, None) {
                     return self.open_profile(profile, request, Some(address)).map(Local::Done);
                 }
             }
@@ -645,7 +749,11 @@ impl<'a> Task<'a> {
                     }
                     let windows = self.desktop.windows();
                     if places::find_window(name, &windows, &profiles) == Found::None {
-                        return Ok(Local::Model);
+                        // "Abra o UOL": a site that everybody knows.
+                        return match local::famous(name) {
+                            Some(address) => self.try_local(&Request { command: Command::Site(address.into()), ..request.clone() }, patient),
+                            None => Ok(Local::Model),
+                        };
                     }
                     let show = Request { command: Command::Show(name.clone()), ..request.clone() };
                     return self.try_local(&show, patient);
@@ -717,6 +825,33 @@ impl<'a> Task<'a> {
                     (Ok(()), None) => Ok(Local::Model),
                     (Err(other), _) => Err(other),
                 }
+            }
+            Command::Print => {
+                let mut said = String::new();
+                self.arrange("Tirar um print da tela".into(), |desktop| {
+                    said = desktop.print()?;
+                    Ok(())
+                })?;
+                self.did.push(format!("feito: {said}"));
+                Ok(Local::Done(said))
+            }
+            Command::Item(name) => match self.step(&Action::OpenItem(name.clone()), None) {
+                Outcome::Failed(why) if !self.stopped() => Ok(Local::Refused(format!("Não abri: {why}."))),
+                Outcome::Done | Outcome::Changed => Ok(Local::Done(format!("Abri {}.", guard::clean(name)))),
+                other => Ok(self.local(other)),
+            },
+            Command::Tabs => {
+                let windows: Vec<Window> = self.desktop.windows().into_iter().filter(|w| guard::BROWSERS.contains(&w.process.as_str())).collect();
+                let profiles = self.desktop.profiles();
+                let mut said = Vec::new();
+                for window in windows {
+                    let names = self.desktop.tabs(&window, None).unwrap_or_default();
+                    if !names.is_empty() {
+                        let place = profiles.iter().find(|p| Some(&p.folder) == window.profile.as_ref()).map_or(String::new(), |p| format!("{}: ", p.name));
+                        said.push(format!("{place}{}", names.iter().map(|name| guard::clean(name)).collect::<Vec<_>>().join("; ")));
+                    }
+                }
+                Ok(if said.is_empty() { Local::Model } else { Local::Done(said.join(". ")) })
             }
             Command::Sound(sound) => {
                 self.arrange("Mexer no som".into(), |desktop| desktop.sound(*sound))?;
@@ -838,8 +973,11 @@ impl<'a> Task<'a> {
             }
             Command::Key(keys) => {
                 let observation = self.look().0;
-                let result = self.step(&Action::Key((*keys).into()), observation.as_ref());
-                Ok(self.local(result))
+                let result = self.step(&Action::Key(keys.clone()), observation.as_ref());
+                Ok(match result {
+                    Outcome::Failed(why) if !self.stopped() => Local::Refused(format!("Não apertei: {why}.")),
+                    other => self.local(other),
+                })
             }
             Command::Scroll { down, amount } => {
                 let observation = self.look().0;
@@ -871,6 +1009,8 @@ impl<'a> Task<'a> {
                 }
             }
             Command::CloseTab(name) => match self.step(&Action::CloseTab(name.clone()), None) {
+                // The title may not have the name that the person uses.
+                Outcome::Failed(why) if !self.stopped() && why.starts_with("não achei") => Ok(Local::Model),
                 Outcome::Failed(why) if !self.stopped() => Ok(Local::Refused(format!("Não fechei: {why}."))),
                 Outcome::Done | Outcome::Changed => done("Fechei a aba."),
                 other => Ok(self.local(other)),
@@ -911,13 +1051,16 @@ impl<'a> Task<'a> {
     }
 
     fn run_with(&mut self, text: &str, mind: &mut dyn Mind) {
-        let mut history: Vec<String> = Vec::new();
+        let mut run = Run { eyes: local::visual(text), ..Run::default() };
+        run.hard = run.eyes;
+        // What was done before the model was needed.
+        run.history = self.did.clone();
         let mut text = text.to_string();
         let mut errors = 0;
         let mut repeated = (String::new(), 0);
         // The picture comes when words are not enough, and with it the model that thinks more.
-        let (mut eyes, mut again) = (local::visual(&text), false);
-        let mut hard = eyes;
+        let mut again = false;
+        let mut asked_text = local::about_document(&text);
         for turn in 0..MAX_TURNS {
             self.rest();
             if self.stopped() {
@@ -935,6 +1078,12 @@ impl<'a> Task<'a> {
             }
             if self.stopped() {
                 return self.person.say("Parado.");
+            }
+            // "Resuma este PDF": the text goes in the first question.
+            if asked_text && observation.is_some() {
+                asked_text = false;
+                self.person.status("Lendo o documento…");
+                self.around.document = self.desktop.read_text(observation.as_ref().map(|o| &o.window), "").ok();
             }
             let windows = self.desktop.windows();
             self.around.programs = windows.iter().map(|w| w.process.clone()).filter(|p| !p.is_empty()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
@@ -960,8 +1109,7 @@ impl<'a> Task<'a> {
                     "à vista"
                 };
                 // The title goes only where the person already released the texts.
-                let known =
-                    self.released(Some(&grants::sending(&window.process))) && !guard::private_window(&WindowRef { id: String::new(), title: window.title.clone(), process: window.process.clone() });
+                let known = self.released(Some(&grants::sending(&window.process))) && !guard::sensitive(&WindowRef { id: String::new(), title: window.title.clone(), process: window.process.clone() });
                 let title = if known { format!(" \"{}\"", window.title.chars().take(80).collect::<String>()) } else { String::new() };
                 open.push(format!("{}{title}{profile}, tela {}, {state}", window.process, window.monitor));
             }
@@ -992,7 +1140,7 @@ impl<'a> Task<'a> {
                     }
                 }
             }
-            self.around.picture = match observation.as_ref().filter(|_| eyes && self.desktop.sees()).map(|o| o.window.clone()) {
+            self.around.picture = match observation.as_ref().filter(|_| run.eyes && self.desktop.sees()).map(|o| o.window.clone()) {
                 Some(window) if self.may_see(&window) => self.desktop.picture(&window),
                 _ => None,
             };
@@ -1000,11 +1148,31 @@ impl<'a> Task<'a> {
                 return self.person.say("Parado.");
             }
             self.spent.0 += reading.elapsed();
-            mind.aid(hard, self.around.picture.as_ref().map(|picture| picture.file.as_path()));
+            mind.guarded(observation.as_ref().is_some_and(|o| guard::sensitive(&o.window)));
+            mind.aid(run.hard, self.around.picture.as_ref().map(|picture| picture.file.as_path()));
             self.person.status(if self.around.picture.is_some() { "Olhando a tela…" } else { "Pensando…" });
             self.calls += 1;
             let (stop, started, waiting) = (self.stop, self.started, Instant::now());
-            let answer = mind.ask(&plan::prompt(&text, &self.around, &history, observation.as_ref(), &note), &|| stop.now() != started);
+            let prompt = plan::prompt(&text, &self.around, &run.history, observation.as_ref(), &note);
+            let elements = format!("{:?}", observation.as_ref().map(|o| &o.elements));
+            run.observation = observation;
+            (run.whole, run.changed, run.moved) = (true, false, false);
+            // Each action runs as soon as it is written, while the rest still comes.
+            let (mut begun, mut flow) = (Vec::new(), Flow::Next);
+            let answer = {
+                let (run, begun, flow, text) = (&mut run, &mut begun, &mut flow, &mut text);
+                mind.follow(&prompt, &|| stop.now() != started, &mut |partial| {
+                    for action in plan::ready(partial).into_iter().skip(begun.len()) {
+                        // With a part of the sentence still to come, it waits.
+                        if !matches!(flow, Flow::Next) || self.person.speaking() {
+                            break;
+                        }
+                        begun.push(action.clone());
+                        *flow = self.perform(&action, run, text);
+                    }
+                    !begun.is_empty()
+                })
+            };
             self.spent.1 += waiting.elapsed();
             if let Some(picture) = &self.around.picture {
                 let _ = std::fs::remove_file(&picture.file);
@@ -1012,29 +1180,37 @@ impl<'a> Task<'a> {
             if self.stopped() {
                 return self.person.say("Parado.");
             }
+            if matches!(flow, Flow::End) {
+                return;
+            }
             // The person went on speaking: the rest of the sentence may change everything.
             let until = Instant::now() + Duration::from_secs(6);
             while self.person.speaking() && !self.stopped() && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(30));
             }
             // Something new was said while the model was thinking: this plan is old.
-            if self.hear(&mut text) {
-                history.push("a pessoa falou de novo antes deste passo".into());
+            if self.hear(&mut text) || run.changed {
+                run.history.push("a pessoa falou de novo antes deste passo".into());
+                continue;
+            }
+            if answer.is_err() && !begun.is_empty() && !self.stopped() && errors < 2 {
+                errors += 1;
+                run.history.push("a resposta foi cortada; continue de onde parou".into());
                 continue;
             }
             let plan = match answer.and_then(|answer| plan::parse(&answer).map_err(|error| format!("formato: {error}"))) {
                 Ok(plan) => plan,
                 Err(error) if error.starts_with("formato: ") && errors < 2 => {
                     errors += 1;
-                    history.push(format!("sua resposta foi recusada ({error})"));
+                    run.history.push(format!("sua resposta foi recusada ({error})"));
                     continue;
                 }
                 Err(error) => return self.person.say(&format!("Não consegui continuar: {error}.")),
             };
             let empty = plan.done && plan.actions.is_empty();
-            if empty && !again && self.desktop.sees() && observation.is_some() && (local::gave_up(&plan.say) || (plan.say.is_empty() && local::orders(&text))) {
-                (again, eyes, hard) = (true, true, true);
-                history.push(format!("você desistiu ({}). Agora veja a imagem da janela, tente outro caminho e faça você mesmo", plan.say));
+            if empty && !again && self.desktop.sees() && run.observation.is_some() && (local::gave_up(&plan.say) || (plan.say.is_empty() && local::orders(&text))) {
+                (again, run.eyes, run.hard) = (true, true, true);
+                run.history.push(format!("você desistiu ({}). Agora veja a imagem da janela, tente outro caminho e faça você mesmo", plan.say));
                 continue;
             }
             if empty && plan.say.is_empty() && local::orders(&text) && self.did.is_empty() {
@@ -1044,109 +1220,25 @@ impl<'a> Task<'a> {
                 self.person.say(&plan.say);
             }
             // The same plan on the same screen is a loop.
-            let state = format!("{:?}{:?}", plan.actions, observation.as_ref().map(|o| &o.elements));
+            let state = format!("{:?}{elements}", plan.actions);
             repeated = if repeated.0 == state { (state, repeated.1 + 1) } else { (state, 1) };
             if repeated.1 >= 3 {
                 return self.person.say("Parei: estou repetindo o mesmo passo e a tela não muda.");
             }
-            let mut changed = false;
-            // Whether everything of this plan was done, in order.
-            let mut whole = true;
-            for (index, action) in plan.actions.iter().enumerate() {
-                self.rest();
-                if self.stopped() {
-                    return self.person.say("Parado.");
-                }
-                if self.hear(&mut text) {
-                    changed = true;
-                    break;
-                }
-                if matches!(action, Action::Look) {
-                    (eyes, whole) = (true, false);
-                    hard = true;
-                    history.push(if self.desktop.sees() { "pediu para olhar a janela: a imagem vem agora".into() } else { "não há imagem neste computador".into() });
-                    break;
-                }
-                // A place of the picture: the control that is there, or only the place.
-                let spot = match action {
-                    Action::Click { target, .. } | Action::Type { target, .. } => self.around.picture.as_ref().and_then(|picture| picture.screen(target)),
-                    _ => None,
-                };
-                let spot = spot.and_then(|(x, y)| {
-                    let o = observation.as_mut()?;
-                    let index = under(o, (x, y)).unwrap_or_else(|| {
-                        let bounds = Rect { x: x - 4, y: y - 4, width: 9, height: 9 };
-                        o.elements.push(ossk_core_types::AccessibleElement { id: POINT_ID.into(), role: "Custom".into(), name: String::new(), bounds });
-                        o.elements.len() - 1
-                    });
-                    Some(format!("#{index}"))
-                });
-                let aimed = match action {
-                    Action::CloseWindow { name, .. } => {
-                        let ask = Request { command: Command::CloseWindow(name.clone()), target: None, behind: true };
-                        match self.window(name, &ask) {
-                            Ok(window) => {
-                                let action = Action::CloseWindow { name: window.title.clone(), process: window.process.clone() };
-                                self.closing = Some(window);
-                                Some(action)
-                            }
-                            Err(_) => {
-                                history.push(format!("falhou: fechar a janela ({})", self.which()));
-                                whole = false;
-                                break;
-                            }
-                        }
-                    }
-                    Action::Click { double, .. } if spot.is_some() => spot.map(|target| Action::Click { target, double: *double }),
-                    Action::Type { text, .. } if spot.is_some() => spot.map(|target| Action::Type { target, text: text.clone() }),
-                    Action::Paste { target, text } if target.is_empty() => {
-                        let field = observation.as_ref().and_then(local::paste_field);
-                        let Some(field) = field else {
-                            history.push("falhou: colar sem alvo (não há um só campo de mensagem; diga o alvo)".into());
-                            whole = false;
-                            break;
-                        };
-                        Some(Action::Paste { target: format!("e{}", field + 1), text: text.clone() })
-                    }
-                    _ => None,
-                };
-                let action = aimed.as_ref().unwrap_or(action);
-                let element = self.element(action, observation.as_ref());
-                let what = guard::describe(action, element.and_then(|i| observation.as_ref().map(|o| &o.elements[i])), None);
-                match self.step(action, observation.as_ref()) {
-                    Outcome::Done => history.push(format!("feito: {what}")),
-                    Outcome::Changed => {
-                        history.push(format!("feito: {what}"));
-                        let Some(next) = plan.actions.get(index + 1) else { break };
-                        // What does not point at the old list can go on without the model.
-                        let free = match next {
-                            Action::Paste { target, .. } => target.is_empty(),
-                            Action::CopyLink(target) => target.is_none(),
-                            Action::SwitchWindow(_) | Action::Bring(_) | Action::MoveTo { .. } | Action::OpenSite(_) | Action::Minimize(_) | Action::CloseWindow { .. } | Action::Tab(_) => true,
-                            _ => false,
-                        };
-                        if !free {
-                            whole = false;
-                            break;
-                        }
-                        observation = self.look().0;
-                    }
-                    Outcome::Failed(why) => {
-                        whole = false;
-                        (eyes, hard) = (true, true);
-                        match self.desktop.yielded() {
-                            None => history.push(format!("falhou: {what} ({why})")),
-                            Some(true) => {
-                                changed = true;
-                                history.push(format!("interrompido no meio: {what} (a pessoa usou o mouse ou o teclado; confira o que já ficou pronto antes de continuar)"));
-                            }
-                            Some(false) => return self.person.say("Parei: você está usando o computador. É só falar para eu continuar."),
-                        }
-                        break;
-                    }
-                    Outcome::Refused(why) => return self.person.say(&why),
-                }
+            if !plan.actions.starts_with(&begun) {
+                run.history.push("a resposta mudou no meio; confira a tela".into());
+                continue;
             }
+            for action in plan.actions.iter().skip(begun.len()) {
+                if !matches!(flow, Flow::Next) {
+                    break;
+                }
+                flow = self.perform(action, &mut run, &mut text);
+            }
+            if matches!(flow, Flow::End) {
+                return;
+            }
+            let (whole, changed) = (run.whole && matches!(flow, Flow::Next), run.changed);
             if plan.done && whole && !changed && !self.hear(&mut text) {
                 if plan.say.is_empty() {
                     if let Some(last) = self.did.last().map(|last| last.trim_start_matches("feito: ").to_string()) {
@@ -1157,6 +1249,152 @@ impl<'a> Task<'a> {
             }
         }
         self.person.say("Parei: esse pedido passou do limite de passos.");
+    }
+
+    /// One action of the model, with the rules and the card.
+    fn perform(&mut self, action: &Action, run: &mut Run, text: &mut String) -> Flow {
+        self.rest();
+        if self.stopped() {
+            self.person.say("Parado.");
+            return Flow::End;
+        }
+        if self.hear(text) {
+            run.changed = true;
+            return Flow::Break;
+        }
+        if matches!(action, Action::Look) {
+            (run.eyes, run.hard, run.whole) = (true, true, false);
+            run.history.push(if self.desktop.sees() { "pediu para olhar a janela: a imagem vem agora".into() } else { "não há imagem neste computador".into() });
+            return Flow::Break;
+        }
+        if let Action::ReadText(name) = action {
+            self.person.status("Lendo o documento…");
+            let window = run.observation.as_ref().map(|o| o.window.clone());
+            // The text goes to the model: it is a window of the person like any other.
+            let read = match &window {
+                Some(window) if self.consent && !self.may_send(window) => Err("a pessoa não autorizou".into()),
+                _ => self.desktop.read_text(window.as_ref(), name),
+            };
+            run.history.push(match read {
+                Ok(text) => {
+                    self.around.document = Some(text);
+                    "feito: leu o documento; está em texto_lido".into()
+                }
+                Err(why) => {
+                    (run.eyes, run.hard) = (true, true);
+                    format!("falhou: ler ({why})")
+                }
+            });
+            run.whole = false;
+            return Flow::Break;
+        }
+        if run.moved {
+            // What does not point at the old list goes on without the model. A plain click
+            // does too: the control is looked for again, by identity and name.
+            let known = |target: &str| {
+                let o = run.observation.as_ref()?;
+                let element = &o.elements[plan::index_of(target, o.elements.len())?];
+                Some(guard::judge(&Action::Click { target: target.into(), double: false }, Some(element), Some(&o.window), None) == Verdict::Go)
+            };
+            let free = match action {
+                Action::Paste { target, .. } => target.is_empty(),
+                Action::CopyLink(target) => target.is_none(),
+                Action::Click { target, .. } => known(target) == Some(true),
+                Action::Type { .. } | Action::Show { .. } => false,
+                _ => true,
+            };
+            if !free {
+                run.whole = false;
+                return Flow::Break;
+            }
+            if run.observation.is_none() || matches!(action, Action::Paste { .. }) {
+                run.observation = self.look().0;
+            }
+        }
+        // A place of the picture: the control that is there, or only the place.
+        let spot = match action {
+            Action::Click { target, .. } | Action::Type { target, .. } => self.around.picture.as_ref().and_then(|picture| picture.screen(target)),
+            _ => None,
+        };
+        let spot = spot.and_then(|(x, y)| {
+            let o = run.observation.as_mut()?;
+            let index = under(o, (x, y)).unwrap_or_else(|| {
+                let bounds = Rect { x: x - 4, y: y - 4, width: 9, height: 9 };
+                o.elements.push(ossk_core_types::AccessibleElement { id: POINT_ID.into(), role: "Custom".into(), name: String::new(), bounds });
+                o.elements.len() - 1
+            });
+            Some(format!("#{index}"))
+        });
+        let aimed = match action {
+            Action::CloseWindow { name, .. } => {
+                let ask = Request { command: Command::CloseWindow(name.clone()), target: None, behind: true };
+                match self.window(name, &ask) {
+                    Ok(window) => {
+                        let action = Action::CloseWindow { name: window.title.clone(), process: window.process.clone() };
+                        self.closing = Some(window);
+                        Some(action)
+                    }
+                    Err(_) => {
+                        run.history.push(format!("falhou: fechar a janela ({})", self.which()));
+                        run.whole = false;
+                        return Flow::Break;
+                    }
+                }
+            }
+            Action::Click { double, .. } if spot.is_some() => spot.map(|target| Action::Click { target, double: *double }),
+            Action::Type { text, .. } if spot.is_some() => spot.map(|target| Action::Type { target, text: text.clone() }),
+            Action::Paste { target, text } if target.is_empty() => {
+                let field = run.observation.as_ref().and_then(local::paste_field);
+                let Some(field) = field else {
+                    run.history.push("falhou: colar sem alvo (não há um só campo de mensagem; diga o alvo)".into());
+                    run.whole = false;
+                    return Flow::Break;
+                };
+                Some(Action::Paste { target: format!("e{}", field + 1), text: text.clone() })
+            }
+            _ => None,
+        };
+        let action = aimed.as_ref().unwrap_or(action);
+        let element = self.element(action, run.observation.as_ref());
+        let what = guard::describe(action, element.and_then(|i| run.observation.as_ref().map(|o| &o.elements[i])), None);
+        match self.step(action, run.observation.as_ref()) {
+            Outcome::Done => run.history.push(format!("feito: {what}")),
+            Outcome::Changed => {
+                run.history.push(format!("feito: {what}"));
+                run.moved = true;
+                // Another place: the list of controls is of no use there.
+                if !matches!(action, Action::Click { .. } | Action::Key(_) | Action::Scroll { .. }) {
+                    run.observation = None;
+                }
+            }
+            Outcome::Failed(why) => {
+                run.whole = false;
+                (run.eyes, run.hard) = (true, true);
+                match self.desktop.yielded() {
+                    None => run.history.push(format!("falhou: {what} ({why})")),
+                    Some(true) => {
+                        run.changed = true;
+                        run.history.push(format!("interrompido no meio: {what} (a pessoa usou o mouse ou o teclado; confira o que já ficou pronto antes de continuar)"));
+                    }
+                    Some(false) => {
+                        self.person.say("Parei: você está usando o computador. É só falar para eu continuar.");
+                        return Flow::End;
+                    }
+                }
+                return Flow::Break;
+            }
+            Outcome::Refused(why) => {
+                self.person.say(&why);
+                return Flow::End;
+            }
+        }
+        Flow::Next
+    }
+
+    /// The rules of the mode that the person chose.
+    fn judge(&self, action: &Action, element: Option<&ossk_core_types::AccessibleElement>, window: Option<&WindowRef>) -> Verdict {
+        let judge = if self.person.free() { guard::judge_free } else { guard::judge };
+        judge(action, element, window, self.typed_in.as_deref())
     }
 
     /// Adds what the person said to the request.
@@ -1197,21 +1435,22 @@ impl<'a> Task<'a> {
 
     /// The rules and, when they say so, the card. `Ok(true)` when a card was answered.
     fn allowed(&mut self, action: &Action, element: Option<&ossk_core_types::AccessibleElement>, window: Option<&WindowRef>, what: &str) -> Result<bool, Option<String>> {
-        let verdict = guard::judge(action, element, window, self.typed_in.as_deref());
+        let verdict = self.judge(action, element, window);
+        let money = matches!(verdict, Verdict::Pay(_));
         let why = match &verdict {
             Verdict::Never(why) => return Err(Some(format!("Não faço isso: {why}. O passo era: {}.", what.chars().take(120).collect::<String>()))),
-            Verdict::Ask(why) => *why,
+            Verdict::Ask(why) | Verdict::Pay(why) => *why,
             Verdict::Go if self.careful && !matches!(action, Action::Wait | Action::Show { .. }) => "modo cuidadoso ligado",
             Verdict::Go => return Ok(false),
         };
-        let scope = self.grants.and_then(|_| scope(action, element, window, self.typed_in.as_deref()));
+        let scope = self.grants.filter(|_| !money).and_then(|_| scope(action, element, window, self.typed_in.as_deref()));
         let menu = element.is_some_and(|e| e.role == "MenuItem") && verdict == Verdict::Go;
-        let spare = self.spare.iter().position(|step| step == what);
+        let spare = self.spare.iter().position(|step| step == what && !money);
         if let Some(spare) = spare.filter(|_| !menu) {
             self.spare.remove(spare);
         }
         if spare.is_none() && !self.released(scope.as_ref()) {
-            let question = Question { what, why, always: scope.as_ref().map(|scope| scope.label.as_str()), place: element.map(|e| e.bounds.clone()) };
+            let question = Question { what, why, always: scope.as_ref().map(|scope| scope.label.as_str()), money, place: element.map(|e| e.bounds.clone()) };
             if !self.ask(&question, scope.as_ref()) {
                 return Err(None);
             }
@@ -1242,7 +1481,8 @@ impl<'a> Task<'a> {
         }
         let scope = grants::takeover(&window.process);
         let what = format!("Usar seu mouse e teclado por um instante em \"{}\"", guard::clean(&window.title));
-        let question = Question { what: &what, why: "esta ação não funciona por trás. Pare de digitar antes de permitir", always: self.grants.map(|_| scope.label.as_str()), place: None };
+        let question =
+            Question { what: &what, why: "esta ação não funciona por trás. Pare de digitar antes de permitir", always: self.grants.map(|_| scope.label.as_str()), money: false, place: None };
         let allowed = self.released(Some(&scope)) || self.ask(&question, Some(&scope));
         self.hands = Some(allowed);
         if allowed { Ok(()) } else { Err(no.into()) }
@@ -1255,7 +1495,7 @@ impl<'a> Task<'a> {
         }
         let scope = grants::sending(&window.process);
         let what = format!("Enviar ao seu plano os textos da janela \"{}\" ({})", guard::clean(&window.title), window.process);
-        let question = Question { what: &what, why: "este pedido precisa da IA para entender a tela", always: self.grants.map(|_| scope.label.as_str()), place: None };
+        let question = Question { what: &what, why: "este pedido precisa da IA para entender a tela", always: self.grants.map(|_| scope.label.as_str()), money: false, place: None };
         let allowed = self.released(Some(&scope)) || self.ask(&question, Some(&scope));
         self.sent.push((window.process.clone(), allowed));
         allowed
@@ -1267,7 +1507,7 @@ impl<'a> Task<'a> {
         }
         let scope = grants::seeing(&window.process);
         let what = format!("Enviar ao seu plano uma imagem da janela \"{}\" ({})", guard::clean(&window.title), window.process);
-        let question = Question { what: &what, why: "a lista de botões não bastou para entender a tela", always: self.grants.map(|_| scope.label.as_str()), place: None };
+        let question = Question { what: &what, why: "a lista de botões não bastou para entender a tela", always: self.grants.map(|_| scope.label.as_str()), money: false, place: None };
         let allowed = !self.consent || self.released(Some(&scope)) || self.ask(&question, Some(&scope));
         self.seen.push((window.process.clone(), allowed));
         allowed
@@ -1295,7 +1535,7 @@ impl<'a> Task<'a> {
             what.push_str(", usando seu mouse e teclado por um instante");
         }
         let cards = self.cards;
-        let verdict = guard::judge(action, element, window, self.typed_in.as_deref());
+        let verdict = self.judge(action, element, window);
         let asked = match self.allowed(action, element, window, &what) {
             Ok(asked) => asked,
             Err(why) => return Outcome::Refused(if self.stopped() { "Parado.".into() } else { why.unwrap_or("Tudo bem, não fiz.".into()) }),
@@ -1329,7 +1569,7 @@ impl<'a> Task<'a> {
         }
         match result {
             Ok(changed) => {
-                self.desktop.settle(matches!(action, Action::OpenApp(_) | Action::OpenSite(_)));
+                self.desktop.settle(matches!(action, Action::OpenApp(_) | Action::OpenSite(_) | Action::OpenItem(_)));
                 if changed { Outcome::Changed } else { Outcome::Done }
             }
             Err(error) => Outcome::Failed(error),
@@ -1359,7 +1599,15 @@ impl<'a> Task<'a> {
     fn act(&mut self, action: &Action, observation: Option<&Observation>, index: Option<usize>) -> Result<bool, String> {
         let seen = || observation.ok_or("nenhuma janela na frente");
         match action {
-            Action::Look | Action::Wait => {}
+            Action::Look | Action::Wait | Action::ReadText(_) => {}
+            Action::Print => {
+                let said = self.desktop.print()?;
+                self.person.say(&said);
+            }
+            Action::OpenItem(name) => {
+                self.desktop.open_item(name)?;
+                return Ok(true);
+            }
             Action::Show { text, .. } => {
                 let place = self.desktop.locate(seen()?, index.ok_or("alvo desconhecido")?)?;
                 self.desktop.show(&place, text);
@@ -1415,7 +1663,14 @@ impl<'a> Task<'a> {
                 return Ok(true);
             }
             Action::Key(keys) => {
-                let seen = seen()?;
+                // With no window in front the desktop gets the key.
+                let nowhere = Observation {
+                    id: String::new(),
+                    window: WindowRef { id: String::new(), title: "a área de trabalho".into(), process: "explorer.exe".into() },
+                    elements: vec![],
+                    capabilities: vec![],
+                };
+                let seen = if keys.contains("win") { &nowhere } else { observation.unwrap_or(&nowhere) };
                 let quiet = match keys.as_str() {
                     "home" | "end" => self.desktop.quiet_scroll(&seen.window, keys == "end", u32::MAX),
                     // The button of the browser does the same without the keyboard.
@@ -1423,6 +1678,7 @@ impl<'a> Task<'a> {
                         Some(back) => self.desktop.quietly(seen, back, None),
                         None => Err(Hand::Needed(String::new())),
                     },
+                    "enter" => self.desktop.enter_behind(&seen.window),
                     _ => Err(Hand::Needed(String::new())),
                 };
                 match quiet {
@@ -1508,7 +1764,7 @@ impl<'a> Task<'a> {
             }
             Action::Type { text, .. } | Action::Paste { text, .. } => {
                 let (seen, index) = (seen()?, index.ok_or("alvo desconhecido")?);
-                let quiet = if guard::is_chat(&seen.elements[index].name) { Err(Hand::Needed(String::new())) } else { self.desktop.quietly(seen, index, Some(text)) };
+                let quiet = if guard::is_chat(&seen.elements[index].name) { self.desktop.write_behind(seen, index, text) } else { self.desktop.quietly(seen, index, Some(text)) };
                 match quiet {
                     Ok(()) => {}
                     Err(Hand::Failed(why)) => return Err(why),

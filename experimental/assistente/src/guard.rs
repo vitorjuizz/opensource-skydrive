@@ -13,12 +13,16 @@ pub enum Verdict {
     Go,
     /// A card, and a physical click on it.
     Ask(&'static str),
+    /// Money: a card with a physical click every time, whatever was released.
+    Pay(&'static str),
     /// No card can release it.
     Never(&'static str),
 }
-use Verdict::{Ask, Go, Never};
+use Verdict::{Ask, Go, Never, Pay};
 
 const PAYMENT: &str = "pagamento e compra ficam sempre com você";
+const PAYS: &str = "é pagamento: só com o seu clique, sempre";
+const SHORTCUT: &str = "atalho que pode fechar, apagar ou enviar";
 const LOGIN: &str = "senha e login ficam sempre com você";
 const CONSEQUENCE: &str = "pode enviar, apagar, instalar ou confirmar algo";
 const LINES: &str = "o texto tem quebra de linha, que pode enviar";
@@ -34,7 +38,7 @@ const KEYS: &str = "pode gravar, reenviar ou apagar";
 /// Words of forms the person fills by hand.
 const PERSONAL: [&str; 16] =
     ["cvv", "cvc", "cpf", "cnpj", "rg", "validade", "numero do cartao", "card number", "expiry", "agencia", "conta corrente", "chave pix", "passaporte", "passport", "ssn", "titular"];
-const BANKS: [&str; 34] = [
+const BANKS: [&str; 29] = [
     "internet banking",
     "itau",
     "bradesco",
@@ -64,12 +68,13 @@ const BANKS: [&str; 34] = [
     "stripe",
     "checkout",
     "finalizar compra",
-    "gov br",
-    "lastpass",
-    "bitwarden",
-    "1password",
-    "gerenciador de senhas",
 ];
+/// Where the passwords themselves are: closed in every mode.
+const VAULTS: [&str; 4] = ["lastpass", "bitwarden", "1password", "gerenciador de senhas"];
+/// Fields of a card. Its number is only for the person to type.
+const CARD: [&str; 7] = ["cvv", "cvc", "numero do cartao", "card number", "expiry", "codigo de seguranca", "validade do cartao"];
+/// Read with a yes, and never sent to a free service, that people may read.
+const PERSONAL_SITES: [&str; 8] = ["gov br", "inss", "receita federal", "detran", "e cac", "prontuario", "conecte sus", "carteira de trabalho"];
 const SEARCH: [&str; 14] = ["pesquis", "busca", "buscar", "search", "procur", "endereco", "address", "url", "localizar", "find", "omnibox", "filtr", "filter", "barra de enderecos"];
 
 fn has(text: &str, words: &[&str]) -> bool {
@@ -80,8 +85,26 @@ fn has(text: &str, words: &[&str]) -> bool {
 /// Windows the assistant does not read, so their text never reaches the model.
 pub fn private_window(window: &WindowRef) -> bool {
     // A search about a bank is not the bank.
-    let search = BROWSERS.contains(&window.process.to_lowercase().as_str()) && has(&window.title, &["pesquisa google", "google search", "pesquisar"]);
-    scope::is_excluded(&window.process) || (has(&window.title, &BANKS) && !search)
+    let search = searching(window);
+    vault(window) || (has(&window.title, &BANKS) && !search)
+}
+
+fn vault(window: &WindowRef) -> bool {
+    scope::is_excluded(&window.process) || (has(&window.title, &VAULTS) && !searching(window))
+}
+
+fn searching(window: &WindowRef) -> bool {
+    BROWSERS.contains(&window.process.to_lowercase().as_str()) && has(&window.title, &["pesquisa google", "google search", "pesquisar"])
+}
+
+/// What cannot be read. With everything allowed, only where the passwords are.
+pub fn closed_window(window: &WindowRef, free: bool) -> bool {
+    if free { vault(window) } else { private_window(window) }
+}
+
+/// Not for a service that may use what it receives.
+pub fn sensitive(window: &WindowRef) -> bool {
+    private_window(window) || has(&window.title, &PERSONAL_SITES)
 }
 
 fn risky_program(process: &str) -> bool {
@@ -110,6 +133,71 @@ fn words(name: &str) -> (bool, bool, bool) {
     (money, login, groups.iter().any(|group| !group.is_sensitive()))
 }
 
+/// With everything allowed there are three answers: it runs, it is money and asks for a
+/// click, or it is a password and stays with the person.
+pub fn judge_free(action: &Action, element: Option<&AccessibleElement>, window: Option<&WindowRef>, typed_in: Option<&str>) -> Verdict {
+    match action {
+        Action::OpenSite(address) => return if plain_site(address) { Go } else { Never("só abro endereços https") },
+        Action::OpenApp(name) if scope::is_excluded(name) || has(name, &VAULTS) => return Never("esse programa guarda senhas"),
+        _ => {}
+    }
+    if window.is_some_and(vault) {
+        return Never("janela que guarda senhas");
+    }
+    let bank = window.is_some_and(private_window);
+    let named = element.map(|e| (words(&e.name), shows_content(&e.role) || is_passage(&e.role, &e.name)));
+    match (action, element, named) {
+        (Action::Click { .. } | Action::Type { .. } | Action::Paste { .. }, Some(element), _) if element.name == PROTECTED => {
+            // To put the cursor there lets Chrome offer the saved password.
+            if matches!(action, Action::Click { .. }) { Go } else { Never("a senha é só você quem digita, ou o Chrome, se estiver salva") }
+        }
+        (Action::Click { .. }, Some(element), Some(((money, _, consequence), content))) => {
+            // In a bank a button that confirms, or that does not say what it is, may be a payment.
+            let unclear = dictionary::normalize(&element.name).is_empty() || has(&element.name, &["continuar", "avancar", "prosseguir", "ok", "sim"]);
+            if (money && !content) || (bank && !content && (consequence || unclear)) { Pay(PAYS) } else { Go }
+        }
+        (Action::Type { text, .. } | Action::Paste { text, .. }, Some(element), Some(((_, login, _), _))) => {
+            if has_card(text) || has(&element.name, &CARD) {
+                Never("número de cartão é só você quem digita")
+            } else if token(text) || (login && has(&element.name, &["senha", "password", "pin", "passcode"])) {
+                Never("a senha é só você quem digita, ou o Chrome, se estiver salva")
+            } else if matches!(element.role.as_str(), "Edit" | "Document" | "ComboBox") {
+                Go
+            } else {
+                Never("só escrevo em campo de texto")
+            }
+        }
+        (Action::Key(keys), _, _) if keys.contains("enter") || keys == "espaco" => {
+            // Enter presses whatever button is ready.
+            if bank || typed_in.is_some_and(|name| words(name).0) { Pay(PAYS) } else { Go }
+        }
+        (Action::Key(keys), _, _) => {
+            if known_keys(keys) {
+                Go
+            } else {
+                Never("não conheço essa tecla")
+            }
+        }
+        (Action::Click { .. } | Action::Type { .. } | Action::Paste { .. } | Action::Show { .. } | Action::CopyLink(Some(_)), None, _) => Never("esse controle não está na tela"),
+        _ => Go,
+    }
+}
+
+const MODIFIERS: [&str; 4] = ["ctrl", "alt", "shift", "win"];
+const NAMED_KEYS: [&str; 19] =
+    ["enter", "tab", "esc", "cima", "baixo", "esquerda", "direita", "pageup", "pagedown", "home", "end", "backspace", "delete", "espaco", "insert", "printscreen", "mais", "menos", "menu"];
+
+/// "ctrl+shift+t": known modifiers and one key.
+pub fn known_keys(keys: &str) -> bool {
+    let mut parts: Vec<&str> = keys.split('+').collect();
+    let Some(last) = parts.pop() else { return false };
+    let function = last.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=12).contains(&n));
+    let single = last.len() == 1 && last.bytes().all(|b| b.is_ascii_alphanumeric() || b",.;/-".contains(&b));
+    // Windows alone opens the start menu.
+    let key = NAMED_KEYS.contains(&last) || function || single || (last == "win" && parts.is_empty());
+    key && parts.len() <= 3 && parts.iter().enumerate().all(|(i, part)| MODIFIERS.contains(part) && !parts[..i].contains(part))
+}
+
 /// `typed_in` is the name of the field that received the last text of this task.
 pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Option<&WindowRef>, typed_in: Option<&str>) -> Verdict {
     match action {
@@ -122,11 +210,14 @@ pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Optio
         | Action::Arrange(_)
         | Action::Bring(_)
         | Action::MoveTo { .. }
-        | Action::SwitchWindow(_) => {
+        | Action::SwitchWindow(_)
+        | Action::Print
+        | Action::ReadText(_) => {
             return Go;
         }
+        Action::OpenItem(_) => return Ask("abre o que o ícone indica, e pode ser qualquer programa"),
         Action::OpenApp(name) => {
-            return if scope::is_excluded(name) || has(name, &BANKS) {
+            return if scope::is_excluded(name) || has(name, &BANKS) || has(name, &VAULTS) {
                 Never("esse programa guarda senhas ou dinheiro")
             } else if risky_program(name) || has(name, &["terminal", "prompt de comando", "command prompt", "editor do registro", "registry editor", "windows powershell"]) {
                 Ask("esse programa pode mudar o sistema")
@@ -224,12 +315,15 @@ pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Optio
             | "ctrl+z" | "ctrl+k" | "alt+esquerda" | "alt+baixo" | "espaco" => Go,
             "enter" if typed_in.is_some_and(is_search) => Go,
             "enter" => Ask(ENTER),
-            "ctrl+s" | "f5" | "delete" => Ask(KEYS),
-            "ctrl+v" => Never("para colar eu uso a ação de colar, que mostra o conteúdo"),
-            "ctrl+w" | "ctrl+q" => Never("essa tecla fecha a janela"),
+            "ctrl+s" | "f5" | "delete" | "ctrl+x" | "ctrl+y" => Ask(KEYS),
+            // It only shows or arranges windows.
+            "win" | "win+d" | "win+e" | "win+m" | "win+cima" | "win+baixo" | "win+esquerda" | "win+direita" | "win+tab" | "alt+tab" | "printscreen" | "ctrl+tab" | "ctrl+shift+tab" | "f11"
+            | "shift+tab" | "alt+direita" => Go,
+            "ctrl+v" => Ask(PASTE),
             // A letter chooses in a list, and in some programs is a shortcut.
             other if other.strip_prefix("ctrl+").unwrap_or(other).len() == 1 && other.ends_with(|c: char| c.is_ascii_alphanumeric()) => Ask(KEYS),
-            _ => Never("essa tecla não é permitida"),
+            other if known_keys(other) => Ask(SHORTCUT),
+            _ => Never("não conheço essa tecla"),
         },
         _ => Go,
     }
@@ -262,6 +356,12 @@ fn token(text: &str) -> bool {
     secrets::looks_secret(&text.chars().map(|c| if c.is_ascii_digit() { 'x' } else { c }).collect::<String>())
 }
 
+/// What is taken from a long text before it leaves: cards and keys. A document may
+/// have protocols and the number of a person, and be about them.
+pub fn hides(line: &str) -> bool {
+    line.split_whitespace().any(|word| word.len() > 15 && token(word)) || has_card(line)
+}
+
 pub fn secret(text: &str) -> bool {
     token(text) || (text.trim().len() == 6 && secrets::looks_secret(text.trim())) || runs(text).iter().any(|run| (run.len() == 11 || card(run)) && secrets::looks_secret(run))
 }
@@ -281,8 +381,7 @@ pub fn is_search(name: &str) -> bool {
 fn site(address: &str) -> Verdict {
     let Some(rest) = address.strip_prefix("https://") else { return Never("só abro endereços https") };
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default().to_lowercase();
-    let plain = host.contains('.') && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'));
-    if !plain || !address.is_ascii() || address.chars().any(|c| c.is_control() || matches!(c, ' ' | '"' | '\'' | '<' | '>' | '^' | '|' | '`' | '\\')) {
+    if !plain_site(address) {
         return Never("endereço inválido");
     }
     if has(&host, &BANKS) || BANKS.iter().any(|bank| host.split('.').any(|part| part == bank.replace(' ', ""))) || host.contains("bank") || host.starts_with("pay.") {
@@ -290,6 +389,15 @@ fn site(address: &str) -> Verdict {
     }
     let (money, login, _) = words(rest);
     if money || login { Ask("o endereço parece de compra ou login") } else { Go }
+}
+
+fn plain_site(address: &str) -> bool {
+    let Some(rest) = address.strip_prefix("https://") else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    host.contains('.')
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        && address.is_ascii()
+        && !address.chars().any(|c| c.is_control() || matches!(c, ' ' | '"' | '\'' | '<' | '>' | '^' | '|' | '`' | '\\'))
 }
 
 /// Only an address, that the person can recognize in the card.
@@ -330,6 +438,10 @@ pub fn describe(action: &Action, element: Option<&AccessibleElement>, window: Op
         Action::Minimize(name) => format!("Minimizar \"{}\"", clean(name)),
         Action::CloseWindow { name, .. } => format!("Fechar a janela \"{}\"", clean(name)),
         Action::Look => "Olhar a janela".into(),
+        Action::Print => "Tirar um print da tela".into(),
+        Action::ReadText(name) if name.is_empty() => "Ler o texto inteiro da janela".into(),
+        Action::ReadText(name) => format!("Ler o arquivo \"{}\"", clean(name)),
+        Action::OpenItem(name) => format!("Abrir \"{}\" da área de trabalho", clean(name)),
         Action::CopyText(text) => format!("Copiar \"{}\"", clean(text)),
         Action::CloseTab(name) if name.is_empty() => format!("Fechar a aba que está à vista{place}"),
         Action::CloseTab(name) => format!("Fechar a aba \"{}\"", clean(name)),
@@ -473,11 +585,53 @@ mod tests {
             assert!(matches!(judge(&step, Some(&element("Button", "Ok")), Some(&w), None), Never(_)));
         }
         assert!(!private_window(&window("Agenda de caixas - Bloco de Notas", "notepad.exe")));
-        for keys in ["win+r", "alt+f4", "ctrl+alt+del", "ctrl+w", "ctrl+v", "ctrl+enter", "ctrl+q", "á", ""] {
+        for keys in ["ctrl+alt+del", "á", "", "+", "ctrl+ctrl+a", "f13", "ctrl+"] {
             assert!(matches!(key(keys, None), Never(_)), "{keys}");
+        }
+        for keys in ["win+r", "alt+f4", "ctrl+w", "ctrl+v", "ctrl+x", "ctrl+enter", "ctrl+q", "win+l"] {
+            assert!(matches!(key(keys, None), Ask(_)), "{keys}");
+        }
+        for keys in ["win+d", "alt+tab", "printscreen", "f11"] {
+            assert_eq!(key(keys, None), Go, "{keys}");
         }
         assert!(matches!(judge(&step, None, Some(&window("Editor", "app.exe")), None), Never(_)));
         assert!(matches!(judge(&step, Some(&element("Button", "Ok")), None, None), Never(_)));
+    }
+
+    #[test]
+    fn with_everything_allowed_only_money_asks_and_passwords_stay() {
+        let gov = window("Entrar com gov.br - Google Chrome", "chrome.exe");
+        let bank = window("Itaú | Internet Banking - Google Chrome", "chrome.exe");
+        let click = |name: &str, w: &WindowRef| judge_free(&Action::Click { target: "e1".into(), double: false }, Some(&element("Button", name)), Some(w), None);
+        let typed = |field: &str, text: &str, w: &WindowRef| judge_free(&Action::Type { target: "e1".into(), text: text.into() }, Some(&element("Edit", field)), Some(w), None);
+        let key = |keys: &str, w: &WindowRef| judge_free(&Action::Key(keys.into()), None, Some(w), None);
+        for name in ["Entrar", "Entrar com gov.br", "Fazer login", "Enviar", "Excluir", "Publicar", "Instalar", "", PROTECTED] {
+            assert_eq!(click(name, &gov), Go, "{name}");
+        }
+        for name in ["Pagar", "Pagar com Pix", "Comprar agora", "Transferir"] {
+            assert!(matches!(click(name, &gov), Pay(_)), "{name}");
+            assert!(matches!(click(name, &bank), Pay(_)), "{name}");
+        }
+        assert_eq!(click("Extrato", &bank), Go);
+        for name in ["Confirmar", "Continuar", ""] {
+            assert!(matches!(click(name, &bank), Pay(_)), "{name}");
+        }
+        assert_eq!((typed("CPF", "529.982.247-25", &gov), typed("E-mail ou usuário", "a@b.com", &gov)), (Go, Go));
+        for (field, text) in [("Senha", "abc"), (PROTECTED, "abc"), ("Número do cartão", "1"), ("CVV", "123"), ("Nome", "4111 1111 1111 1111"), ("Nome", "Bearer abcdefghijklmnop")] {
+            assert!(matches!(typed(field, text, &gov), Never(_)), "{field}");
+        }
+        for keys in ["ctrl+x", "ctrl+v", "win+d", "alt+f4", "ctrl+w", "enter", "ctrl+shift+t", "f5", "p"] {
+            assert_eq!(key(keys, &gov), Go, "{keys}");
+        }
+        assert!(matches!(key("enter", &bank), Pay(_)) && matches!(key("ctrl+enter", &bank), Pay(_)));
+        for address in ["https://www.gov.br", "https://www.nubank.com.br", "https://loja.com/checkout"] {
+            assert_eq!(judge_free(&Action::OpenSite(address.into()), None, None, None), Go, "{address}");
+        }
+        assert!(matches!(judge_free(&Action::OpenSite("file:///c:/x".into()), None, None, None), Never(_)));
+        let vault = window("x", "KeePassXC.exe");
+        assert!(matches!(click("Ok", &vault), Never(_)) && matches!(key("ctrl+c", &vault), Never(_)) && matches!(judge_free(&Action::OpenApp("Bitwarden".into()), None, None, None), Never(_)));
+        assert!(!closed_window(&bank, true) && closed_window(&bank, false) && closed_window(&vault, true));
+        assert!(sensitive(&gov) && sensitive(&bank) && !private_window(&gov));
     }
 
     #[test]

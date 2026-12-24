@@ -14,11 +14,26 @@ pub enum Kind {
     Claude,
     ChatGpt,
     Gemini,
+    Groq,
+    Router,
 }
 
 impl Kind {
     pub fn chatgpt(self) -> bool {
         self == Self::ChatGpt
+    }
+    /// May use what it receives, and has people who may read it.
+    pub fn costs_nothing(self) -> bool {
+        matches!(self, Self::Gemini | Self::Groq | Self::Router)
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ChatGpt => "ChatGPT",
+            Self::Claude => "Claude",
+            Self::Gemini => "Gemini",
+            Self::Groq => "Groq",
+            Self::Router => "OpenRouter",
+        }
     }
 }
 
@@ -84,11 +99,13 @@ pub fn find(kind: Kind) -> Option<PathBuf> {
 
 /// Where the official installers put each program, then the PATH.
 pub fn find_all(kind: Kind) -> Vec<PathBuf> {
-    if kind == Kind::Gemini {
+    if kind.costs_nothing() {
         // Only for who gave a key.
-        let system = std::env::var_os("SYSTEMROOT").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
-        let ready = std::env::var_os("LOCALAPPDATA").is_some_and(|data| crate::gemini::has_key(&PathBuf::from(data).join("OSSK Assistente")));
-        return if ready { vec![system.join("System32").join("curl.exe")] } else { Vec::new() };
+        let ready = std::env::var_os("LOCALAPPDATA").is_some_and(|data| {
+            let folder = PathBuf::from(data).join("OSSK Assistente");
+            if kind == Kind::Gemini { crate::gemini::has_key(&folder) } else { crate::free::has_key(&folder, kind) }
+        });
+        return if ready { vec![crate::free::curl()] } else { Vec::new() };
     }
     let name = if kind.chatgpt() { "codex" } else { "claude" };
     let mut folders = Vec::new();
@@ -211,16 +228,19 @@ pub struct Relay {
     at: usize,
     since: Instant,
     aid: (bool, Option<PathBuf>),
+    /// The question has a page of a bank or of the government.
+    pub guarded: bool,
     /// Why the first one did not answer.
     pub note: Option<String>,
 }
 
 impl Relay {
     pub fn new(first: Kind, folder: &Path) -> Option<Self> {
-        let mut kinds = vec![Kind::ChatGpt, Kind::Claude, Kind::Gemini];
-        kinds.sort_by_key(|kind| *kind != first);
+        let mut kinds = vec![Kind::ChatGpt, Kind::Claude, Kind::Gemini, Kind::Groq, Kind::Router];
+        // The free ones are one choice: all of them come before the plans, or after.
+        kinds.sort_by_key(|kind| if first.costs_nothing() { !kind.costs_nothing() } else { *kind != first });
         let list: Vec<Brain> = kinds.into_iter().filter_map(|kind| Some(Brain::new(kind, find(kind)?, folder.into()))).collect();
-        (!list.is_empty()).then(|| Self { list, at: 0, since: Instant::now(), aid: (false, None), note: None })
+        (!list.is_empty()).then(|| Self { list, at: 0, since: Instant::now(), aid: (false, None), guarded: false, note: None })
     }
 
     pub fn aid(&mut self, hard: bool, picture: Option<&Path>) {
@@ -229,24 +249,41 @@ impl Relay {
     }
 
     pub fn ask(&mut self, prompt: &str, stopped: &dyn Fn() -> bool) -> Result<String, String> {
+        self.follow(prompt, stopped, &mut |_| false)
+    }
+
+    pub fn follow(&mut self, prompt: &str, stopped: &dyn Fn() -> bool, partial: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
         loop {
-            let error = match self.list[self.at].ask(prompt, stopped) {
+            let kind = self.list[self.at].kind;
+            let mut acted = false;
+            let result = if self.guarded && kind.costs_nothing() {
+                Err("página de banco ou do governo não vai para IA grátis".into())
+            } else {
+                self.list[self.at].follow(prompt, stopped, &mut |text| {
+                    acted |= partial(text);
+                    acted
+                })
+            };
+            let error = match result {
                 Ok(answer) => return Ok(answer),
                 Err(error) => error,
             };
             if stopped() || self.at + 1 >= self.list.len() {
+                // For a page that is not protected, the first one has its chance again.
+                if self.guarded {
+                    self.at = 0;
+                }
                 return Err(error);
             }
-            let name = |kind| match kind {
-                Kind::ChatGpt => "ChatGPT",
-                Kind::Claude => "Claude",
-                Kind::Gemini => "Gemini",
-            };
-            self.note = Some(format!("{} não respondeu ({error}). Usei o {}.", name(self.list[self.at].kind), name(self.list[self.at + 1].kind)));
+            self.note = Some(format!("{} não respondeu ({error}). Usei o {}.", kind.name(), self.list[self.at + 1].kind.name()));
             self.at += 1;
             self.since = Instant::now();
             let (hard, picture) = self.aid.clone();
             self.list[self.at].aid(hard, picture.as_deref());
+            if acted {
+                // The next one gets the screen as it is now.
+                return Err(error);
+            }
         }
     }
 
@@ -301,18 +338,15 @@ impl Brain {
         let folder = self.empty_folder()?;
         let mut text = String::new();
         let mut command = command(&self.program, &folder);
-        match self.kind {
-            Kind::Claude => {
-                command.args(["auth", "status"]);
-                run(command, None, CHECK, stopped, |line| {
-                    text.push_str(line);
-                    Ok(())
-                })?;
-                let status: Value = serde_json::from_str(&text).map_err(|_| "não consegui conferir o login do Claude Code. Atualize com: claude update")?;
-                claude_plan(&status)?;
-            }
-            // Opening it already checks.
-            Kind::ChatGpt | Kind::Gemini => {}
+        // The others check when they open.
+        if self.kind == Kind::Claude {
+            command.args(["auth", "status"]);
+            run(command, None, CHECK, stopped, |line| {
+                text.push_str(line);
+                Ok(())
+            })?;
+            let status: Value = serde_json::from_str(&text).map_err(|_| "não consegui conferir o login do Claude Code. Atualize com: claude update")?;
+            claude_plan(&status)?;
         }
         self.checked = true;
         Ok(())
@@ -340,14 +374,20 @@ impl Brain {
     }
 
     pub fn ask(&mut self, prompt: &str, stopped: &dyn Fn() -> bool) -> Result<String, String> {
+        self.follow(prompt, stopped, &mut |_| false)
+    }
+
+    /// `partial` gets all that was written until now, each time more is.
+    pub fn follow(&mut self, prompt: &str, stopped: &dyn Fn() -> bool, partial: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
         self.check(stopped)?;
         let answer = match self.kind {
-            Kind::ChatGpt => self.ask_chat(prompt, stopped),
-            Kind::Claude => self.ask_claude(prompt, stopped),
+            Kind::ChatGpt => self.ask_chat(prompt, stopped, partial),
+            Kind::Claude => self.ask_claude(prompt, stopped, partial),
             Kind::Gemini => {
                 let picture = self.picture.take();
-                crate::gemini::ask(&self.program, &self.folder, self.hard, picture.as_deref(), prompt, stopped)
+                crate::gemini::ask(&self.program, &self.folder, self.hard, picture.as_deref(), prompt, stopped, partial)
             }
+            kind => crate::free::ask(kind, &self.program, &self.folder, self.picture.take().is_some(), prompt, stopped, partial),
         };
         if answer.is_err() {
             self.reset();
@@ -359,13 +399,13 @@ impl Brain {
         codex::shared(&self.folder)?.conversation(plan::SYSTEM, self.hard)
     }
 
-    fn ask_chat(&mut self, prompt: &str, stopped: &dyn Fn() -> bool) -> Result<String, String> {
+    fn ask_chat(&mut self, prompt: &str, stopped: &dyn Fn() -> bool, partial: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
         if self.chat.as_ref().is_none_or(|chat| !chat.alive()) {
             self.chat = Some(self.start_chat()?);
         }
         let picture = self.picture.take();
         let schema = serde_json::from_str(&plan::schema()).map_err(|_| "formato inválido")?;
-        self.chat.as_ref().ok_or("sem conversa")?.ask(prompt, picture.as_deref(), &schema, ANSWER, stopped)
+        self.chat.as_ref().ok_or("sem conversa")?.ask(prompt, picture.as_deref(), &schema, ANSWER, stopped, partial)
     }
 
     fn start_claude(&self) -> Result<Claude, String> {
@@ -380,6 +420,7 @@ impl Brain {
             "--output-format",
             "stream-json",
             "--verbose",
+            "--include-partial-messages",
             "--tools",
             "",
             "--strict-mcp-config",
@@ -398,19 +439,27 @@ impl Brain {
         Ok(Claude { child, input, lines })
     }
 
-    fn ask_claude(&mut self, prompt: &str, stopped: &dyn Fn() -> bool) -> Result<String, String> {
+    fn ask_claude(&mut self, prompt: &str, stopped: &dyn Fn() -> bool, partial: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
         if self.claude.is_none() {
             self.claude = Some(self.start_claude()?);
         }
         let claude = self.claude.as_mut().ok_or("sem processo")?;
         let message = json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}]}});
         writeln!(claude.input, "{message}").and_then(|()| claude.input.flush()).map_err(|_| "o Claude Code fechou")?;
-        let deadline = Instant::now() + ANSWER;
+        let mut deadline = Instant::now() + ANSWER;
+        let mut written = String::new();
         loop {
             match claude.lines.recv_timeout(Duration::from_millis(50)) {
                 Ok(line) => {
                     if let Some(answer) = claude_line(&line)? {
                         return Ok(answer);
+                    }
+                    if let Some(more) = claude_piece(&line) {
+                        written.push_str(&more);
+                        let before = Instant::now();
+                        partial(&written);
+                        // A card may wait for the person in the middle.
+                        deadline += before.elapsed();
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => return Err("o Claude Code fechou sem responder".into()),
@@ -435,6 +484,12 @@ fn claude_plan(status: &Value) -> Result<(), String> {
     } else {
         Err("o Claude Code está com chave ou outro provedor, que cobram à parte. Entre com o login do seu plano".into())
     }
+}
+
+fn claude_piece(line: &str) -> Option<String> {
+    let event: Value = serde_json::from_str(line).ok()?;
+    let delta = &event["event"]["delta"];
+    (event["type"] == "stream_event" && delta["type"] == "text_delta").then(|| delta["text"].as_str().map(Into::into)).flatten()
 }
 
 /// `Ok(Some)` ends the turn. The first line says what the session can do.

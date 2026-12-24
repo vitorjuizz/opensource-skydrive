@@ -43,7 +43,14 @@ impl Desktop for Room {
         Ok(WindowRef { id: w.handle.to_string(), title: w.title.clone(), process: w.process.clone() })
     }
     fn observe(&mut self, window: &WindowRef) -> Result<Observation, String> {
-        let elements = [("Button", "Salvar"), ("Edit", if self.chat { "Digite uma mensagem" } else { "Nome do cliente" }), ("Button", "Enviar"), ("Button", "Voltar")];
+        let elements = [
+            ("Button", "Salvar"),
+            ("Edit", if self.chat { "Digite uma mensagem" } else { "Nome do cliente" }),
+            ("Button", "Enviar"),
+            ("Button", "Voltar"),
+            ("Button", "Pagar com Pix"),
+            ("Button", "Entrar com gov.br"),
+        ];
         let element =
             |(i, (role, name)): (usize, &(&str, &str))| AccessibleElement { id: i.to_string(), role: (*role).into(), name: (*name).into(), bounds: Rect { x: i as i32, y: 0, width: 9, height: 9 } };
         Ok(Observation { id: "o".into(), window: window.clone(), elements: elements.iter().enumerate().map(element).collect(), capabilities: vec![] })
@@ -185,6 +192,8 @@ struct Someone {
     news: Vec<Vec<String>>,
     /// How many looks the person goes on speaking.
     speaks: std::cell::Cell<u32>,
+    free: bool,
+    money: u32,
 }
 impl Person for Someone {
     fn status(&mut self, _: &str) {}
@@ -192,8 +201,16 @@ impl Person for Someone {
         self.said.push(text.into());
     }
     fn allows(&mut self, question: &Question) -> Answer {
+        if self.free && !question.money {
+            return Answer::Once;
+        }
+        self.money += u32::from(question.money);
+        assert!(!question.money || question.always.is_none());
         self.asked.push(question.what.into());
         if self.answers.is_empty() { Answer::No } else { self.answers.remove(0) }
+    }
+    fn free(&self) -> bool {
+        self.free
     }
     fn news(&mut self) -> Vec<String> {
         if self.news.is_empty() { vec![] } else { self.news.remove(0) }
@@ -378,7 +395,7 @@ fn closes_the_tab_and_not_the_window() {
     ask(&mut room, &mut person, "feche a aba Sky que está aberta também", None);
     assert!(room.tabs.is_empty() && room.log.is_empty() && person.asked.is_empty());
     ask(&mut room, &mut person, "feche a aba do banco", None);
-    assert!(person.said.last().unwrap().contains("não achei essa aba"));
+    assert!(person.said.last().unwrap().contains("preciso do ChatGPT"));
 }
 
 #[test]
@@ -481,4 +498,104 @@ fn opening_a_program_never_takes_the_keyboard_of_who_types() {
     let (mut room, mut person) = (Room { typing: false, ..room() }, Someone::default());
     ask(&mut room, &mut person, "abra a calculadora", None);
     assert_eq!(room.log, ["abrir calculadora", "FRENTE calculadora"]);
+}
+
+/// Writes one letter at a time, as a model does, and tells what was done until each.
+struct Slow(&'static str, Vec<usize>, *const Vec<String>);
+impl Mind for Slow {
+    fn ask(&mut self, _: &str, _: &dyn Fn() -> bool) -> Result<String, String> {
+        Ok(self.0.into())
+    }
+    fn follow(&mut self, _: &str, _: &dyn Fn() -> bool, partial: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
+        for (end, _) in self.0.char_indices() {
+            let acted = partial(&self.0[..end]);
+            // SAFETY: the room lives longer than this model, and nobody changes it now.
+            let done = unsafe { &*self.2 }.len();
+            assert_eq!(acted, done > 0);
+            self.1.push(done);
+        }
+        Ok(self.0.into())
+    }
+}
+
+#[test]
+fn the_first_action_runs_while_the_model_still_writes_the_second() {
+    let mut room = room();
+    let mut person = Someone::default();
+    let answer = r#"{"acoes":[{"tipo":"clicar","alvo":"e1"},{"tipo":"clicar","alvo":"e4"},{"tipo":"rolar","direcao":"baixo"}],"fala":"","fim":true}"#;
+    let mut mind = Slow(answer, vec![], &raw const room.log);
+    let stop = StopSignal::default();
+    let mut task = Task::new(&mut room, &mut person, &stop, 0, false);
+    task.run("faça os três passos, por favor", Some(&mut mind));
+    assert_eq!(task.calls, 1, "one trip for everything");
+    for count in [1, 2, 3] {
+        assert!(mind.1.iter().filter(|done| **done == count).count() > 5, "{count}: {:?}", mind.1);
+    }
+    assert_eq!(room.log, ["por trás em 1: Salvar", "por trás em 1: Voltar", "rolar em 1 true"], "and nothing twice");
+}
+
+#[test]
+fn a_step_with_consequence_waits_for_the_new_screen() {
+    let mut room = room();
+    let mut person = Someone { answers: vec![Answer::Once], ..Someone::default() };
+    let mut mind = Script(vec![r#"{"fala":"","acoes":[{"tipo":"clicar","alvo":"e1"},{"tipo":"clicar","alvo":"e3"}],"fim":false}"#, r#"{"fala":"fim","acoes":[],"fim":true}"#], vec![]);
+    let stop = StopSignal::default();
+    let mut task = Task::new(&mut room, &mut person, &stop, 0, false);
+    task.run("faça isso para mim, por favor", Some(&mut mind));
+    assert_eq!((task.calls, room.log.len()), (2, 1), "Enviar is not pressed in a screen that was not seen");
+}
+
+#[test]
+fn several_orders_in_one_sentence_need_no_model() {
+    assert_eq!(does("role para baixo no João Vitor e mostre o João Vitor").0, ["rolar em 3 true", "FRENTE Planilha"]);
+    assert_eq!(does("mostre o João Vitor, depois minimize o WhatsApp").0, ["FRENTE Planilha", "minimizar WhatsApp"]);
+    // The model gets only a request whose first part is known to be done.
+    let (mut room, mut person) = (room(), Someone::default());
+    let mut mind = Script(vec![r#"{"fala":"pronto","acoes":[],"fim":true}"#], vec![]);
+    let stop = StopSignal::default();
+    Task::new(&mut room, &mut person, &stop, 0, false).run("abra o UOL e clique na notícia que fala do salário mínimo", Some(&mut mind));
+    assert_eq!(room.log, ["site https://www.uol.com.br/"]);
+    let prompt: serde_json::Value = serde_json::from_str(&mind.1[0]).unwrap();
+    assert!(prompt["ja_feito"][0].as_str().unwrap().contains("uol.com.br"), "{}", prompt["ja_feito"]);
+}
+
+#[test]
+fn both_is_an_answer_and_what_is_hidden_is_not_minimized_again() {
+    let (mut room, mut person) = (room(), Someone::default());
+    let doubt = ask(&mut room, &mut person, "minimize o Chrome", None);
+    assert!(person.said[0].contains("Qual deles?"));
+    ask(&mut room, &mut person, "os dois", doubt);
+    assert_eq!(room.log, ["minimizar Notícias", "minimizar Planilha"]);
+    room.log.clear();
+    room.windows[1].minimized = true;
+    ask(&mut room, &mut person, "minimize o Chrome", None);
+    assert_eq!(room.log, ["minimizar Planilha"]);
+}
+
+#[test]
+fn with_everything_allowed_only_a_payment_asks_every_time() {
+    let click = |room: &mut Room, person: &mut Someone, name: &str| {
+        ask(room, person, &format!("clique em {name}"), None);
+    };
+    let store = Mutex::new(Store::default());
+    let (mut room, mut person) = (room(), Someone { free: true, ..Someone::default() });
+    for name in ["Enviar", "Entrar com gov br"] {
+        click(&mut room, &mut person, name);
+    }
+    assert_eq!((room.log.len(), person.asked.len()), (2, 0));
+    let stop = StopSignal::default();
+    for (answer, done) in [(Answer::No, 2), (Answer::Once, 3), (Answer::No, 3)] {
+        person.answers = vec![answer];
+        let mut task = Task::new(&mut room, &mut person, &stop, 0, false);
+        task.grants = Some(&store);
+        task.run("clique em Pagar com Pix", None);
+        assert_eq!(room.log.len(), done, "each payment has its own click");
+    }
+    assert_eq!((person.money, person.asked.len()), (3, 3));
+    // Without it, a login and a payment stay with the person.
+    let mut person = Someone { answers: vec![Answer::Once; 2], ..Someone::default() };
+    for name in ["Entrar com gov br", "Pagar com Pix"] {
+        click(&mut room, &mut person, name);
+    }
+    assert!(room.log.len() == 3 && person.asked.is_empty());
 }

@@ -291,6 +291,14 @@ pub fn parts(title: &str) -> Vec<String> {
 
 /// The window that the request names, by its program or a short part of its title. The
 /// first name of the sentence is where the work begins.
+/// "UOL" and https://noticias.uol.com.br/...
+pub fn same_site(name: &str, address: &str) -> bool {
+    let host = address.split("://").nth(1).unwrap_or(address).split(['/', '?', '#']).next().unwrap_or_default().to_lowercase();
+    let name = normalize(name);
+    let names: Vec<&str> = name.split(' ').filter(|word| word.len() > 1 && !matches!(*word, "site" | "do" | "da" | "de" | "das" | "dos" | "noticias" | "noticia" | "pagina" | "portal")).collect();
+    !names.is_empty() && names.iter().all(|word| host.split('.').any(|part| part == *word))
+}
+
 pub fn mentioned(text: &str, windows: &[Window], profiles: &[Profile]) -> Option<Window> {
     let text = format!(" {} ", sound(text));
     let at = |name: &str| {
@@ -389,6 +397,13 @@ fn menu(line: &Rect, parts: &mut [Rect], area: &Rect) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_site_is_known_by_its_address() {
+        let address = "https://noticias.uol.com.br/politica/x.ghtm";
+        assert!(same_site("UOL", address) && same_site("das notícias do UOL", address));
+        assert!(!same_site("Google", address) && !same_site("notícias", address) && !same_site("", address));
+    }
 
     fn place(x: i32, y: i32, width: u32, height: u32) -> Rect {
         Rect { x, y, width, height }

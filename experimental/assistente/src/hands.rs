@@ -229,7 +229,7 @@ fn key_input(key: VIRTUAL_KEY, unit: u16, up: bool) -> INPUT {
     if up {
         flags |= KEYEVENTF_KEYUP;
     }
-    if matches!(key, VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT | VK_HOME | VK_END | VK_PRIOR | VK_NEXT | VK_DELETE) {
+    if matches!(key, VK_LWIN | VK_INSERT | VK_SNAPSHOT | VK_APPS | VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT | VK_HOME | VK_END | VK_PRIOR | VK_NEXT | VK_DELETE) {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: key, wScan: unit, dwFlags: flags, time: 0, dwExtraInfo: MARK } } }
@@ -248,9 +248,10 @@ pub fn click(started: u64, place: &Rect, double: bool, still_there: impl Fn() ->
     let mut from = POINT::default();
     // SAFETY: writes to a local value.
     let _ = unsafe { GetCursorPos(&raw mut from) };
-    const STEPS: i32 = 10;
-    for step in 1..=STEPS {
-        move_to(from.x + (target.0 - from.x) * step / STEPS, from.y + (target.1 - from.y) * step / STEPS)?;
+    // The pointer of the assistant already showed the way.
+    let steps = if SPEED.load(Ordering::Relaxed) == 2 { 1 } else { 10 };
+    for step in 1..=steps {
+        move_to(from.x + (target.0 - from.x) * step / steps, from.y + (target.1 - from.y) * step / steps)?;
         acting.wait(12)?;
     }
     acting.wait(60)?;
@@ -304,39 +305,45 @@ pub fn type_text(started: u64, text: &str, mut focused: impl FnMut() -> bool) ->
     acting.wait(60)
 }
 
-/// The same list as `guard::judge`. Anything else is refused.
+/// Modifiers first, as `guard::known_keys` accepts them. Anything else is refused.
 pub fn chord(keys: &str) -> Option<Vec<VIRTUAL_KEY>> {
-    let single = |key: &str| {
-        Some(match key {
-            "enter" => VK_RETURN,
-            "tab" => VK_TAB,
-            "esc" => VK_ESCAPE,
-            "cima" => VK_UP,
-            "baixo" => VK_DOWN,
-            "esquerda" => VK_LEFT,
-            "direita" => VK_RIGHT,
-            "pageup" => VK_PRIOR,
-            "pagedown" => VK_NEXT,
-            "home" => VK_HOME,
-            "end" => VK_END,
-            "backspace" => VK_BACK,
-            "delete" => VK_DELETE,
-            "f5" => VK_F5,
-            "espaco" => VK_SPACE,
-            letter => VIRTUAL_KEY(letter.bytes().next().filter(|byte| letter.len() == 1 && byte.is_ascii_alphanumeric())?.to_ascii_uppercase().into()),
+    if !crate::guard::known_keys(keys) {
+        return None;
+    }
+    keys.split('+')
+        .map(|key| {
+            Some(match key {
+                "ctrl" => VK_CONTROL,
+                "alt" => VK_MENU,
+                "shift" => VK_SHIFT,
+                "win" => VK_LWIN,
+                "enter" => VK_RETURN,
+                "tab" => VK_TAB,
+                "esc" => VK_ESCAPE,
+                "cima" => VK_UP,
+                "baixo" => VK_DOWN,
+                "esquerda" => VK_LEFT,
+                "direita" => VK_RIGHT,
+                "pageup" => VK_PRIOR,
+                "pagedown" => VK_NEXT,
+                "home" => VK_HOME,
+                "end" => VK_END,
+                "backspace" => VK_BACK,
+                "delete" => VK_DELETE,
+                "insert" => VK_INSERT,
+                "espaco" => VK_SPACE,
+                "printscreen" => VK_SNAPSHOT,
+                "menu" => VK_APPS,
+                "mais" => VK_OEM_PLUS,
+                "menos" | "-" => VK_OEM_MINUS,
+                "," => VK_OEM_COMMA,
+                "." => VK_OEM_PERIOD,
+                ";" | "/" => VK_OEM_2,
+                _ if key.len() > 1 => VIRTUAL_KEY(VK_F1.0 - 1 + key.strip_prefix('f')?.parse::<u16>().ok()?),
+                letter => VIRTUAL_KEY(letter.bytes().next()?.to_ascii_uppercase().into()),
+            })
         })
-    };
-    if let Some(letter) = keys.strip_prefix("ctrl+") {
-        let letter = letter.bytes().next().filter(|byte| letter.len() == 1 && byte.is_ascii_alphanumeric() && !b"vwq".contains(byte))?;
-        return Some(vec![VK_CONTROL, VIRTUAL_KEY(letter.to_ascii_uppercase().into())]);
-    }
-    if keys == "alt+baixo" {
-        return Some(vec![VK_MENU, VK_DOWN]);
-    }
-    if keys == "alt+esquerda" {
-        return Some(vec![VK_MENU, VK_LEFT]);
-    }
-    single(keys).map(|key| vec![key])
+        .collect()
 }
 
 pub fn key(started: u64, keys: &str) -> Result<(), String> {
@@ -346,6 +353,11 @@ pub fn key(started: u64, keys: &str) -> Result<(), String> {
     let inputs: Vec<INPUT> = chord.iter().map(|key| key_input(*key, 0, false)).chain(chord.iter().rev().map(|key| key_input(*key, 0, true))).collect();
     send(&inputs)?;
     acting.wait(120)
+}
+
+/// Back to where the mouse of the person was, without a drag on the way.
+pub fn put(x: i32, y: i32) {
+    let _ = move_to(x, y);
 }
 
 /// Window at the top of the tree for a point of the screen.

@@ -240,6 +240,29 @@ impl Canvas {
         );
     }
 
+    /// A closed shape with round corners: filled, with a border of the same color.
+    pub fn shape(&self, points: &[(f32, f32)], border: f32, color: u32) {
+        let k = self.scale;
+        // SAFETY: as in `round`.
+        self.path(
+            |path| {
+                for (index, from) in points.iter().enumerate() {
+                    let to = points[(index + 1) % points.len()];
+                    unsafe { GdipAddPathLine(path, from.0 * k, from.1 * k, to.0 * k, to.1 * k) };
+                }
+                unsafe { GdipClosePathFigure(path) };
+            },
+            |path| {
+                self.fill(color, |brush| unsafe {
+                    GdipFillPath(self.graphics, brush, path);
+                });
+                self.stroke(color, border, |pen| unsafe {
+                    GdipDrawPath(self.graphics, pen, path);
+                });
+            },
+        );
+    }
+
     pub fn lines(&self, points: &[(f32, f32)], width: f32, color: u32) {
         let k = self.scale;
         // SAFETY: as in `round`.

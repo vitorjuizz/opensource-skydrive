@@ -92,7 +92,13 @@ pub enum Command {
     CopyLink,
     /// Empty is the tab that is seen.
     CloseTab(String),
-    Key(&'static str),
+    Key(String),
+    /// A picture of the screen, kept and copied.
+    Print,
+    /// An icon of the desktop.
+    Item(String),
+    /// What is open in the browser.
+    Tabs,
     Site(String),
     Wait(u64),
     Read(Reading),
@@ -568,6 +574,13 @@ fn literal(text: &str) -> Option<Command> {
         let rest = rest.strip_suffix(" no Google").or(rest.strip_suffix(" no google")).unwrap_or(rest);
         return (rest.len() <= 200).then(|| Command::Site(format!("https://www.google.com/search?q={}", encoded(&quoted(rest)))));
     }
+    if let Some(name) =
+        after(text, &["abra o site", "abrir o site", "abre o site", "abrir site", "va para o site", "entre no site", "acesse o site", "acesse o", "acesse", "entre no", "va para o", "abra a pagina"])
+    {
+        if let Some(address) = famous(name) {
+            return Some(Command::Site(address.into()));
+        }
+    }
     after(text, &["abra o site", "abrir o site", "abre o site", "abrir site", "abra a pagina", "va para o site", "entre no site", "abra", "abrir", "abre"]).and_then(address).map(Command::Site)
 }
 
@@ -698,6 +711,378 @@ fn desk(words: &[&str], text: &str) -> Option<Command> {
     }
 }
 
+/// Keys as people say them: "control shift t", "alt f4", "a tecla enter".
+fn keys(words: &[&str]) -> Option<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut words = words.iter().copied().skip_while(|word| matches!(*word, "a" | "o" | "as" | "tecla" | "teclas" | "botao" | "atalho" | "em")).peekable();
+    while let Some(word) = words.next() {
+        out.push(match word {
+            "mais" | "e" | "com" | "o" | "a" if words.peek().is_some() && !out.is_empty() => continue,
+            "control" | "ctrl" | "controle" | "contro" => "ctrl".into(),
+            "alt" => "alt".into(),
+            "shift" | "xift" => "shift".into(),
+            "windows" | "win" | "janela" => "win".into(),
+            "enter" | "entra" | "entrar" => "enter".into(),
+            "tab" => "tab".into(),
+            "esc" | "escape" | "esque" => "esc".into(),
+            "delete" | "del" | "deletar" => "delete".into(),
+            "backspace" | "bequispeice" => "backspace".into(),
+            "espaco" => "espaco".into(),
+            "insert" => "insert".into(),
+            "home" => "home".into(),
+            "end" => "end".into(),
+            "print" | "printscreen" => {
+                words.next_if(|next| matches!(*next, "screen" | "scrin"));
+                "printscreen".into()
+            }
+            "page" => format!("page{}", words.next().filter(|next| matches!(*next, "up" | "down"))?),
+            "seta" | "para" | "pra" => continue,
+            "cima" | "baixo" | "esquerda" | "direita" => word.into(),
+            "xis" => "x".into(),
+            "ce" => "c".into(),
+            "ve" => "v".into(),
+            "ze" => "z".into(),
+            other => other.into(),
+        });
+    }
+    let keys = out.join("+");
+    crate::guard::known_keys(&keys).then_some(keys)
+}
+
+/// Phrases that are a whole request by themselves.
+fn whole(clean: &str) -> Option<Command> {
+    let key = |keys: &str| Some(Command::Key(keys.into()));
+    let words: Vec<&str> = clean.split(' ').collect();
+    // "Tira print dessa tela", "tire um print", "print da tela".
+    if words.len() <= 8 && words.iter().any(|word| matches!(*word, "print" | "printe" | "printscreen" | "screenshot")) && !words.contains(&"tecla") {
+        const PLAIN: [&str; 29] = [
+            "aperte",
+            "aperta",
+            "tira",
+            "tire",
+            "tirar",
+            "faz",
+            "faca",
+            "bate",
+            "bata",
+            "de",
+            "da",
+            "do",
+            "um",
+            "uma",
+            "o",
+            "a",
+            "essa",
+            "dessa",
+            "desta",
+            "tela",
+            "print",
+            "printe",
+            "screen",
+            "screenshot",
+            "printscreen",
+            "aqui",
+            "agora",
+            "inteira",
+            "toda",
+        ];
+        if words.iter().all(|word| PLAIN.contains(word)) {
+            return Some(Command::Print);
+        }
+    }
+    match clean {
+        "recorte" | "recorta" | "recortar" | "recorte isso" | "recorta isso" | "recorte o texto" | "recorte a selecao" | "recorta o texto" => return key("ctrl+x"),
+        "copie" | "copia" | "copie isso" | "copia isso" | "copie o texto" | "copie a selecao" | "copia o texto" | "copie o que esta selecionado" => return key("ctrl+c"),
+        "selecione tudo" | "seleciona tudo" | "selecionar tudo" => return key("ctrl+a"),
+        "salve" | "salva" | "salvar" | "salve isso" | "salve o arquivo" | "salve o documento" => return key("ctrl+s"),
+        "refaca" | "refaz" | "refazer" => return key("ctrl+y"),
+        "atualize a pagina" | "atualiza a pagina" | "recarregue a pagina" | "recarrega a pagina" | "atualize a tela" => return key("f5"),
+        "tela cheia" | "coloque em tela cheia" | "saia da tela cheia" => return key("f11"),
+        "imprima" | "imprime" | "imprimir" => return key("ctrl+p"),
+        "de enter" | "da enter" | "aperte enter" | "aperta enter" | "enter" => return key("enter"),
+        "abra o menu iniciar" | "abre o menu iniciar" | "menu iniciar" => return key("win"),
+        "reabra a aba" | "abra a aba que fechou" | "reabra a ultima aba" | "abra a ultima aba fechada" | "volte a aba que fechou" => return key("ctrl+shift+t"),
+        "aumente o zoom" | "aumenta o zoom" => return key("ctrl+mais"),
+        "diminua o zoom" | "diminui o zoom" => return key("ctrl+menos"),
+        "quais abas estao abertas" | "que abas estao abertas" | "quais as abas abertas" | "quais sao as abas abertas" | "liste as abas" | "diga as abas abertas" => return Some(Command::Tabs),
+        "feche essa pagina"
+        | "fecha essa pagina"
+        | "feche esta pagina"
+        | "feche a pagina"
+        | "fecha a pagina"
+        | "feche essa pagina tambem"
+        | "fecha essa pagina tambem"
+        | "feche esse site"
+        | "fecha esse site"
+        | "feche essa tambem"
+        | "fecha essa tambem" => return Some(Command::CloseTab(String::new())),
+        _ => {}
+    }
+    match words[..] {
+        ["aperte" | "aperta" | "apertar" | "tecle" | "tecla" | "pressione" | "pressiona" | "use" | "usa" | "da" | "de", ref rest @ ..] if rest.len() <= 7 && !rest.is_empty() => {
+            // "Use o Chrome" is a window.
+            let shortcut = !matches!(words[0], "use" | "usa" | "da" | "de") || matches!(rest[0], "control" | "ctrl" | "controle" | "alt" | "shift") || rest.contains(&"tecla");
+            keys(rest).filter(|_| shortcut).map(Command::Key)
+        }
+        ["control" | "ctrl" | "controle" | "alt" | "shift", ref rest @ ..] if (1..=4).contains(&rest.len()) => keys(&words).map(Command::Key),
+        _ => icon(&words),
+    }
+}
+
+/// "Na área de trabalho, clique em Hibernar" and "abra o Hibernar da área de trabalho".
+fn icon(words: &[&str]) -> Option<Command> {
+    const PLACE: [&[&str]; 3] = [&["area", "de", "trabalho"], &["tela", "de", "trabalho"], &["desktop"]];
+    let (at, size) = PLACE.iter().find_map(|place| Some((words.windows(place.len()).position(|part| part == *place)?, place.len())))?;
+    let (before, after) = (&words[..at], &words[at + size..]);
+    let verb = |word: &&str| matches!(*word, "clique" | "clica" | "clicar" | "abra" | "abre" | "abrir" | "execute" | "rode");
+    let mut rest: Vec<&str> = if after.is_empty() { before.to_vec() } else { [before, after].concat() };
+    let start = rest.iter().position(verb)?;
+    if rest[..start].iter().any(|word| !matches!(*word, "na" | "no" | "da" | "do" | "minha" | "la")) {
+        return None;
+    }
+    rest.drain(..=start);
+    while rest.last().is_some_and(|word| matches!(*word, "na" | "no" | "da" | "do" | "que" | "esta" | "fica")) {
+        rest.pop();
+    }
+    let name = rest.into_iter().skip_while(|word| matches!(*word, "em" | "no" | "na" | "o" | "a" | "icone" | "atalho" | "do" | "da" | "de" | "duas" | "vezes")).collect::<Vec<_>>();
+    // "Abra a pasta X da área de trabalho" has its own way.
+    (!name.is_empty() && name.len() <= 6 && !name.contains(&"pasta") && !name.contains(&"e")).then(|| Command::Item(name.join(" ")))
+}
+
+/// Sites that people call by the name.
+pub fn famous(name: &str) -> Option<&'static str> {
+    const SITES: [(&str, &str); 50] = [
+        ("uol", "https://www.uol.com.br/"),
+        ("g1", "https://g1.globo.com/"),
+        ("globo", "https://www.globo.com/"),
+        ("ge", "https://ge.globo.com/"),
+        ("folha", "https://www.folha.uol.com.br/"),
+        ("estadao", "https://www.estadao.com.br/"),
+        ("terra", "https://www.terra.com.br/"),
+        ("r7", "https://www.r7.com/"),
+        ("cnn", "https://www.cnnbrasil.com.br/"),
+        ("youtube", "https://www.youtube.com/"),
+        ("google", "https://www.google.com/"),
+        ("gmail", "https://mail.google.com/"),
+        ("google agenda", "https://calendar.google.com/"),
+        ("agenda do google", "https://calendar.google.com/"),
+        ("google drive", "https://drive.google.com/"),
+        ("drive", "https://drive.google.com/"),
+        ("google maps", "https://www.google.com/maps"),
+        ("maps", "https://www.google.com/maps"),
+        ("google tradutor", "https://translate.google.com/"),
+        ("tradutor", "https://translate.google.com/"),
+        ("gemini", "https://gemini.google.com/"),
+        ("chat gpt", "https://chatgpt.com/"),
+        ("chatgpt", "https://chatgpt.com/"),
+        ("claude", "https://claude.ai/"),
+        ("grok", "https://grok.com/"),
+        ("whatsapp web", "https://web.whatsapp.com/"),
+        ("instagram", "https://www.instagram.com/"),
+        ("facebook", "https://www.facebook.com/"),
+        ("linkedin", "https://www.linkedin.com/"),
+        ("twitter", "https://x.com/"),
+        ("tiktok", "https://www.tiktok.com/"),
+        ("netflix", "https://www.netflix.com/"),
+        ("spotify", "https://open.spotify.com/"),
+        ("mercado livre", "https://www.mercadolivre.com.br/"),
+        ("amazon", "https://www.amazon.com.br/"),
+        ("shopee", "https://shopee.com.br/"),
+        ("magalu", "https://www.magazineluiza.com.br/"),
+        ("olx", "https://www.olx.com.br/"),
+        ("correios", "https://www.correios.com.br/"),
+        ("gov", "https://www.gov.br/"),
+        ("gov br", "https://www.gov.br/"),
+        ("gov ponto br", "https://www.gov.br/"),
+        ("receita federal", "https://www.gov.br/receitafederal/"),
+        ("meu inss", "https://meu.inss.gov.br/"),
+        ("inss", "https://meu.inss.gov.br/"),
+        ("wikipedia", "https://pt.wikipedia.org/"),
+        ("canva", "https://www.canva.com/"),
+        ("github", "https://github.com/"),
+        ("cloudflare", "https://dash.cloudflare.com/"),
+        ("notion", "https://www.notion.so/"),
+    ];
+    let name = normalize(name);
+    let name = name.trim_start_matches("site ").trim_start_matches("do ").trim_start_matches("da ").trim_end_matches(" no chrome");
+    SITES.iter().find(|(known, _)| *known == name).map(|(_, address)| *address)
+}
+
+/// "Os dois", "todas": every option of the question.
+pub fn every(text: &str) -> bool {
+    let clean = normalize(text);
+    let clean = clean.trim_start_matches("minimize ").trim_start_matches("feche ").trim_start_matches("fecha ").trim_start_matches("minimiza ");
+    matches!(clean, "os dois" | "as duas" | "ambos" | "ambas" | "todos" | "todas" | "todos eles" | "todas elas" | "os tres" | "as tres" | "os 2" | "as 2" | "os 3" | "1 e 2" | "um e dois")
+}
+
+/// Wants what is written in a whole document, not only what is seen.
+pub fn about_document(text: &str) -> bool {
+    let clean = normalize(text);
+    let words: Vec<&str> = clean.split(' ').collect();
+    let what = words.iter().any(|word| matches!(*word, "pdf" | "documento" | "contrato" | "artigo" | "materia" | "noticia" | "texto" | "pagina" | "relatorio" | "arquivo"));
+    let how = words.iter().any(|word| matches!(*word, "leia" | "le" | "ler" | "resuma" | "resume" | "resumir" | "resumo" | "explique" | "explica" | "analise" | "analisa" | "traduza" | "traduz"))
+        || clean.contains("o que diz")
+        || clean.contains("o que fala")
+        || clean.contains("do que se trata");
+    what && how
+}
+
+const STARTS: [&str; 72] = [
+    "abra",
+    "abre",
+    "abrir",
+    "clique",
+    "clica",
+    "pesquise",
+    "pesquisa",
+    "procure",
+    "feche",
+    "fecha",
+    "minimize",
+    "minimiza",
+    "maximize",
+    "maximiza",
+    "role",
+    "rola",
+    "escreva",
+    "escreve",
+    "digite",
+    "digita",
+    "copie",
+    "copia",
+    "cole",
+    "cola",
+    "recorte",
+    "recorta",
+    "mostre",
+    "mostra",
+    "traga",
+    "traz",
+    "mova",
+    "move",
+    "arraste",
+    "arrasta",
+    "coloque",
+    "coloca",
+    "va",
+    "vai",
+    "entre",
+    "acesse",
+    "tire",
+    "tira",
+    "aperte",
+    "aperta",
+    "salve",
+    "salva",
+    "envie",
+    "envia",
+    "mande",
+    "manda",
+    "leia",
+    "resuma",
+    "crie",
+    "cria",
+    "aumente",
+    "aumenta",
+    "abaixe",
+    "abaixa",
+    "selecione",
+    "seleciona",
+    "volte",
+    "volta",
+    "desfaca",
+    "espere",
+    "espera",
+    "apague",
+    "apaga",
+    "responda",
+    "marque",
+    "baixe",
+    "pause",
+    "pausa",
+];
+
+/// The orders of one sentence, in the order they were said. A text that is dictated is
+/// never cut.
+pub fn parts(text: &str) -> Vec<String> {
+    let whole = || vec![text.trim().to_string()];
+    let clean = normalize(text);
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let plain: Vec<String> = words.iter().map(|word| normalize(word)).collect();
+    let dictated = ["escreva", "escreve", "digite", "digita", "responda", "dizendo", "mensagem", "mande", "manda", "se", "quando", "nao", "cada"];
+    if clean.is_empty() || plain.iter().any(|word| dictated.contains(&word.as_str())) || text.contains(['"', '“']) {
+        return whole();
+    }
+    let mut out: Vec<Vec<&str>> = vec![Vec::new()];
+    let mut index = 0;
+    while index < words.len() {
+        let link = |word: &str| matches!(word, "e" | "depois" | "entao" | "ai" | "tambem" | "agora" | "em" | "seguida");
+        let mut next = index;
+        while next < words.len() && link(&plain[next]) {
+            next += 1;
+        }
+        let comma = index > 0 && words[index - 1].ends_with([',', '.', ';']);
+        if index > 0 && (next > index || comma) && next < words.len() && STARTS.contains(&plain[next].as_str()) && out.last().is_some_and(|part| !part.is_empty()) {
+            out.push(Vec::new());
+            index = next;
+        }
+        if let Some(part) = out.last_mut() {
+            part.push(words[index]);
+        }
+        index += 1;
+    }
+    out.into_iter().map(|part| part.join(" ").trim_end_matches([',', '.', ';']).to_string()).collect()
+}
+
+/// What may begin while the rest of the sentence is still being said: nothing here sends,
+/// erases or closes.
+pub fn ready_part(text: &str) -> Option<Request> {
+    request(text).filter(|request| {
+        matches!(
+            request.command,
+            Command::Open(_)
+                | Command::OpenProfile(_)
+                | Command::Site(_)
+                | Command::Show(_)
+                | Command::Tab(_)
+                | Command::StepTab(_)
+                | Command::Files(crate::files::Job::Open(_))
+                | Command::Minimize(_)
+                | Command::MinimizeAll
+                | Command::Size(..)
+                | Command::Beside(..)
+                | Command::Move(..)
+                | Command::Scroll { .. }
+                | Command::Sound(_)
+                | Command::CopyLink
+                | Command::Print
+        )
+    })
+}
+
+/// What of a sentence already began while the person was still speaking.
+#[derive(Debug, Default)]
+pub struct Speech(Vec<String>);
+
+impl Speech {
+    /// The parts that can begin now: each one is whole when the next one starts.
+    pub fn begin(&mut self, text: &str) -> Vec<String> {
+        let parts = parts(text);
+        let ready: Vec<String> = parts[..parts.len() - 1].iter().skip(self.0.len()).take_while(|part| ready_part(part).is_some()).cloned().collect();
+        self.0.extend(ready.iter().cloned());
+        ready
+    }
+
+    /// What is left of the sentence. `None` when nothing is.
+    pub fn rest(&self, text: &str) -> Option<String> {
+        if self.0.is_empty() {
+            return Some(text.into());
+        }
+        let left = parts(text).into_iter().skip(self.0.len()).collect::<Vec<_>>().join(" e ");
+        (!left.is_empty()).then_some(left)
+    }
+}
+
 /// Only whole and simple requests. Everything else goes to the model.
 pub fn parse(text: &str) -> Option<Command> {
     let clean = normalize(text);
@@ -706,10 +1091,13 @@ pub fn parse(text: &str) -> Option<Command> {
         "pare" | "parar" | "para" | "para tudo" | "pare tudo" | "cancela" | "cancelar" | "cancele" | "stop" => return Some(Command::Stop),
         "role para baixo" | "rolar para baixo" | "rola para baixo" | "desce" | "desca" | "descer" | "para baixo" | "desce a pagina" => return Some(Command::Scroll { down: true, amount: 5 }),
         "role para cima" | "rolar para cima" | "rola para cima" | "sobe" | "suba" | "subir" | "para cima" | "sobe a pagina" => return Some(Command::Scroll { down: false, amount: 5 }),
-        "voltar" | "volta" | "volte" | "pagina anterior" => return Some(Command::Key("alt+esquerda")),
-        "fim da pagina" | "ir para o fim" => return Some(Command::Key("end")),
-        "inicio da pagina" | "ir para o inicio" | "topo da pagina" => return Some(Command::Key("home")),
+        "voltar" | "volta" | "volte" | "pagina anterior" => return Some(Command::Key("alt+esquerda".into())),
+        "fim da pagina" | "ir para o fim" => return Some(Command::Key("end".into())),
+        "inicio da pagina" | "ir para o inicio" | "topo da pagina" => return Some(Command::Key("home".into())),
         _ => {}
+    }
+    if let Some(command) = whole(clean) {
+        return Some(command);
     }
     if let Some(reading) = reading(clean) {
         return Some(Command::Read(reading));
@@ -836,7 +1224,25 @@ pub fn request(text: &str) -> Option<Request> {
 /// Safe to begin before the sentence is over: it can be undone and nothing that
 /// may still be said would make it another request.
 pub fn early(request: &Request) -> bool {
-    matches!(request.command, Command::Stop | Command::Read(_) | Command::Scroll { .. } | Command::Move(..) | Command::Minimize(_))
+    // "Abra o Chrome" may still say which profile.
+    if matches!(&request.command, Command::Open(name) if name.contains("chrome") || name.contains("navegador")) {
+        return false;
+    }
+    matches!(
+        request.command,
+        Command::Stop
+            | Command::Read(_)
+            | Command::Scroll { .. }
+            | Command::Move(..)
+            | Command::Minimize(_)
+            | Command::MinimizeAll
+            | Command::Open(_)
+            | Command::Show(_)
+            | Command::StepTab(_)
+            | Command::Sound(_)
+            | Command::Print
+            | Command::Files(crate::files::Job::Open(_))
+    )
 }
 
 /// "não, no João Vitor": another place for what is already running.
@@ -917,12 +1323,84 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_sentence_is_cut_where_another_order_begins() {
+        let cut = |text: &str| parts(text);
+        assert_eq!(cut("Abra o Chrome e pesquise notícias do dia"), ["Abra o Chrome", "pesquise notícias do dia"]);
+        assert_eq!(cut("abra o UOL, depois role a página e tire um print"), ["abra o UOL", "role a página", "tire um print"]);
+        for whole in ["pesquise gatos e cães", "escreva oi e envie", "digite abra o Chrome e feche tudo", "mande mensagem para o Renan e abra o Chrome", "abra o Chrome", "não abra e feche", ""] {
+            assert_eq!(cut(whole).len(), 1, "{whole}");
+        }
+        for text in ["abra o Chrome", "minimize tudo", "vá para a aba do Gmail", "abra a pasta Downloads", "tira print"] {
+            assert!(ready_part(text).is_some(), "{text}");
+        }
+        for text in ["feche a aba", "feche o Word", "clique em Enviar", "aperte enter", "cole o link", "arraste o recibo para a pasta X", "abra o ícone Hibernar da área de trabalho"] {
+            assert!(ready_part(text).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn begins_while_the_person_still_speaks() {
+        let mut speech = Speech::default();
+        let said = [
+            "Abra o",
+            "Abra o UOL",
+            "Abra o UOL e",
+            "Abra o UOL e pesquise",
+            "Abra o UOL e pesquise notícias do dia",
+            "Abra o UOL e pesquise notícias do dia, depois feche",
+            "Abra o UOL e pesquise notícias do dia, depois feche a aba",
+        ];
+        let began: Vec<Vec<String>> = said.iter().map(|text| speech.begin(text)).collect();
+        assert_eq!(began.iter().map(Vec::len).collect::<Vec<_>>(), [0, 0, 0, 1, 0, 1, 0]);
+        assert_eq!((began[3][0].as_str(), began[5][0].as_str()), ("Abra o UOL", "pesquise notícias do dia"));
+        assert_eq!(speech.rest(said[6]).as_deref(), Some("feche a aba"));
+        assert_eq!(speech.rest(said[4]), None);
+        // What sends, erases or closes waits for the end.
+        let mut speech = Speech::default();
+        assert!(speech.begin("feche o Word e abra o UOL").is_empty());
+        assert_eq!(speech.rest("feche o Word e abra o UOL").as_deref(), Some("feche o Word e abra o UOL"));
+    }
+
+    #[test]
+    fn keys_prints_icons_and_sites_need_no_model() {
+        for (text, keys) in [
+            ("aperte control x", "ctrl+x"),
+            ("Aperta Ctrl + Shift + T", "ctrl+shift+t"),
+            ("pressione a tecla enter", "enter"),
+            ("aperte alt f4", "alt+f4"),
+            ("tecle windows d", "win+d"),
+            ("control ve", "ctrl+v"),
+            ("recorte isso", "ctrl+x"),
+            ("aperte seta para baixo", "baixo"),
+            ("aperte a tecla print screen", "printscreen"),
+            ("reabra a aba", "ctrl+shift+t"),
+        ] {
+            assert_eq!(parse(text), Some(Command::Key(keys.into())), "{text}");
+        }
+        assert_eq!(parse("use o Chrome"), Some(Command::Use("chrome".into())));
+        assert_eq!(parse("aperte o botão Salvar"), None);
+        for text in ["Tira print dessa tela", "tire um print", "print da tela"] {
+            assert_eq!(parse(text), Some(Command::Print), "{text}");
+        }
+        for text in ["na área de trabalho, clique em hibernar", "Clique em hibernar na tela de trabalho", "abra o ícone hibernar da área de trabalho"] {
+            assert_eq!(parse(text), Some(Command::Item("hibernar".into())), "{text}");
+        }
+        assert_eq!(parse("abra a pasta Notas da área de trabalho").map(|c| matches!(c, Command::Item(_))), Some(false));
+        assert_eq!(parse("Abra o site do Gov"), Some(Command::Site("https://www.gov.br/".into())));
+        assert_eq!(parse("abra o site do UOL"), Some(Command::Site("https://www.uol.com.br/".into())));
+        assert_eq!(parse("Quais abas estão abertas"), Some(Command::Tabs));
+        assert_eq!(parse("Fecha essa página também"), Some(Command::CloseTab(String::new())));
+        assert!(every("Os dois") && every("ambos") && !every("vértice"));
+        assert!(about_document("resuma esse PDF") && about_document("o que diz esse contrato") && !about_document("abra o PDF"));
+    }
+
+    #[test]
     fn simple_requests_are_local_and_the_rest_is_not() {
         assert_eq!(parse("Abrir o Bloco de Notas."), Some(Command::Open("bloco de notas".into())));
         assert_eq!(parse("Clique em Salvar"), Some(Command::Click("salvar".into())));
         assert_eq!(parse("Pare!"), Some(Command::Stop));
         assert_eq!(parse("Role para baixo, por favor."), Some(Command::Scroll { down: true, amount: 5 }));
-        assert_eq!(parse("volta"), Some(Command::Key("alt+esquerda")));
+        assert_eq!(parse("volta"), Some(Command::Key("alt+esquerda".into())));
         for text in [
             "",
             "abrir",

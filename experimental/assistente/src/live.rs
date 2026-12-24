@@ -77,10 +77,13 @@ impl Talk {
             (2_600, 900)
         } else if local::hasty(&text) {
             (1_500, 700)
+        } else if local::ready_part(&text).is_some() {
+            // Whole, and nothing is lost if more comes.
+            (500, 250)
         } else if ended {
-            (650, 350)
+            (550, 300)
         } else {
-            (950, 550)
+            (850, 450)
         };
         if quiet >= quiet_enough && still >= still_enough {
             *self = Self::default();

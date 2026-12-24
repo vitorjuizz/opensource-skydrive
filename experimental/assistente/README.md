@@ -10,7 +10,7 @@ O modelo só propõe. O código em `src/guard.rs` decide:
 
 | Situação | Resultado |
 |---|---|
-| pagamento, compra, banco reconhecido, senha, código, cartão, documento | nunca |
+| pagamento, compra, banco reconhecido, senha, código, cartão, documento | nunca (com "Permitir tudo", ver abaixo) |
 | enviar, publicar, apagar, instalar, confirmar, botão sem nome, terminal | cartão de permissão |
 | Modo cuidadoso, ligado de fábrica | cartão antes de cada passo |
 | usar o mouse, o teclado ou o foco da pessoa | cartão, uma vez por pedido |
@@ -66,7 +66,7 @@ Há dois jeitos de ouvir.
 
 ## Copiar e colar
 
-"Copie o link da página" lê o endereço da aba, sem teclado. "Cole o link" mostra um cartão com o conteúdo e o lugar, e só depois escreve. Colar não envia. O conteúdo copiado nunca vai para a IA: ela sabe apenas se é um link ou um texto. Chave de sistema, número de cartão e o que um gerenciador de senhas marcou como secreto não são colados. CPF e código pedem um cartão próprio. Ctrl+V continua proibido, porque colaria sem mostrar o quê.
+"Copie o link da página" lê o endereço da aba, sem teclado. "Cole o link" mostra um cartão com o conteúdo e o lugar, e só depois escreve. Colar não envia. O conteúdo copiado nunca vai para a IA: ela sabe apenas se é um link ou um texto. Chave de sistema, número de cartão e o que um gerenciador de senhas marcou como secreto não são colados. CPF e código pedem um cartão próprio. Ctrl+V pede cartão, a não ser com "Permitir tudo".
 
 ## Ver a tela
 
@@ -88,13 +88,22 @@ Uma pílula fina no topo da tela, no meio. O texto e o microfone ficam dentro de
 
 ## Permitir tudo
 
-Um botão nos Ajustes desliga todos os cartões, por decisão do dono. Ligar exige um clique ou tecla de verdade; desligar funciona também por voz ("pare de permitir tudo"). A barra mostra "tudo liberado" enquanto estiver ligado. Pagamento, senha, número de cartão e janelas de banco continuam recusados, porque não têm cartão.
+Um botão nos Ajustes desliga todos os cartões, por decisão do dono. Ligar exige um clique ou tecla de verdade; desligar funciona também por voz ("pare de permitir tudo"). A barra mostra "tudo liberado" enquanto estiver ligado. Nesse modo (`judge_free`), por decisão do dono em 24 dez 2026:
+
+| Situação | Resultado |
+|---|---|
+| qualquer tecla ou atalho, qualquer site https, login, enviar, apagar | faz |
+| pagar, comprar, transferir; em janela de banco, também Enter e botão que confirma ou não diz o que faz | cartão com clique físico, todas as vezes; voz e registro não valem |
+| senha, código do cartão, número de cartão, gerenciador de senhas | nunca; a pessoa digita, ou o Chrome preenche a que estiver salva |
+| textos de página de banco ou do governo | só ChatGPT ou Claude, nunca uma IA grátis |
+
+O reconhecimento de pagamento e de banco é por palavras: um botão com nome enganoso pode escapar.
 
 Com um cartão na tela, a voz aceita "permitir" e "permitir sempre", só como frase inteira. Quem estiver perto do microfone, ou um vídeo, também pode dizer isso.
 
 ## Mais de uma IA
 
-ChatGPT, Claude e Gemini, uma conta de cada. A escolhida responde primeiro; se falhar ou o limite acabar, a próxima responde, por dez minutos. O Gemini usa a chave grátis da pessoa, guardada cifrada pelo Windows. No plano grátis, o Google usa o conteúdo para melhorar produtos, com revisão humana, e pede para não enviar dado pessoal ou confidencial. Não há rodízio de várias contas do mesmo serviço: os termos do Google e da xAI proíbem contornar limites.
+ChatGPT, Claude e Gemini, uma conta de cada. A escolhida responde primeiro; se falhar ou o limite acabar, a próxima responde, por dez minutos. "Grátis" nos Ajustes guarda chaves do Gemini, do Groq e do OpenRouter, cifradas pelo Windows, e só chama modelos sem preço. Chaves pagas (xAI, OpenAI, Anthropic) são recusadas. O site do ChatGPT não é automatizado: os termos da OpenAI proíbem extrair respostas por programa e contornar limites. No plano grátis, o Google usa o conteúdo para melhorar produtos, com revisão humana, e pede para não enviar dado pessoal ou confidencial. Não há rodízio de várias contas do mesmo serviço: os termos do Google e da xAI proíbem contornar limites.
 
 ## Sem IA
 
@@ -111,6 +120,24 @@ O cartão oferece "Permitir sempre" e diz até onde a autorização vai. Ela val
 - O painel mostra e remove cada autorização.
 
 Limites: um site pode copiar o título de outro. E um registro de apagar, enviar ou escrever em terminal vale também quando o modelo entende o pedido errado ou é enganado por um texto da tela; só "para" e Esc duas vezes interrompem.
+
+## Velocidade
+
+- **Enquanto a pessoa fala** (`local::Speech`): em "abra o UOL e pesquise notícias", a primeira parte começa quando a segunda aparece. O que envia, apaga ou fecha espera o fim da frase.
+- **Enquanto a IA escreve** (`plan::ready`, `Task::perform`): cada ação roda assim que chega inteira, sem esperar o fim da resposta. As barreiras são as mesmas.
+- O modelo leve usa o menor esforço de raciocínio que o Codex oferece; o que pensa mais entra quando um passo falha ou há imagem.
+
+Não é um modelo de vídeo e voz contínuos como o do Skydive: esse modelo não está disponível fora do aplicativo da OpenAI.
+
+## Teclado e mouse próprios
+
+O Windows tem um só cursor e um só foco. O assistente tem um ponteiro desenhado e age por acessibilidade. Em campos de conversa do Chrome, as letras vão como mensagens à página (`src/mail.rs`), e o programa confere se o texto chegou. Atalhos com Ctrl, Alt ou Win e clique duplo usam por um instante o teclado e o mouse de verdade; no fim, a janela e o cursor da pessoa voltam ao lugar.
+
+## Documentos, print e área de trabalho
+
+- `ler`: texto inteiro de um PDF ou arquivo de texto (Downloads, Documentos, área de trabalho, pasta aberta) ou da janela. PDF escaneado vai como imagem. Linhas com cartão ou chave são escondidas.
+- `print`: a tela da janela em uso vai para Imagens e para a área de transferência.
+- Ícones da área de trabalho abrem pelo nome.
 
 ## Limites conhecidos
 
