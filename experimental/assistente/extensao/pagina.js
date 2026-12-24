@@ -3,7 +3,7 @@
 (() => {
   if (globalThis.__ossk) return
   globalThis.__ossk = true
-  const MOST = 1200
+  const MOST = 1200, FAR = 160
   const doc = Math.round(performance.timeOrigin * 10) % 1e9 | 0
   const known = new Map(), numbers = new WeakMap()
   let next = 1
@@ -87,6 +87,7 @@
   }
   // What is under a box that has to be answered first cannot be used.
   const covered = (element, place) => {
+    if (!inside(place)) return false
     const over = at(...middle(place))?.closest?.('dialog,[role=dialog],[role=alertdialog],[aria-modal=true]')
     return !!over && !over.contains(element) && !element.contains(over)
   }
@@ -99,8 +100,8 @@
   const written = element => tidy(element.tagName === 'SELECT' ? element.selectedOptions[0]?.text : 'value' in element ? element.value : element.innerText, 600)
 
   const read = () => {
-    const list = [], start = performance.now()
-    const add = (element, kind, place, text) => {
+    const list = [], far = [], start = performance.now()
+    const add = (element, kind, place, text, to = list) => {
       const one = { n: number(element), r: kind, t: text, b: place }
       const on = state(element, kind)
       if (on !== undefined) one.c = on
@@ -110,7 +111,7 @@
       }
       if (kind === 'Hyperlink') one.h = element.href?.slice(0, 1500)
       if (element.disabled || element.getAttribute('aria-disabled') === 'true') one.d = 1
-      list.push(one)
+      to.push(one)
     }
     const walk = (element, held) => {
       if (list.length >= MOST || performance.now() - start > 400) return
@@ -139,6 +140,10 @@
             add(element, kind, place, text)
             mine = kind !== 'ListItem' && kind !== 'DataItem' && kind !== 'Custom' ? 'whole' : 'part'
           }
+        } else if (far.length < FAR && place[2] > 1 && place[3] > 1 && kind !== 'Custom' && !covered(element, place)) {
+          // Out of sight, at the end of the list: it can be used without scrolling first.
+          const text = name(element, kind)
+          if (text) add(element, kind, place, text, far)
         }
         if (kind === 'Edit' || kind === 'ComboBox') return
       }
@@ -161,7 +166,7 @@
       for (const child of kids(element)) walk(child, mine)
     }
     if (document.body) walk(document.body, null)
-    return { doc, url: location.href, title: document.title, w: innerWidth, h: innerHeight, dpr: devicePixelRatio, ready: document.readyState, list, ms: Math.round(performance.now() - start) }
+    return { doc, url: location.href, title: document.title, w: innerWidth, h: innerHeight, dpr: devicePixelRatio, ready: document.readyState, list: list.concat(far), ms: Math.round(performance.now() - start) }
   }
 
   // Chrome holds the clock of a page that nobody sees: there, messages count the time.

@@ -213,6 +213,7 @@ Regras:
 - Muitos itens iguais para excluir ou marcar: "repetir". Nunca vá de três em três.
 - Ao desfazer o que você fez, mexa só no que está em "ja_feito" ou "conversa_recente". O que já estava lá é da pessoa.
 - Conversa em aplicativo de mensagens: antes de escrever, confira na lista o nome da conversa aberta (fica no alto ou no nome do campo). Se for outra, abra a certa. Grupo é diferente da pessoa com nome parecido.
+- "(fora da vista)" na lista: está mais abaixo ou acima na página. Pode clicar e escrever direto, sem rolar.
 - "(marcado)" e "(desmarcado)" na lista dizem como a caixa está agora.
 - Se "ja_feito" disser que a tela não mudou depois do clique, o clique não funcionou: tente outro caminho antes de dizer que fez.
 - Planilha: nunca digite célula por célula. Monte a tabela toda e mande em uma ação "tabela". Para corrigir, mande só as células que mudam.
@@ -488,6 +489,10 @@ pub fn prompt(task: &str, around: &Around, history: &[String], observation: Opti
                     let mut line = format!("e{} {} {}", i + 1, e.role, short(&e.name, 90));
                     if let Some((_, text)) = around.fields.iter().find(|(index, _)| *index == i) {
                         line.push_str(&format!(" (contém: {})", short(text, 200)));
+                    }
+                    let page = o.elements.first().filter(|page| page.id == "web-page").map(|page| &page.bounds);
+                    if page.is_some_and(|page| e.bounds.width > 0 && (e.bounds.y >= page.y + page.height as i32 || e.bounds.y + e.bounds.height as i32 <= page.y)) {
+                        line.push_str(" (fora da vista)");
                     }
                     if let Some((_, on)) = around.ticks.iter().find(|(index, _)| *index == i) {
                         line.push_str(if *on { " (marcado)" } else { " (desmarcado)" });

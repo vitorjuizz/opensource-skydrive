@@ -1779,7 +1779,11 @@ pub fn find(observation: &Observation, name: &str) -> Option<usize> {
         list.iter().copied().find(|index| acts(&elements[*index].role)).or(Some(first))
     };
     let list = |test: &dyn Fn(&ossk_core_types::AccessibleElement) -> bool| elements.iter().enumerate().filter(|(_, e)| e.role != "Text" && test(e)).map(|(index, _)| index).collect::<Vec<_>>();
-    let same = list(&|e| normalize(&e.name) == name);
+    // What is seen comes before what is further down in the page.
+    let page = elements.first().filter(|e| e.role == "Document" && e.id.starts_with("web-")).map(|e| e.bounds.clone());
+    let seen = |e: &ossk_core_types::AccessibleElement| page.as_ref().is_none_or(|page| e.bounds.y < page.y + page.height as i32 && e.bounds.y + e.bounds.height as i32 > page.y);
+    let near = list(&|e| normalize(&e.name) == name && seen(e));
+    let same = if near.is_empty() { list(&|e| normalize(&e.name) == name) } else { near };
     if !same.is_empty() || name.len() < 5 {
         return one(same);
     }

@@ -134,7 +134,12 @@ const ACTS = {
   ir: async message => {
     const tab = await active(message.window)
     if (message.where === 'recarregar') await chrome.tabs.reload(tab.id)
-    else if (message.where === 'voltar') await chrome.tabs.goBack(tab.id)
+    else if (message.where === 'voltar') {
+      // The button of Chrome skips the pages where nobody touched the mouse, and the
+      // history of the page does not.
+      const back = usable(tab.url) && await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => { const more = history.length > 1; history.back(); return more }, injectImmediately: true }).then(([done]) => done?.result, () => false)
+      if (!back) await chrome.tabs.goBack(tab.id)
+    }
     else if (message.where === 'avancar') await chrome.tabs.goForward(tab.id)
     else if (message.where === 'reabrir') await chrome.sessions.restore()
     else throw 'pedido desconhecido'
