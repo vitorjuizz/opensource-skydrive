@@ -312,7 +312,10 @@ impl Desktop for Computer {
         let quiet = self.quiet.as_ref().ok_or(needed("sem acessibilidade"))?;
         let wanted = observation.elements.get(index).ok_or(needed("alvo desconhecido"))?;
         let live = quiet.find(root, &wanted.id).map_err(|why| needed(&why))?;
-        let plain = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        // An empty field of a page may keep a mark that nobody sees.
+        let plain = |text: &str| {
+            text.split(|c: char| c.is_whitespace() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}' | '\u{fffc}')).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
+        };
         let read = || quiet.value(&live).map(|value| plain(&value)).unwrap_or_default();
         // An old draft has to be selected first, and that takes the real keyboard.
         let before = read();

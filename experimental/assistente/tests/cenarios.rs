@@ -231,10 +231,15 @@ fn works_while_the_person_types() {
         let args = [format!("--profile-directory={folder}"), "--no-first-run".into(), "--no-default-browser-check".into(), format!("file:///{page}?p={who}")];
         Command::new(desk::chrome().expect("Chrome")).args(args).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
     };
-    chrome("Default", "Trabalho");
-    let office = until(60, || open("OSSK Trabalho")).expect("first profile");
-    chrome("Profile 1", "JV");
-    let joao = until(60, || open("OSSK JV")).expect("second profile");
+    // The first Chrome of a machine may take long, or give up.
+    let start = |folder: &str, who: &str| {
+        (0..4).find_map(|_| {
+            chrome(folder, who);
+            until(45, || open(&format!("OSSK {who}")))
+        })
+    };
+    let office = start("Default", "Trabalho").expect("first profile");
+    let joao = start("Profile 1", "JV").expect("second profile");
     wait(3_000);
     put_at(&office, 380, 0, 640, 700);
     put_at(&joao, 380, 0, 640, 700);
