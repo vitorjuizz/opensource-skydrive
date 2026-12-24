@@ -412,6 +412,20 @@ fn works_while_the_person_types() {
     report.check("não fecha o navegador", answer.contains("única aba") && now(&office).title.contains("OSSK Trabalho"), &answer);
     report.check("guarda a memória", local.join("OSSK Assistente").join("memoria.dat").is_file(), "");
 
+    println!("\n8b. Imagem e fechar janela");
+    assistente::draw::start();
+    let file = std::env::temp_dir().join("ossk-imagem.jpg");
+    let started = Instant::now();
+    let picture = assistente::sight::take(HWND(office.handle as *mut _), &file);
+    let (size, colors) = (std::fs::metadata(&file).map_or(0, |data| data.len()), picture.as_ref().map(|p| (p.width, p.height)));
+    // A window that did not draw itself is one color, and very small.
+    report.check("a imagem da janela não sai vazia", size > 15_000, format!("{size} bytes {colors:?} em {:?}", started.elapsed()));
+    println!("   imagem: {size} bytes, {colors:?}, {:?}", started.elapsed());
+    app.say("feche o perfil João Vitor");
+    report.check("fechar o Chrome inteiro pede antes", App::card() && now(&joao).handle == joao.handle, app.text(LOG));
+    app.say("para");
+    wait(500);
+
     println!("\n9. Pedido que precisa do modelo");
     app.say("teste: clicar=Marcar");
     report.check("pede antes de enviar os textos da janela", App::card() && !model.exists(), app.text(LOG));

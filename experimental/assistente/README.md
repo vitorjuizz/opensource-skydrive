@@ -66,7 +66,13 @@ Há dois jeitos de ouvir.
 
 ## Copiar e colar
 
-"Copie o link da página" lê o endereço da aba, sem teclado. "Cole o link" mostra um cartão com o conteúdo e o lugar, e só depois escreve. Colar não envia. O conteúdo copiado nunca vai para a IA: ela sabe apenas se é um link ou um texto. Senha, cartão, documento e o que um gerenciador de senhas marcou como secreto não são colados. Ctrl+V continua proibido, porque colaria sem mostrar o quê.
+"Copie o link da página" lê o endereço da aba, sem teclado. "Cole o link" mostra um cartão com o conteúdo e o lugar, e só depois escreve. Colar não envia. O conteúdo copiado nunca vai para a IA: ela sabe apenas se é um link ou um texto. Chave de sistema, número de cartão e o que um gerenciador de senhas marcou como secreto não são colados. CPF e código pedem um cartão próprio. Ctrl+V continua proibido, porque colaria sem mostrar o quê.
+
+## Ver a tela
+
+O programa manda ao plano a lista de botões e campos da janela. Quando a lista não basta (um ícone, uma seta, um passo que falhou ou um pedido com cor ou posição), manda também uma imagem só daquela janela, com um cartão próprio por programa. A imagem é apagada depois da resposta. Funciona com o ChatGPT; com o Claude, por enquanto, vai só a lista. A imagem mostra tudo que está à vista na janela, sem esconder números. Janelas de banco e de senhas nunca são lidas.
+
+O modelo rápido começa o pedido. O que pensa mais entra sozinho quando há imagem ou quando um passo falha.
 
 ## Memória
 

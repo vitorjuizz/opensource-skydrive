@@ -11,15 +11,13 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    ClaudeFast,
-    ClaudeBest,
-    ChatGptFast,
-    ChatGptBest,
+    Claude,
+    ChatGpt,
 }
 
 impl Kind {
     pub fn chatgpt(self) -> bool {
-        matches!(self, Self::ChatGptFast | Self::ChatGptBest)
+        self == Self::ChatGpt
     }
 }
 
@@ -194,6 +192,9 @@ pub struct Brain {
     checked: bool,
     claude: Option<Claude>,
     chat: Option<codex::Conversation>,
+    /// The model that thinks more.
+    hard: bool,
+    picture: Option<PathBuf>,
 }
 
 impl Drop for Brain {
@@ -205,7 +206,7 @@ impl Drop for Brain {
 impl Brain {
     /// `folder` is private to this app: its files hold only our own instructions.
     pub fn new(kind: Kind, program: PathBuf, folder: PathBuf) -> Self {
-        Self { kind, program, folder, checked: false, claude: None, chat: None }
+        Self { kind, program, folder, checked: false, claude: None, chat: None, hard: false, picture: None }
     }
 
     pub fn kind(&self) -> Kind {
@@ -236,7 +237,7 @@ impl Brain {
         let mut text = String::new();
         let mut command = command(&self.program, &folder);
         match self.kind {
-            Kind::ClaudeFast | Kind::ClaudeBest => {
+            Kind::Claude => {
                 command.args(["auth", "status"]);
                 run(command, None, CHECK, stopped, |line| {
                     text.push_str(line);
@@ -246,10 +247,20 @@ impl Brain {
                 claude_plan(&status)?;
             }
             // Opening it already checks.
-            Kind::ChatGptFast | Kind::ChatGptBest => {}
+            Kind::ChatGpt => {}
         }
         self.checked = true;
         Ok(())
+    }
+
+    /// The next question goes to the model that thinks more, with a picture or not.
+    pub fn aid(&mut self, hard: bool, picture: Option<&Path>) {
+        if self.hard != hard {
+            self.hard = hard;
+            // Each question carries all it needs, so another conversation can answer.
+            self.reset();
+        }
+        self.picture = picture.map(Into::into);
     }
 
     /// Gets ready before the person asks, to answer sooner.
@@ -273,15 +284,16 @@ impl Brain {
     }
 
     fn start_chat(&self) -> Result<codex::Conversation, String> {
-        codex::shared(&self.folder)?.conversation(plan::SYSTEM, self.kind == Kind::ChatGptBest)
+        codex::shared(&self.folder)?.conversation(plan::SYSTEM, self.hard)
     }
 
     fn ask_chat(&mut self, prompt: &str, stopped: &dyn Fn() -> bool) -> Result<String, String> {
         if self.chat.as_ref().is_none_or(|chat| !chat.alive()) {
             self.chat = Some(self.start_chat()?);
         }
+        let picture = self.picture.take();
         let schema = serde_json::from_str(&plan::schema()).map_err(|_| "formato inválido")?;
-        self.chat.as_ref().ok_or("sem conversa")?.ask(prompt, &schema, ANSWER, stopped)
+        self.chat.as_ref().ok_or("sem conversa")?.ask(prompt, picture.as_deref(), &schema, ANSWER, stopped)
     }
 
     fn start_claude(&self) -> Result<Claude, String> {
@@ -304,8 +316,8 @@ impl Brain {
             "--no-session-persistence",
             "--disable-slash-commands",
         ]);
-        command.args(["--model", if self.kind == Kind::ClaudeFast { "haiku" } else { "sonnet" }]).arg("--system-prompt-file").arg(&system);
-        if self.kind == Kind::ClaudeBest {
+        command.args(["--model", if self.hard { "sonnet" } else { "haiku" }]).arg("--system-prompt-file").arg(&system);
+        if self.hard {
             command.args(["--effort", "low"]);
         }
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|_| "não consegui iniciar o Claude Code")?;
@@ -426,7 +438,7 @@ done
         )
         .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut brain = Brain::new(Kind::ClaudeFast, program, folder.clone());
+        let mut brain = Brain::new(Kind::Claude, program, folder.clone());
         assert_eq!(brain.ask("oi", &|| false).unwrap(), "key= test= home=yes");
         assert_eq!(brain.ask("de novo", &|| false).unwrap(), "key= test= home=yes");
         let start = Instant::now();

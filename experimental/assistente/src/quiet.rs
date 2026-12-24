@@ -2,7 +2,7 @@
 //! change of the window in use. The person goes on typing somewhere else.
 use crate::agent::Hand;
 use ossk_core_types::Rect;
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, SAFEARRAY};
 use windows::Win32::System::Ole::{SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayUnaccessData};
 use windows::Win32::System::Variant::{VARIANT, VT_ARRAY, VT_BOOL, VT_I4};
@@ -266,6 +266,20 @@ impl Quiet {
                 })
                 .collect();
             found.sort_by_key(|scroller| std::cmp::Reverse(u64::from(scroller.bounds.width) * u64::from(scroller.bounds.height)));
+            // A box over the page is what the person reads: it is what is at the middle.
+            if let Some(middle) = found.first().map(|largest| POINT { x: largest.bounds.x + largest.bounds.width as i32 / 2, y: largest.bounds.y + largest.bounds.height as i32 / 2 }) {
+                let mut at = self.client.ElementFromPoint(middle).ok();
+                let walker = self.client.ControlViewWalker().ok();
+                for _ in 0..30 {
+                    let Some(element) = at.take() else { break };
+                    if let Some(index) = found.iter().position(|scroller| self.client.CompareElements(&scroller.element, &element).is_ok_and(|same| same.as_bool())) {
+                        let first = found.remove(index);
+                        found.insert(0, first);
+                        break;
+                    }
+                    at = walker.as_ref().and_then(|walker| walker.GetParentElement(&element).ok());
+                }
+            }
             Ok(found)
         }
     }

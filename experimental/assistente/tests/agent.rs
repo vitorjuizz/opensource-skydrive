@@ -124,7 +124,7 @@ fn a_search_runs_without_a_card() {
     let steps = r#"{"tipo":"digitar","alvo":"e1","texto":"previsão do tempo"},{"tipo":"tecla","teclas":"enter"}"#;
     let mut mind = script(&[&plan("Vou pesquisar", steps, false), &plan("Pronto", "", true)]);
     run(&mut fake, &mut someone, &mut mind, "descubra a previsão do tempo de amanhã para mim", false);
-    assert_eq!(fake.log, ["click Barra de endereços e de pesquisa", "type previsão do tempo", "key enter"]);
+    assert_eq!(fake.log, ["click Barra de endereços e de pesquisa", "key ctrl+a", "type previsão do tempo", "key enter"]);
     assert!(someone.asked.is_empty());
     assert_eq!(someone.heard, ["Vou pesquisar", "Pronto"]);
     assert!(mind.2[1].contains("feito: Apertar enter"));

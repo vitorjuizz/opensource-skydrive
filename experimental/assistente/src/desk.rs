@@ -4,7 +4,7 @@ use crate::places::{Monitor, Profile, Window};
 use ossk_core_types::Rect;
 use std::path::PathBuf;
 use std::time::Duration;
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, PROPERTYKEY, RECT};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, PROPERTYKEY, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromWindow};
 use windows::Win32::Storage::EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_AppUserModel_RelaunchCommand};
@@ -237,6 +237,21 @@ pub fn wake(window: &Window) {
     minimize(window);
     std::thread::sleep(Duration::from_millis(120));
     uncover(window);
+}
+
+/// The same as its own button: the program may still ask about what was not saved.
+pub fn close(window: &Window) -> Result<(), String> {
+    let target = hwnd(window);
+    // SAFETY: a message to a window; it fails when the window no longer exists.
+    unsafe { PostMessageW(Some(target), WM_CLOSE, WPARAM(0), LPARAM(0)) }.map_err(|_| "a janela não aceitou")?;
+    for _ in 0..30 {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        // SAFETY: only reads whether it is still there, and seen.
+        if unsafe { !IsWindow(Some(target)).as_bool() || !IsWindowVisible(target).as_bool() } {
+            return Ok(());
+        }
+    }
+    Err("ela continua aberta; veja se está perguntando se quer salvar".into())
 }
 
 pub fn minimize(window: &Window) {

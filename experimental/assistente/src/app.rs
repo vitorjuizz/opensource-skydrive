@@ -64,8 +64,8 @@ const ROUTINE_SAVE: i32 = 178;
 const ROUTINE_RUN: i32 = 179;
 const ROUTINE_REMOVE: i32 = 180;
 const ROUTINE_TEACH: i32 = 181;
-const PLANS: [i32; 4] = [130, 131, 132, 135];
-const KINDS: [Kind; 4] = [Kind::ChatGptFast, Kind::ChatGptBest, Kind::ClaudeFast, Kind::ClaudeBest];
+const PLANS: [i32; 2] = [130, 131];
+const KINDS: [Kind; 2] = [Kind::ChatGpt, Kind::Claude];
 const PLAN_TITLE: i32 = 133;
 const PRIVACY: i32 = 134;
 const SPEEDS: [i32; 3] = [160, 161, 162];
@@ -303,6 +303,7 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
     let mut chosen = None;
     let mut memory = Memory::open(&folder.join("memoria.dat"));
     let mut earlier: Option<(Window, Instant)> = None;
+    let mut front_then = None;
     let mut doubt = None;
     let mut place: Option<(Window, Instant)> = None;
     if let Some(program) = brain::find(first) {
@@ -322,7 +323,7 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
             if chosen != Some(errand.kind) || mind.is_none() {
                 chosen = Some(errand.kind);
                 // Without the chosen plan, the other one that is installed.
-                let other = if errand.kind.chatgpt() { Kind::ClaudeFast } else { Kind::ChatGptFast };
+                let other = if errand.kind.chatgpt() { Kind::Claude } else { Kind::ChatGpt };
                 mind = [errand.kind, other].into_iter().find_map(|kind| Some(Brain::new(kind, brain::find(kind)?, folder.clone())));
             }
             let mut person = Someone { window: window.clone(), started: errand.started, news: news.clone(), said: String::new(), reader: reader.clone() };
@@ -333,6 +334,7 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
             task.target = place.as_ref().filter(|(_, since)| since.elapsed() < Duration::from_secs(600)).map(|(window, _)| window.clone());
             task.around = Around { open_microphone: heard, recent: memory.lines(), instructions: errand.instructions.clone(), ..Around::default() };
             task.earlier = earlier.as_ref().filter(|(_, since)| since.elapsed() < Duration::from_secs(900)).map(|(window, _)| window.clone());
+            task.same_front = front_then == Some(FRONT.load(Ordering::Relaxed));
             task.run(&text, mind.as_mut().map(|mind| mind as &mut dyn Mind));
             if task.stay {
                 place = task.target.take().map(|window| (window, Instant::now()));
@@ -340,12 +342,14 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
             if let Some(window) = task.worked.take() {
                 earlier = Some((window, Instant::now()));
             }
+            front_then = Some(FRONT.load(Ordering::Relaxed));
             let did = std::mem::take(&mut task.did);
             let (calls, acted, stopped) = (task.calls, task.acted, STOP.now() != errand.started);
             doubt = task.doubt.take();
             measure(&folder, errand.asked, acted, calls, stopped, &tell);
             if let Some(mind) = mind.as_mut().filter(|_| calls > 0) {
                 // A new conversation for the next request, already open.
+                mind.aid(false, None);
                 mind.reset();
                 mind.warm();
             }
@@ -474,7 +478,7 @@ pub fn run() {
         let mut animations = BOOL(1);
         let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut animations).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
         let on = |name: &str| setting(&folder, name).as_deref() != Some("0");
-        let chatgpt = brain::find(Kind::ChatGptFast).is_some();
+        let chatgpt = brain::find(Kind::ChatGpt).is_some();
         let first = if chatgpt { 0 } else { 2 };
         let home = setting(&folder, "barra").and_then(|text| text.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))).filter(|(x, y)| {
             let near = work_area(Some((*x, *y)));
@@ -519,7 +523,11 @@ pub fn run() {
             card: None,
             busy: false,
             tab: 0,
-            plan: setting(&folder, "plano").and_then(|value| value.parse().ok()).unwrap_or(first).min(KINDS.len() - 1),
+            plan: setting(&folder, "modelo")
+                .and_then(|value| value.parse().ok())
+                .or_else(|| setting(&folder, "plano").and_then(|value| value.parse::<usize>().ok()).map(|old| old / 2))
+                .unwrap_or(first)
+                .min(KINDS.len() - 1),
             careful: on("cuidadoso"),
             speak: setting(&folder, "voz").as_deref() == Some("1"),
             mode: Mode::Idle,
@@ -678,9 +686,9 @@ unsafe fn build(panel: HWND, entry: HWND, scale: f32) {
         button("Microfone (Ctrl+Alt+V)", TALK, [20.0, 500.0, 206.0, 50.0]);
         button("Parar (Esc Esc)", STOP_BUTTON, [234.0, 500.0, 206.0, 50.0]);
 
-        control(panel, w!("STATIC"), "Plano usado (com + pensa melhor e demora mais)", 0, PLAN_TITLE, [20.0, 72.0, 420.0, 22.0], bold);
-        for (i, name) in ["ChatGPT", "ChatGPT +", "Claude", "Claude +"].into_iter().enumerate() {
-            control(panel, w!("BUTTON"), name, press, PLANS[i], [17.0 + 107.0 * i as f32, 94.0, 107.0, 46.0], normal);
+        control(panel, w!("STATIC"), "Plano usado (ele pensa mais quando precisa)", 0, PLAN_TITLE, [20.0, 72.0, 420.0, 22.0], bold);
+        for (i, name) in ["ChatGPT", "Claude"].into_iter().enumerate() {
+            control(panel, w!("BUTTON"), name, press, PLANS[i], [17.0 + 213.0 * i as f32, 94.0, 213.0, 46.0], normal);
         }
         button("Voz pelo ChatGPT", CALL, [20.0, 146.0, 420.0, 50.0]);
         button("Modo cuidadoso", CAREFUL, [20.0, 198.0, 420.0, 50.0]);
@@ -769,7 +777,7 @@ fn show_tab(tab: usize) {
     with(|state| state.tab = tab);
     let groups: [&[i32]; 4] = [
         &[LOG, INPUT, SEND, TALK, STOP_BUTTON],
-        &[PLAN_TITLE, PLANS[0], PLANS[1], PLANS[2], PLANS[3], CALL, CAREFUL, SPEAK, SPEED_TITLE, SPEEDS[0], SPEEDS[1], SPEEDS[2], RULES_TITLE, RULES, PRIVACY, QUIT],
+        &[PLAN_TITLE, PLANS[0], PLANS[1], CALL, CAREFUL, SPEAK, SPEED_TITLE, SPEEDS[0], SPEEDS[1], SPEEDS[2], RULES_TITLE, RULES, PRIVACY, QUIT],
         &[ROUTINES, ROUTINE_NOTES[0], ROUTINE_NOTES[1], ROUTINE_NOTES[2], ROUTINE_NAME, ROUTINE_ALIASES, ROUTINE_STEPS, ROUTINE_NEW, ROUTINE_SAVE, ROUTINE_REMOVE, ROUTINE_TEACH, ROUTINE_RUN],
         &[GRANTS_NOTE, GRANTS, REMOVE, CLEAR],
     ];
@@ -914,7 +922,7 @@ fn save() {
     let Some((folder, text)) = with(|s| {
         let flag = u8::from;
         let mut text = format!(
-            "aceito=1\nplano={}\ncuidadoso={}\nvoz={}\nmicrofone={}\nvoz_chatgpt={}\nvelocidade={}\nbarra={},{}\n",
+            "aceito=1\nmodelo={}\ncuidadoso={}\nvoz={}\nmicrofone={}\nvoz_chatgpt={}\nvelocidade={}\nbarra={},{}\n",
             s.plan,
             flag(s.careful),
             flag(s.speak),
@@ -1300,6 +1308,9 @@ fn hear(event: Hear) {
                 return say("Para permitir, clique no cartão. Por voz eu só aceito \"não\".");
             }
             let known = teaching || with(|state| state.book.lock().is_ok_and(|book| book.find(&text).is_some())) == Some(true) || with(|state| state.asking) == Some(true);
+            if local::for_another(&text) {
+                return;
+            }
             if (!known && !local::worth(&text)) || (stops(&text) && !active) {
                 return;
             }

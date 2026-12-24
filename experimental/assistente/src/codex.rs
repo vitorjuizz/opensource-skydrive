@@ -71,7 +71,7 @@ pub fn shared(folder: &Path) -> Result<Arc<Server>, String> {
     }
     *open = None;
     let mut failure = String::from("instale o aplicativo do ChatGPT ou o Codex, e entre com a sua conta");
-    for program in brain::find_all(brain::Kind::ChatGptFast) {
+    for program in brain::find_all(brain::Kind::ChatGpt) {
         match Server::start(&program, folder, &[]) {
             Ok(server) => {
                 let server = Arc::new(server);
@@ -365,9 +365,13 @@ impl Conversation {
         self.thread.server.alive()
     }
 
-    pub fn ask(&self, prompt: &str, schema: &Value, limit: Duration, stopped: &dyn Fn() -> bool) -> Result<String, String> {
+    pub fn ask(&self, prompt: &str, picture: Option<&Path>, schema: &Value, limit: Duration, stopped: &dyn Fn() -> bool) -> Result<String, String> {
         let thread = &self.thread;
-        let turn = thread.server.call("turn/start", json!({"threadId": thread.id, "input": [{"type": "text", "text": prompt, "text_elements": []}], "effort": "low", "outputSchema": schema}))?;
+        let mut input = vec![json!({"type": "text", "text": prompt, "text_elements": []})];
+        if let Some(picture) = picture {
+            input.push(json!({"type": "localImage", "path": picture}));
+        }
+        let turn = thread.server.call("turn/start", json!({"threadId": thread.id, "input": input, "effort": "low", "outputSchema": schema}))?;
         let result = self.wait(limit, stopped);
         if result.is_err() {
             thread.interrupt(&json!({"params": turn}));

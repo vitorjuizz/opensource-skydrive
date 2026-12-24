@@ -35,7 +35,10 @@ async def account(request):
 async def answer(request):
     data = await request.json()
     tools = [tool for item in data["input"] if item["type"] == "additional_tools" for tool in item["tools"]] + data.get("tools", [])
-    text = [item for item in data["input"] if item.get("role") == "user"][-1]["content"][-1]["text"]
+    parts = [item for item in data["input"] if item.get("role") == "user"][-1]["content"]
+    text = [part["text"] for part in parts if part.get("text") and not part["text"].lstrip().startswith("<")][-1]
+    if any(part["type"] == "input_image" for part in parts):
+        text += " com imagem"
     print("answer", data["model"], data.get("service_tier"), "tools:", len(tools), text[:60], flush=True)
     if text == "lento":
         await asyncio.sleep(20)

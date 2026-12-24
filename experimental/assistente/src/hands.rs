@@ -305,12 +305,16 @@ pub fn chord(keys: &str) -> Option<Vec<VIRTUAL_KEY>> {
             "backspace" => VK_BACK,
             "delete" => VK_DELETE,
             "f5" => VK_F5,
-            _ => return None,
+            "espaco" => VK_SPACE,
+            letter => VIRTUAL_KEY(letter.bytes().next().filter(|byte| letter.len() == 1 && byte.is_ascii_alphanumeric())?.to_ascii_uppercase().into()),
         })
     };
     if let Some(letter) = keys.strip_prefix("ctrl+") {
-        let letter = letter.bytes().next().filter(|byte| letter.len() == 1 && b"acflnstz".contains(byte))?;
+        let letter = letter.bytes().next().filter(|byte| letter.len() == 1 && byte.is_ascii_alphanumeric() && !b"vwq".contains(byte))?;
         return Some(vec![VK_CONTROL, VIRTUAL_KEY(letter.to_ascii_uppercase().into())]);
+    }
+    if keys == "alt+baixo" {
+        return Some(vec![VK_MENU, VK_DOWN]);
     }
     if keys == "alt+esquerda" {
         return Some(vec![VK_MENU, VK_LEFT]);

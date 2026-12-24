@@ -91,6 +91,22 @@ pub trait Desktop {
     fn close_tab(&mut self, _: &Window, _: &str) -> Result<Option<String>, String> {
         Err("não consigo fechar abas aqui".into())
     }
+    /// A picture of the window, that is deleted after one question.
+    fn picture(&mut self, _: &WindowRef) -> Option<Picture> {
+        None
+    }
+    /// Whether it can take pictures.
+    fn sees(&self) -> bool {
+        false
+    }
+    fn pointer(&mut self) -> Option<(i32, i32)> {
+        None
+    }
+    fn copy_text(&mut self, _: &str) -> Result<(), String> {
+        Err("não consegui copiar".into())
+    }
+    /// A search takes a moment to show what it found.
+    fn results(&mut self) {}
     /// What a field already has.
     fn written(&mut self, _: &Observation, _: usize) -> Option<String> {
         None
@@ -109,6 +125,10 @@ pub trait Desktop {
         Err("não consegui mover a janela".into())
     }
     fn minimize(&mut self, _: &Window) {}
+    /// Asks the window to close, as its own button does.
+    fn close_window(&mut self, _: &Window) -> Result<(), String> {
+        Err("não consigo fechar essa janela".into())
+    }
     /// Opens a profile of Chrome, or a page in it, without taking the focus.
     fn open_profile(&mut self, _: &Profile, _: Option<&str>) -> Result<(), String> {
         Err("não achei o Chrome".into())
@@ -177,10 +197,55 @@ pub struct Doubt {
     labels: Vec<String>,
 }
 
+/// A place of the picture that is no control of the list.
+pub const POINT_ID: &str = "ponto";
+
+/// A picture of the window and where its corner is on the screen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picture {
+    pub file: std::path::PathBuf,
+    pub left: i32,
+    pub top: i32,
+    pub scale: f64,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Picture {
+    /// The middle of a control, in the picture.
+    pub fn point(&self, place: &Rect) -> Option<(i32, i32)> {
+        let to = |value: i32, size: u32, from: i32| ((f64::from(value - from) + f64::from(size) / 2.0) * self.scale) as i32;
+        let (x, y) = (to(place.x, place.width, self.left), to(place.y, place.height, self.top));
+        ((0..self.width).contains(&x) && (0..self.height).contains(&y)).then_some((x, y))
+    }
+
+    /// "@640,360" on the screen.
+    fn screen(&self, target: &str) -> Option<(i32, i32)> {
+        let (x, y) = target.strip_prefix('@')?.split_once(',')?;
+        let (x, y): (i32, i32) = (x.trim().parse().ok()?, y.trim().parse().ok()?);
+        let inside = (0..self.width).contains(&x) && (0..self.height).contains(&y);
+        inside.then(|| (self.left + (f64::from(x) / self.scale) as i32, self.top + (f64::from(y) / self.scale) as i32))
+    }
+}
+
+/// The smallest control under a point. What covers most of the window says nothing.
+fn under(observation: &Observation, (x, y): (i32, i32)) -> Option<usize> {
+    let area = |place: &Rect| u64::from(place.width) * u64::from(place.height);
+    let widest = observation.elements.iter().map(|e| area(&e.bounds)).max().unwrap_or(0);
+    let has = |place: &Rect| x >= place.x && y >= place.y && x < place.x + place.width as i32 && y < place.y + place.height as i32;
+    let fits = |e: &ossk_core_types::AccessibleElement| has(&e.bounds) && area(&e.bounds) * 4 < widest && !matches!(e.role.as_str(), "Document" | "Pane" | "Window");
+    observation.elements.iter().enumerate().filter(|(_, e)| fits(e)).min_by_key(|(_, e)| area(&e.bounds)).map(|(index, _)| index)
+}
+
 pub trait Mind {
+    /// For the next question: think more, and see a picture.
+    fn aid(&mut self, _hard: bool, _picture: Option<&std::path::Path>) {}
     fn ask(&mut self, prompt: &str, stopped: &dyn Fn() -> bool) -> Result<String, String>;
 }
 impl Mind for crate::brain::Brain {
+    fn aid(&mut self, hard: bool, picture: Option<&std::path::Path>) {
+        Self::aid(self, hard, picture);
+    }
     fn ask(&mut self, prompt: &str, stopped: &dyn Fn() -> bool) -> Result<String, String> {
         Self::ask(self, prompt, stopped)
     }
@@ -209,6 +274,10 @@ pub struct Task<'a> {
     pub target: Option<Window>,
     /// Where the last request worked, for one that speaks of it.
     pub earlier: Option<Window>,
+    /// The person did not change of window since then.
+    pub same_front: bool,
+    seen: Vec<(String, bool)>,
+    closing: Option<Window>,
     /// What was done, for the next requests.
     pub did: Vec<String>,
     pub worked: Option<Window>,
@@ -269,6 +338,9 @@ impl<'a> Task<'a> {
             sent: Vec::new(),
             cards: 0,
             earlier: None,
+            same_front: false,
+            seen: Vec::new(),
+            closing: None,
             did: Vec::new(),
             worked: None,
             chosen: None,
@@ -335,7 +407,7 @@ impl<'a> Task<'a> {
         if self.target.is_none() && self.desktop.shares() {
             let (windows, profiles) = (self.desktop.windows(), self.desktop.profiles());
             self.target = places::mentioned(text, &windows, &profiles);
-            if self.target.is_none() && local::continues(text) {
+            if self.target.is_none() && (self.same_front || local::continues(text)) {
                 self.target = self.earlier.take().filter(|earlier| windows.iter().any(|w| w.handle == earlier.handle));
             }
         }
@@ -410,7 +482,9 @@ impl<'a> Task<'a> {
             Found::Many(list) => {
                 // Several windows of one profile: the last one used, on top.
                 let same = list.iter().all(|w| w.profile.is_some() && w.profile == list[0].profile);
-                if same && !matches!(request.command, Command::Move(..) | Command::Minimize(_)) {
+                // Nothing that is said would tell one from the other: the one on top.
+                let twins = list.iter().all(|w| places::label(w, &profiles) == places::label(&list[0], &profiles) && w.process == list[0].process);
+                if twins || (same && !matches!(request.command, Command::Move(..) | Command::Minimize(_) | Command::CloseWindow(_))) {
                     list[0].clone()
                 } else {
                     return Err(self.ask_which(request, list, Vec::new(), &profiles));
@@ -587,6 +661,24 @@ impl<'a> Task<'a> {
                 };
                 Ok(Local::Done(format!("\"{}\" está na tela {}, {state}.", guard::clean(&window.title), window.monitor)))
             }
+            Command::CloseWindow(name) => {
+                let window = self.window(name, request)?;
+                let action = Action::CloseWindow { name: window.title.clone(), process: window.process.clone() };
+                self.closing = Some(window);
+                match self.step(&action, None) {
+                    Outcome::Failed(why) if !self.stopped() => Ok(Local::Refused(format!("Não fechei: {why}."))),
+                    Outcome::Done | Outcome::Changed => done("Fechei."),
+                    other => Ok(self.local(other)),
+                }
+            }
+            // With another program in front, "a aba de pesquisa" may be anything.
+            Command::CloseTab(name)
+                if self.target.is_none()
+                    && matches!(name.as_str(), "" | "pesquisa" | "busca")
+                    && !self.desktop.front().is_some_and(|w| guard::BROWSERS.contains(&w.process.to_lowercase().as_str())) =>
+            {
+                Ok(Local::Model)
+            }
             Command::Minimize(name) => {
                 let window = self.window(name, request)?;
                 self.arrange(format!("Minimizar \"{}\"", guard::clean(&window.title)), |desktop| {
@@ -706,6 +798,9 @@ impl<'a> Task<'a> {
         let mut text = text.to_string();
         let mut errors = 0;
         let mut repeated = (String::new(), 0);
+        // The picture comes when words are not enough, and with it the model that thinks more.
+        let (mut eyes, mut again) = (local::visual(&text), false);
+        let mut hard = eyes;
         for turn in 0..MAX_TURNS {
             self.rest();
             if self.stopped() {
@@ -738,10 +833,34 @@ impl<'a> Task<'a> {
                 Ok(None) => "nada em texto",
                 Err(_) => "algo que não posso usar",
             };
-            self.person.status("Pensando…");
+            if let Some(o) = &observation {
+                self.worked = self.target.clone().or_else(|| windows.iter().find(|w| w.title == o.window.title && w.process.eq_ignore_ascii_case(&o.window.process)).cloned());
+            }
+            self.around.pointer = self.desktop.pointer().and_then(|at| under(observation.as_ref()?, at)).filter(|index| *index < plan::MAX_CONTROLS);
+            self.around.fields = Vec::new();
+            if let Some(o) = &observation {
+                let fields = o.elements.iter().take(plan::MAX_CONTROLS).enumerate().filter(|(_, e)| matches!(e.role.as_str(), "Edit" | "ComboBox") && e.name != crate::guard::PROTECTED);
+                for index in fields.map(|(index, _)| index).take(10).collect::<Vec<_>>() {
+                    if let Some(text) = self.desktop.written(o, index).filter(|text| !text.is_empty()) {
+                        self.around.fields.push((index, text));
+                    }
+                }
+            }
+            self.around.picture = match observation.as_ref().filter(|_| eyes && self.desktop.sees()).map(|o| o.window.clone()) {
+                Some(window) if self.may_see(&window) => self.desktop.picture(&window),
+                _ => None,
+            };
+            if self.stopped() {
+                return self.person.say("Parado.");
+            }
+            mind.aid(hard, self.around.picture.as_ref().map(|picture| picture.file.as_path()));
+            self.person.status(if self.around.picture.is_some() { "Olhando a tela…" } else { "Pensando…" });
             self.calls += 1;
             let (stop, started) = (self.stop, self.started);
             let answer = mind.ask(&plan::prompt(&text, &self.around, &history, observation.as_ref(), &note), &|| stop.now() != started);
+            if let Some(picture) = &self.around.picture {
+                let _ = std::fs::remove_file(&picture.file);
+            }
             if self.stopped() {
                 return self.person.say("Parado.");
             }
@@ -764,6 +883,15 @@ impl<'a> Task<'a> {
                 }
                 Err(error) => return self.person.say(&format!("Não consegui continuar: {error}.")),
             };
+            let empty = plan.done && plan.actions.is_empty();
+            if empty && !again && self.desktop.sees() && observation.is_some() && (local::gave_up(&plan.say) || (plan.say.is_empty() && local::orders(&text))) {
+                (again, eyes, hard) = (true, true, true);
+                history.push(format!("você desistiu ({}). Agora veja a imagem da janela, tente outro caminho e faça você mesmo", plan.say));
+                continue;
+            }
+            if empty && plan.say.is_empty() && local::orders(&text) && self.did.is_empty() {
+                return self.person.say("Não entendi o que fazer nessa tela. Diga de outro jeito, ou o nome do que devo clicar.");
+            }
             if !plan.say.is_empty() {
                 self.person.say(&plan.say);
             }
@@ -785,7 +913,44 @@ impl<'a> Task<'a> {
                     changed = true;
                     break;
                 }
+                if matches!(action, Action::Look) {
+                    (eyes, whole) = (true, false);
+                    hard = true;
+                    history.push(if self.desktop.sees() { "pediu para olhar a janela: a imagem vem agora".into() } else { "não há imagem neste computador".into() });
+                    break;
+                }
+                // A place of the picture: the control that is there, or only the place.
+                let spot = match action {
+                    Action::Click { target, .. } | Action::Type { target, .. } => self.around.picture.as_ref().and_then(|picture| picture.screen(target)),
+                    _ => None,
+                };
+                let spot = spot.and_then(|(x, y)| {
+                    let o = observation.as_mut()?;
+                    let index = under(o, (x, y)).unwrap_or_else(|| {
+                        let bounds = Rect { x: x - 4, y: y - 4, width: 9, height: 9 };
+                        o.elements.push(ossk_core_types::AccessibleElement { id: POINT_ID.into(), role: "Custom".into(), name: String::new(), bounds });
+                        o.elements.len() - 1
+                    });
+                    Some(format!("#{index}"))
+                });
                 let aimed = match action {
+                    Action::CloseWindow { name, .. } => {
+                        let ask = Request { command: Command::CloseWindow(name.clone()), target: None, behind: true };
+                        match self.window(name, &ask) {
+                            Ok(window) => {
+                                let action = Action::CloseWindow { name: window.title.clone(), process: window.process.clone() };
+                                self.closing = Some(window);
+                                Some(action)
+                            }
+                            Err(_) => {
+                                history.push(format!("falhou: fechar a janela ({})", self.which()));
+                                whole = false;
+                                break;
+                            }
+                        }
+                    }
+                    Action::Click { double, .. } if spot.is_some() => spot.map(|target| Action::Click { target, double: *double }),
+                    Action::Type { text, .. } if spot.is_some() => spot.map(|target| Action::Type { target, text: text.clone() }),
                     Action::Paste { target, text } if target.is_empty() => {
                         let field = observation.as_ref().and_then(local::paste_field);
                         let Some(field) = field else {
@@ -809,7 +974,7 @@ impl<'a> Task<'a> {
                         let free = match next {
                             Action::Paste { target, .. } => target.is_empty(),
                             Action::CopyLink(target) => target.is_none(),
-                            Action::SwitchWindow(_) | Action::Bring(_) | Action::MoveTo { .. } | Action::OpenSite(_) => true,
+                            Action::SwitchWindow(_) | Action::Bring(_) | Action::MoveTo { .. } | Action::OpenSite(_) | Action::Minimize(_) | Action::CloseWindow { .. } => true,
                             _ => false,
                         };
                         if !free {
@@ -820,6 +985,7 @@ impl<'a> Task<'a> {
                     }
                     Outcome::Failed(why) => {
                         whole = false;
+                        (eyes, hard) = (true, true);
                         match self.desktop.yielded() {
                             None => history.push(format!("falhou: {what} ({why})")),
                             Some(true) => {
@@ -834,6 +1000,11 @@ impl<'a> Task<'a> {
                 }
             }
             if plan.done && whole && !changed && !self.hear(&mut text) {
+                if plan.say.is_empty() {
+                    if let Some(last) = self.did.last().map(|last| last.trim_start_matches("feito: ").to_string()) {
+                        self.person.say(&format!("Pronto: {last}."));
+                    }
+                }
                 return self.person.status("Pronto.");
             }
         }
@@ -861,6 +1032,13 @@ impl<'a> Task<'a> {
     }
 
     fn element(&self, action: &Action, observation: Option<&Observation>) -> Option<usize> {
+        let target = match action {
+            Action::Click { target, .. } | Action::Type { target, .. } => target.strip_prefix('#'),
+            _ => None,
+        };
+        if let Some(index) = target {
+            return index.parse().ok().filter(|index| observation.is_some_and(|o| *index < o.elements.len()));
+        }
         match action {
             Action::Click { target, .. } | Action::Type { target, .. } | Action::Paste { target, .. } | Action::CopyLink(Some(target)) | Action::Show { target, .. } => {
                 plan::index_of(target, observation?.elements.len())
@@ -932,6 +1110,18 @@ impl<'a> Task<'a> {
         let question = Question { what: &what, why: "este pedido precisa da IA para entender a tela", always: self.grants.map(|_| scope.label.as_str()), place: None };
         let allowed = self.released(Some(&scope)) || self.ask(&question, Some(&scope));
         self.sent.push((window.process.clone(), allowed));
+        allowed
+    }
+
+    fn may_see(&mut self, window: &WindowRef) -> bool {
+        if let Some((_, allowed)) = self.seen.iter().find(|(process, _)| *process == window.process) {
+            return *allowed;
+        }
+        let scope = grants::seeing(&window.process);
+        let what = format!("Enviar ao seu plano uma imagem da janela \"{}\" ({})", guard::clean(&window.title), window.process);
+        let question = Question { what: &what, why: "a lista de botões não bastou para entender a tela", always: self.grants.map(|_| scope.label.as_str()), place: None };
+        let allowed = !self.consent || self.released(Some(&scope)) || self.ask(&question, Some(&scope));
+        self.seen.push((window.process.clone(), allowed));
         allowed
     }
 
@@ -1021,7 +1211,7 @@ impl<'a> Task<'a> {
     fn act(&mut self, action: &Action, observation: Option<&Observation>, index: Option<usize>) -> Result<bool, String> {
         let seen = || observation.ok_or("nenhuma janela na frente");
         match action {
-            Action::Wait => {}
+            Action::Look | Action::Wait => {}
             Action::Show { text, .. } => {
                 let place = self.desktop.locate(seen()?, index.ok_or("alvo desconhecido")?)?;
                 self.desktop.show(&place, text);
@@ -1113,6 +1303,20 @@ impl<'a> Task<'a> {
                 self.typed_in = None;
                 return Ok(seen.elements[index].role != "Edit");
             }
+            Action::Minimize(name) => {
+                let ask = Request { command: Command::Minimize(name.clone()), target: None, behind: true };
+                let window = self.window(name, &ask).map_err(|_| self.which())?;
+                self.desktop.minimize(&window);
+            }
+            Action::CloseWindow { .. } => {
+                let window = self.closing.take().ok_or("não sei qual janela")?;
+                self.desktop.close_window(&window)?;
+                if self.target.as_ref().is_some_and(|target| target.handle == window.handle) {
+                    self.target = None;
+                }
+                return Ok(true);
+            }
+            Action::CopyText(text) => self.desktop.copy_text(text)?,
             Action::CloseTab(name) => {
                 let browsers = ["chrome.exe", "msedge.exe"];
                 let front = self.desktop.front().map(|w| (w.title, w.process));
@@ -1148,13 +1352,19 @@ impl<'a> Task<'a> {
                         let place = self.desktop.locate(seen, index)?;
                         self.desktop.click(&seen.window, &place, false)?;
                         // The whole draft is replaced: a second try does not write it twice.
-                        if matches!(action, Action::Type { .. }) && guard::is_chat(&seen.elements[index].name) {
+                        let field = &seen.elements[index];
+                        let before = self.desktop.written(seen, index).unwrap_or_default();
+                        let whole = field.role != "Document" && guard::replaces(&field.role, &field.name, &before);
+                        if whole && (matches!(action, Action::Type { .. }) || guard::is_search(&field.name)) {
                             self.desktop.key(&seen.window, "ctrl+a")?;
                         }
                         self.desktop.type_text(&seen.window, text)?;
                     }
                 }
                 self.typed_in = Some(seen.elements[index].name.clone());
+                if guard::is_search(&seen.elements[index].name) {
+                    self.desktop.results();
+                }
             }
         }
         Ok(false)

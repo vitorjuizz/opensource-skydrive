@@ -27,7 +27,7 @@ pub struct Grant {
 /// Buttons that say nothing about what they confirm.
 const GENERIC: [&str; 17] =
     ["ok", "sim", "yes", "confirmar", "confirm", "continuar", "continue", "aceitar", "accept", "aceito", "concordo", "agree", "aplicar", "apply", "permitir", "allow", "avancar"];
-const BROWSERS: [&str; 9] = ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "arc.exe", "chromium.exe", "msedgewebview2.exe"];
+use crate::guard::BROWSERS;
 
 /// Counters such as "(3)" change all the time and are not part of the place.
 fn place(title: &str) -> String {
@@ -58,8 +58,11 @@ pub fn scope(action: &Action, element: Option<&AccessibleElement>, window: Optio
             return make(&["site", &host], format!("Abrir páginas de {host}"));
         }
         Action::SwitchWindow(_) | Action::Bring(_) | Action::MoveTo { .. } | Action::Arrange(_) => return make(&["janela"], "Abrir, trazer, mover e minimizar janelas".into()),
+        Action::CopyText(_) => return make(&["copiar_texto"], "Copiar textos da tela".into()),
+        Action::CloseWindow { process, .. } => return if process.is_empty() { None } else { make(&["fechar", process], format!("Fechar janelas de {process}")) },
+        Action::Minimize(_) => return make(&["minimizar"], "Minimizar janelas".into()),
         Action::CloseTab(_) => return make(&["fechar_aba"], "Fechar abas do Chrome".into()),
-        Action::Wait | Action::Show { .. } => return None,
+        Action::Wait | Action::Look | Action::Show { .. } => return None,
         _ => {}
     }
     let window = window?;
@@ -96,6 +99,10 @@ pub fn scope(action: &Action, element: Option<&AccessibleElement>, window: Optio
             let (kind, verb) = if *double { ("clicar2", "Clicar duas vezes em") } else { ("clicar", "Clicar em") };
             make(&[kind, &program, &title, &element.role, &name], format!("{verb} {}{at}", called(element)))
         }
+        // A card or a document is another matter than any text.
+        Action::Type { text, .. } | Action::Paste { text, .. } if guard::secret(text) => {
+            make(&["numeros", &program, &title, &name], format!("Escrever também números de documento, cartão ou código no campo {}{at}", called(element?)))
+        }
         Action::Type { .. } => make(&["escrever", &program, &title, &name], format!("Escrever qualquer texto no campo {}{at}", called(element?))),
         Action::Paste { text, .. } if guard::is_link(text) => make(&["colar_link", &program, &title, &name], format!("Colar links no campo {}{at}", called(element?))),
         Action::Paste { .. } => make(&["colar", &program, &title, &name], format!("Colar qualquer texto no campo {}{at}", called(element?))),
@@ -118,6 +125,12 @@ pub fn takeover(process: &str) -> Scope {
 }
 
 /// The texts of the windows of one program go to the model of the plan.
+/// A picture shows more than the names of the controls: it has its own card.
+pub fn seeing(process: &str) -> Scope {
+    let process = process.to_lowercase();
+    Scope { key: json!(["ver", process]).to_string(), strong: true, label: format!("Enviar ao seu plano a imagem das janelas de {process} quando a lista de botões não bastar") }
+}
+
 pub fn sending(process: &str) -> Scope {
     let process = process.to_lowercase();
     Scope { key: json!(["enviar", process]).to_string(), strong: true, label: format!("Enviar ao seu plano os textos das janelas de {process} nos pedidos que precisam de IA") }
@@ -299,7 +312,7 @@ mod tests {
         }
         let paste = |text: &str| scope(&Action::Paste { target: "e1".into(), text: text.into() }, Some(&element("Edit", "Mensagem")), Some(&window("Chat", "chat.exe")), None);
         assert!(!with(&paste("https://a.com/b").unwrap()).allows(&paste("um texto").unwrap()));
-        assert_eq!(paste("4111 1111 1111 1111"), None);
+        assert!(!with(&paste("um texto").unwrap()).allows(&paste("529.982.247-25").unwrap()));
         assert_eq!(click("Enviar", "x", ""), None);
     }
 

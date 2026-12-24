@@ -25,6 +25,9 @@ const LINES: &str = "o texto tem quebra de linha, que pode enviar";
 const ENTER: &str = "Enter pode enviar ou confirmar";
 const PASTE_LINK: &str = "confira o link e o lugar. Colar não envia";
 const PASTE: &str = "confira o que está copiado e o lugar. Colar não envia";
+const NUMBERS: &str = "o texto tem número que parece documento ou código. Confira antes";
+const CLOSES: &str = "fecha a janela inteira, com todas as abas";
+pub const BROWSERS: [&str; 9] = ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "arc.exe", "chromium.exe", "msedgewebview2.exe"];
 const KEYS: &str = "pode gravar, reenviar ou apagar";
 
 /// Words of forms the person fills by hand.
@@ -105,7 +108,9 @@ fn words(name: &str) -> (bool, bool, bool) {
 /// `typed_in` is the name of the field that received the last text of this task.
 pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Option<&WindowRef>, typed_in: Option<&str>) -> Verdict {
     match action {
-        Action::Wait | Action::CloseTab(_) | Action::Arrange(_) | Action::Bring(_) | Action::MoveTo { .. } | Action::SwitchWindow(_) => return Go,
+        Action::Wait | Action::Look | Action::Minimize(_) | Action::CopyText(_) | Action::CloseTab(_) | Action::Arrange(_) | Action::Bring(_) | Action::MoveTo { .. } | Action::SwitchWindow(_) => {
+            return Go;
+        }
         Action::OpenApp(name) => {
             return if scope::is_excluded(name) || has(name, &BANKS) {
                 Never("esse programa guarda senhas ou dinheiro")
@@ -115,6 +120,8 @@ pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Optio
                 Go
             };
         }
+        // Another program asks by itself about what was not saved; Chrome closes every tab.
+        Action::CloseWindow { process, .. } => return if BROWSERS.contains(&process.as_str()) || process.is_empty() { Ask(CLOSES) } else { Go },
         Action::OpenSite(address) => return site(address),
         _ => {}
     }
@@ -173,11 +180,16 @@ pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Optio
             if login {
                 return Never(LOGIN);
             }
-            if secrets::looks_secret(text) {
-                return Never("o texto parece senha, cartão, documento ou código");
+            if token(text) {
+                return Never("o texto parece uma chave ou senha de sistema");
+            }
+            if has_card(text) {
+                return Never("o texto tem um número de cartão");
             }
             if !matches!(element.role.as_str(), "Edit" | "Document" | "ComboBox") {
                 Never("só escrevo em campo de texto")
+            } else if secret(text) {
+                Ask(NUMBERS)
             } else if risky || secrets::looks_like_shell(text) {
                 Ask("pode ser um comando do sistema")
             } else if text.contains(['\n', '\r']) {
@@ -194,14 +206,55 @@ pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Optio
         Action::Key(keys) => match keys.as_str() {
             _ if risky => Ask("esse programa pode mudar o sistema"),
             "tab" | "esc" | "cima" | "baixo" | "esquerda" | "direita" | "pageup" | "pagedown" | "home" | "end" | "backspace" | "ctrl+a" | "ctrl+c" | "ctrl+f" | "ctrl+l" | "ctrl+n" | "ctrl+t"
-            | "ctrl+z" | "alt+esquerda" => Go,
+            | "ctrl+z" | "ctrl+k" | "alt+esquerda" | "alt+baixo" | "espaco" => Go,
             "enter" if typed_in.is_some_and(is_search) => Go,
             "enter" => Ask(ENTER),
             "ctrl+s" | "f5" | "delete" => Ask(KEYS),
+            "ctrl+v" => Never("para colar eu uso a ação de colar, que mostra o conteúdo"),
+            "ctrl+w" | "ctrl+q" => Never("essa tecla fecha a janela"),
+            // A letter chooses in a list, and in some programs is a shortcut.
+            other if other.strip_prefix("ctrl+").unwrap_or(other).len() == 1 && other.ends_with(|c: char| c.is_ascii_alphanumeric()) => Ask(KEYS),
             _ => Never("essa tecla não é permitida"),
         },
         _ => Go,
     }
+}
+
+/// Runs of digits, joined across the separators of cards and documents.
+fn runs(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_ascii_digit() && !matches!(c, ' ' | '.' | '-')).map(|run| run.chars().filter(char::is_ascii_digit).collect::<String>()).filter(|run| !run.is_empty()).collect()
+}
+
+/// Numbers that only by chance pass the check of a card, such as a protocol, are not one.
+fn card(run: &str) -> bool {
+    let start = |n: usize| run[..n].parse::<u32>().unwrap_or(0);
+    match run.len() {
+        15 => matches!(start(2), 34 | 37),
+        16 => matches!(start(1), 4 | 6) || (51..=55).contains(&start(2)) || (2_221..=2_720).contains(&start(4)),
+        14 => matches!(start(2), 36 | 38) || (300..=305).contains(&start(3)),
+        13 | 19 => start(1) == 4 || start(1) == 6,
+        _ => false,
+    }
+}
+
+/// A real card is only for the person to type.
+fn has_card(text: &str) -> bool {
+    runs(text).iter().any(|run| card(run) && secrets::looks_secret(run))
+}
+
+/// A key or a token, whatever the numbers in it.
+fn token(text: &str) -> bool {
+    secrets::looks_secret(&text.chars().map(|c| if c.is_ascii_digit() { 'x' } else { c }).collect::<String>())
+}
+
+pub fn secret(text: &str) -> bool {
+    token(text) || (text.trim().len() == 6 && secrets::looks_secret(text.trim())) || runs(text).iter().any(|run| (run.len() == 11 || card(run)) && secrets::looks_secret(run))
+}
+
+/// Whether a new text takes the place of the old one: a search, a chat, a short field.
+/// A long text, such as the body of a letter, only grows.
+pub fn replaces(role: &str, name: &str, before: &str) -> bool {
+    is_search(name) || is_chat(name) || (matches!(role, "Edit" | "ComboBox") && before.chars().count() <= 200 && !before.trim().contains('\n'))
 }
 
 pub fn is_search(name: &str) -> bool {
@@ -230,10 +283,16 @@ pub fn is_link(text: &str) -> bool {
     (text.starts_with("https://") || text.starts_with("http://")) && text.len() > 10 && !text.contains(char::is_whitespace)
 }
 
+/// The body of an e-mail: "Corpo da mensagem".
+pub fn is_body(name: &str) -> bool {
+    let name = dictionary::normalize(name);
+    name.contains("corpo d") || name.contains("message body")
+}
+
 /// Chats keep the text in their own way: only the real keyboard is safe there.
 pub fn is_chat(name: &str) -> bool {
     let name = dictionary::normalize(name);
-    ["mensagem", "message", "comentario", "comment"].iter().any(|word| name.contains(word)) && !is_search(&name)
+    ["mensagem", "message", "comentario", "comment"].iter().any(|word| name.contains(word)) && !is_body(&name) && !is_search(&name)
 }
 
 pub fn clean(text: &str) -> String {
@@ -251,6 +310,10 @@ pub fn describe(action: &Action, element: Option<&AccessibleElement>, window: Op
         Action::Type { text, .. } => format!("Escrever \"{}\" no campo {what}{place}", clean(text)),
         Action::Paste { text, .. } if text.is_empty() => format!("Colar no campo {what}{place} o que está copiado"),
         Action::Paste { text, .. } => format!("Colar \"{}\" no campo {what}{place}", clean(text)),
+        Action::Minimize(name) => format!("Minimizar \"{}\"", clean(name)),
+        Action::CloseWindow { name, .. } => format!("Fechar a janela \"{}\"", clean(name)),
+        Action::Look => "Olhar a janela".into(),
+        Action::CopyText(text) => format!("Copiar \"{}\"", clean(text)),
         Action::CloseTab(name) if name.is_empty() => format!("Fechar a aba que está à vista{place}"),
         Action::CloseTab(name) => format!("Fechar a aba \"{}\"", clean(name)),
         Action::CopyLink(None) => format!("Copiar o link da página{place}"),
@@ -295,7 +358,7 @@ mod tests {
         let news = "https://g1.globo.com/politica/noticia/2026/12/23/lula-anuncia-senador-camilo-santana-como-novo-ministro-da-casa-civil-e-outros-ministros.ghtml";
         assert_eq!(paste("Digite uma mensagem", news), Verdict::Ask(PASTE_LINK));
         assert_eq!(paste("Digite uma mensagem", "um texto qualquer"), Verdict::Ask(PASTE));
-        for (name, text) in [("Senha", news), ("Número do cartão", news), ("Digite uma mensagem", "4111 1111 1111 1111"), ("Digite uma mensagem", "123456")] {
+        for (name, text) in [("Senha", news), ("Número do cartão", news), ("Digite uma mensagem", "Bearer abcdefghijklmnop"), ("Digite uma mensagem", "cartão 4111 1111 1111 1111")] {
             assert!(matches!(paste(name, text), Verdict::Never(_)), "{name}");
         }
         assert!(is_chat("Digite uma mensagem") && is_chat("Type a message") && !is_chat("Pesquisar mensagens") && !is_chat("Nome"));
@@ -311,7 +374,7 @@ mod tests {
         for field in ["Senha", "Número do cartão", "CVV", "CPF", "Código de verificação", PROTECTED] {
             assert!(matches!(typed(field, "abc"), Never(_)), "{field}");
         }
-        for text in ["4111 1111 1111 1111", "529.982.247-25", "123456", "ghp_0123456789abcdefghij"] {
+        for text in ["4111 1111 1111 1111", "Bearer abcdefghijklmnop", "ghp_0123456789abcdefghij"] {
             assert!(matches!(typed("Nome", text), Never(_)), "{text}");
         }
     }
@@ -350,6 +413,21 @@ mod tests {
     }
 
     #[test]
+    fn a_protocol_is_not_a_card() {
+        for text in ["202612012380847", "Protocolos: 202612012380847, 202612012380855 e 202612012380863", "71 99999-1234", "R$ 2.675,44"] {
+            assert!(!secret(text), "{text}");
+        }
+        for text in ["4111 1111 1111 1111", "529.982.247-25", "123456", "Bearer abcdefghijklmnop", "-----BEGIN KEY-----"] {
+            assert!(secret(text), "{text}");
+        }
+        let step = Action::Type { target: "e1".into(), text: "529.982.247-25".into() };
+        assert_eq!(judge(&step, Some(&element("Edit", "Observação")), Some(&window("Editor", "app.exe")), None), Ask(NUMBERS));
+        assert!(replaces("Edit", "Pesquisar ou começar uma nova conversa", "Renan") && replaces("Edit", "Cidade", "Salvador"));
+        assert!(!replaces("Document", "Texto", "a") && !replaces("Edit", "Corpo da mensagem", &"longo ".repeat(50)));
+        assert_eq!((key("ctrl+k", None), key("p", None)), (Go, Ask(KEYS)));
+    }
+
+    #[test]
     fn a_message_that_mentions_a_payment_is_not_a_payment() {
         let message = "Compromissos de segunda-feira, 4 de janeiro de 2027: 9h reunião, 11h pagar o boleto do guincho, 15h comprar pneus 18:47";
         for role in ["CheckBox", "Text", "Group", "ListItem"] {
@@ -370,7 +448,7 @@ mod tests {
             assert!(matches!(judge(&step, Some(&element("Button", "Ok")), Some(&w), None), Never(_)));
         }
         assert!(!private_window(&window("Agenda de caixas - Bloco de Notas", "notepad.exe")));
-        for keys in ["win+r", "alt+f4", "ctrl+alt+del", "ctrl+w", "ctrl+v", "ctrl+enter", "a", ""] {
+        for keys in ["win+r", "alt+f4", "ctrl+alt+del", "ctrl+w", "ctrl+v", "ctrl+enter", "ctrl+q", "á", ""] {
             assert!(matches!(key(keys, None), Never(_)), "{keys}");
         }
         assert!(matches!(judge(&step, None, Some(&window("Editor", "app.exe")), None), Never(_)));

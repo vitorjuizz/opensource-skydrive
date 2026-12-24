@@ -45,6 +45,7 @@ pub enum Command {
     Show(String),
     Move(String, Screen),
     Minimize(String),
+    CloseWindow(String),
     Where(String),
     /// Works from now on in this window, without bringing it.
     Use(String),
@@ -118,7 +119,10 @@ fn number(word: &str) -> Option<usize> {
 /// Which of the numbered options: "o segundo", "2", "número dois".
 pub fn ordinal(text: &str) -> Option<usize> {
     let clean = normalize(text);
-    let word = clean.split(' ').filter(|word| !matches!(*word, "o" | "a" | "numero" | "opcao" | "quero" | "e" | "janela" | "perfil")).collect::<Vec<_>>();
+    let word = clean
+        .split(' ')
+        .filter(|word| !matches!(*word, "o" | "a" | "numero" | "opcao" | "quero" | "e" | "janela" | "perfil" | "tela" | "primeira" | "esse" | "essa") || *word == "primeira")
+        .collect::<Vec<_>>();
     if let [word] = word[..] { number(word) } else { None }
 }
 
@@ -145,6 +149,19 @@ fn to_screen(words: &[&str]) -> Option<(String, Screen)> {
 }
 
 /// The name, without what only connects.
+/// "a tela do Foxit" is the window of the Foxit. A plain "essa tela" is for the model.
+fn window_name(words: &[&str]) -> Option<String> {
+    let rest = match words {
+        ["a" | "essa" | "esta" | "minha", rest @ ..] => rest,
+        all => all,
+    };
+    match rest {
+        ["tela" | "janela", "do" | "da" | "de", rest @ ..] => named(rest),
+        ["tela" | "janela" | "aba" | "guia", ..] => None,
+        rest => named(rest),
+    }
+}
+
 fn named(words: &[&str]) -> Option<String> {
     let mut rest = words;
     while matches!(rest.first(), Some(&("o" | "a" | "os" | "as" | "no" | "na" | "em" | "do" | "da" | "programa" | "aplicativo" | "app" | "botao" | "janela"))) {
@@ -300,6 +317,102 @@ fn lacking(clean: &str) -> bool {
     true
 }
 
+/// Speaks of something that only the eyes find.
+pub fn visual(text: &str) -> bool {
+    normalize(text).split(' ').any(|word| {
+        matches!(
+            word,
+            "icone"
+                | "icones"
+                | "seta"
+                | "setinha"
+                | "casinha"
+                | "casa"
+                | "desenho"
+                | "figura"
+                | "imagem"
+                | "foto"
+                | "mouse"
+                | "canto"
+                | "lado"
+                | "bolinha"
+                | "quadradinho"
+                | "engrenagem"
+                | "lapis"
+                | "lixeira"
+                | "lupa"
+                | "sino"
+                | "azul"
+                | "verde"
+                | "vermelho"
+                | "amarelo"
+                | "laranja"
+                | "preto"
+                | "roxo"
+                | "cinza"
+        )
+    })
+}
+
+/// The model says that it could not, or gives the work back.
+pub fn gave_up(say: &str) -> bool {
+    let clean = normalize(say);
+    ["nao consigo", "nao consegui", "nao vejo", "nao achei", "nao encontr", "nao identifi", "nao aparec", "nao mostr", "nao localiz", "ainda esta carregando", "me avise", "preciso alternar"]
+        .iter()
+        .any(|root| clean.contains(root))
+}
+
+/// Asks for something to be done: silence would be no answer.
+pub fn orders(text: &str) -> bool {
+    normalize(text).split(' ').any(|word| {
+        matches!(
+            word,
+            "abra"
+                | "abre"
+                | "abrir"
+                | "clique"
+                | "clica"
+                | "clicar"
+                | "pesquise"
+                | "pesquisa"
+                | "digite"
+                | "digita"
+                | "envie"
+                | "envia"
+                | "mande"
+                | "manda"
+                | "feche"
+                | "fecha"
+                | "cole"
+                | "cola"
+                | "copie"
+                | "copia"
+                | "apague"
+                | "apaga"
+                | "role"
+                | "selecione"
+                | "marque"
+                | "veja"
+                | "mostre"
+                | "procure"
+                | "responda"
+                | "leia"
+                | "resuma"
+                | "volte"
+                | "aperta"
+                | "aperte"
+                | "corrija"
+                | "escreva"
+        )
+    })
+}
+
+/// Speaks to another helper in the room.
+pub fn for_another(text: &str) -> bool {
+    let clean = normalize(text);
+    ["alexa", "ok google", "hey google", "ei google", "hey siri", "e ai siri"].iter().any(|name| clean.starts_with(name))
+}
+
 /// Speaks of who or what was in the last request.
 pub fn continues(text: &str) -> bool {
     let clean = normalize(text);
@@ -349,6 +462,9 @@ pub fn unfinished(text: &str) -> bool {
             "sobre",
         ]
         .contains(&last)
+        || matches!(last, "modulo" | "programa" | "sistema" | "conversa" | "grupo" | "botao" | "clique" | "abra" | "digite" | "pesquise") && clean.split(' ').count() <= 6
+        // A place, and nothing to do there yet.
+        || (matches!(clean.split(' ').next(), Some("no" | "na" | "nesse" | "nessa")) && clean.split(' ').count() <= 4)
         || lacking(&clean)
 }
 
@@ -365,6 +481,12 @@ fn literal(text: &str) -> Option<Command> {
     if let Some(rest) =
         after(text, &["pesquise no google por", "pesquise no google", "pesquisar no google", "procure no google por", "procure no google", "pesquise por", "pesquise", "pesquisa", "pesquisar"])
     {
+        // "Pesquise o Renan no WhatsApp" is not for the web.
+        let (named, clean) = (normalize(text).contains("google"), format!(" {} ", normalize(rest)));
+        let elsewhere = [" no ", " na ", " conversa ", " grupo ", " contato ", " modulo ", " mensagem ", " aqui ", " nesse ", " nessa ", " neste ", " nesta "].iter().any(|word| clean.contains(word));
+        if elsewhere && !named {
+            return None;
+        }
         let rest = rest.strip_suffix(" no Google").or(rest.strip_suffix(" no google")).unwrap_or(rest);
         return (rest.len() <= 200).then(|| Command::Site(format!("https://www.google.com/search?q={}", encoded(&quoted(rest)))));
     }
@@ -425,6 +547,9 @@ pub fn parse(text: &str) -> Option<Command> {
             let name = named(rest)?;
             profile(&name).map(Command::OpenProfile).or_else(|| short(Some(Command::Open(name))))
         }
+        "clicar" | "clique" | "clica" if matches!(rest, ["em", "minimizar", ..]) => window_name(&rest[2..]).map(Command::Minimize),
+        "clicar" | "clique" | "clica" if matches!(rest, ["em", "fechar", _, ..]) => window_name(&rest[2..]).map(Command::CloseWindow),
+        "feche" | "fecha" | "fechar" => short(window_name(rest).map(Command::CloseWindow)),
         "clicar" | "clique" | "clica" | "clic" | "clico" | "cliquei" | "clickei" => short(named(rest).map(Command::Click)),
         "mostre" | "mostra" | "mostrar" | "traga" | "traz" | "trazer" => {
             let end = rest.iter().position(|word| matches!(*word, "para" | "pra" | "aqui")).unwrap_or(rest.len());
@@ -436,7 +561,7 @@ pub fn parse(text: &str) -> Option<Command> {
         "mova" | "move" | "mover" | "passe" | "passa" | "passar" | "leve" | "leva" | "levar" | "jogue" | "joga" | "jogar" | "coloque" | "coloca" | "colocar" | "manda" | "mande" | "bota" | "ponha" => {
             to_screen(rest).map(|(name, screen)| Command::Move(name, screen))
         }
-        "minimize" | "minimiza" | "minimizar" => short(named(rest).map(Command::Minimize)),
+        "minimize" | "minimiza" | "minimizar" => short(window_name(rest).map(Command::Minimize)),
         "onde" if matches!(rest.first(), Some(&("esta" | "ta" | "fica"))) && rest.len() <= 5 => {
             let name = named(&rest[1..])?;
             // "onde fica o filtro" is a lesson about the screen, not a window.
@@ -558,7 +683,7 @@ pub fn find_field(observation: &Observation, name: &str) -> Option<usize> {
 pub fn paste_field(observation: &Observation) -> Option<usize> {
     let fields: Vec<(usize, &str)> = observation.elements.iter().enumerate().filter(|(_, e)| e.role == "Edit").map(|(index, e)| (index, e.name.as_str())).collect();
     let only = |list: Vec<usize>| if let [one] = list[..] { Some(one) } else { None };
-    only(fields.iter().filter(|(_, name)| crate::guard::is_chat(name)).map(|(index, _)| *index).collect())
+    only(fields.iter().filter(|(_, name)| crate::guard::is_chat(name) || crate::guard::is_body(name)).map(|(index, _)| *index).collect())
         .or_else(|| only(fields.iter().filter(|(_, name)| !crate::guard::is_search(name)).map(|(index, _)| *index).collect()))
 }
 
@@ -679,6 +804,30 @@ mod tests {
         for text in ["cole o link", "Para tudo.", "Abra o programa Gestão"] {
             assert!(!unfinished(text), "{text}");
         }
+    }
+
+    #[test]
+    fn a_search_inside_a_program_is_not_for_the_web() {
+        for text in ["Pesquise por Rascunho no módulo WhatsApp do sistema gestão", "pesquise pela conversa Renan", "Pesquise pelo grupo Rascunho no WhatsApp"] {
+            assert_eq!(request(text), None, "{text}");
+        }
+        assert!(matches!(parse("pesquise bolo de fubá"), Some(Command::Site(_))) && matches!(parse("pesquise no google por pneu na bahia"), Some(Command::Site(_))));
+        for text in ["No módulo WhatsApp", "Abra o programa gestão no módulo", "Abra o programa"] {
+            assert!(unfinished(text), "{text}");
+        }
+        assert!(!unfinished("No módulo WhatsApp, pesquise a conversa do Renan") && !unfinished("Abra o sistema gestão"));
+        assert!(for_another("Alexa, ligar o ar-condicionado") && !for_another("abra a Alexa"));
+        assert!(gave_up("Não consigo ver onde está o mouse.") && gave_up("Selecione Premium e me avise.") && !gave_up("Pronto, abri."));
+        assert!(visual("clica na casinha que aparece aí") && !visual("abra o módulo Caixa"));
+    }
+
+    #[test]
+    fn closes_and_minimizes_a_window() {
+        assert_eq!(parse("Clique em minimizar a tela do Foxit"), Some(Command::Minimize("foxit".into())));
+        assert_eq!(parse("Feche o Explorador de Arquivos"), Some(Command::CloseWindow("explorador de arquivos".into())));
+        assert_eq!(parse("minimize a janela do Chrome"), Some(Command::Minimize("chrome".into())));
+        assert_eq!(parse("feche essa tela"), None);
+        assert_eq!((ordinal("A tela um"), ordinal("Um"), ordinal("a segunda janela")), (Some(1), Some(1), Some(2)));
     }
 
     #[test]

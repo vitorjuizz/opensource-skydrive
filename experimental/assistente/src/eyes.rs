@@ -1,6 +1,6 @@
 //! The real computer behind `agent::Desktop`. Reading is done by the read-only
 //! driver; menus, which Windows opens as windows without a title, are read here.
-use crate::agent::{Desktop, Hand};
+use crate::agent::{Desktop, Hand, POINT_ID, Picture};
 use crate::places::{Monitor, Profile, Window};
 use crate::quiet::Quiet;
 use crate::{desk, guard, hands, local};
@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::UI::Accessibility::*;
@@ -179,7 +179,10 @@ impl Desktop for Computer {
 
     fn locate(&mut self, observation: &Observation, index: usize) -> Result<Rect, String> {
         let wanted = observation.elements.get(index).ok_or("alvo desconhecido")?;
-        let (root, found) = if wanted.id.starts_with("pop-") {
+        let (root, found) = if wanted.id == POINT_ID {
+            // Only a place of the picture: there is no control to look for again.
+            (handle(&observation.window.id).ok_or("janela desconhecida")?, vec![wanted.clone()])
+        } else if wanted.id.starts_with("pop-") {
             let popup = handle(&wanted.id).ok_or("alvo desconhecido")?;
             let elements = self.client.as_ref().and_then(|client| read_popup(client, popup)).map(|(_, elements)| elements).ok_or("o menu fechou")?;
             (popup, elements)
@@ -311,7 +314,7 @@ impl Desktop for Computer {
             return Err(Hand::Failed("parado".into()));
         }
         match text {
-            Some(text) => quiet.write(&live, text, guard::is_search(&wanted.name)),
+            Some(text) => quiet.write(&live, text, guard::replaces(&wanted.role, &wanted.name, &quiet.value(&live).unwrap_or_default())),
             None => quiet.press(&live),
         }
     }
@@ -362,6 +365,29 @@ impl Desktop for Computer {
         crate::clip::read()
     }
 
+    fn picture(&mut self, window: &WindowRef) -> Option<Picture> {
+        crate::sight::take(handle(&window.id)?, &std::env::temp_dir().join(format!("ossk-olhar-{}.jpg", std::process::id())))
+    }
+
+    fn sees(&self) -> bool {
+        true
+    }
+
+    fn pointer(&mut self) -> Option<(i32, i32)> {
+        let mut at = POINT::default();
+        // SAFETY: writes to a local value.
+        unsafe { GetCursorPos(&raw mut at) }.ok()?;
+        Some((at.x, at.y))
+    }
+
+    fn copy_text(&mut self, text: &str) -> Result<(), String> {
+        crate::clip::write(text)
+    }
+
+    fn results(&mut self) {
+        std::thread::sleep(Duration::from_millis(900));
+    }
+
     fn close_tab(&mut self, window: &Window, name: &str) -> Result<Option<String>, String> {
         self.quiet.as_ref().ok_or("sem acessibilidade")?.close_tab(desk::hwnd(window), name)
     }
@@ -405,6 +431,10 @@ impl Desktop for Computer {
 
     fn move_window(&mut self, window: &Window, monitor: &Monitor) -> Result<(), String> {
         desk::move_to(window, monitor)
+    }
+
+    fn close_window(&mut self, window: &Window) -> Result<(), String> {
+        desk::close(window)
     }
 
     fn minimize(&mut self, window: &Window) {

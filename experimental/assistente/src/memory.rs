@@ -3,7 +3,6 @@
 //! Windows for the account of the person; the last lines go with each request.
 use crate::grants::seal;
 use ossk_policy::dictionary::normalize;
-use ossk_policy::secrets;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -31,7 +30,7 @@ fn now() -> u64 {
 }
 
 fn cut(text: &str, max: usize) -> String {
-    if secrets::looks_secret(text) {
+    if crate::guard::secret(text) {
         return "[possível segredo ocultado]".into();
     }
     text.chars().take(max).collect()

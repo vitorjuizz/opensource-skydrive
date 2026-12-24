@@ -34,12 +34,22 @@ fn asks_and_stops() {
     let started = Instant::now();
     let chat = server.conversation(plan::SYSTEM, false).unwrap();
     for text in ["primeiro", "segundo"] {
-        let answer = chat.ask(text, &schema, Duration::from_secs(30), &|| false).unwrap();
+        let answer = chat.ask(text, None, &schema, Duration::from_secs(30), &|| false).unwrap();
         println!("{:?} {answer}", started.elapsed());
         assert!(answer.contains(text) && plan::parse(&answer).is_ok());
     }
+    // The smallest picture there is.
+    let dot = [
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 0x0d, 0x49, 0x44, 0x41, 0x54,
+        0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0, 5, 0, 1, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    let file = std::env::temp_dir().join(format!("ossk-ponto-{}.png", std::process::id()));
+    std::fs::write(&file, dot).unwrap();
+    let answer = chat.ask("terceiro", Some(&file), &schema, Duration::from_secs(30), &|| false).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    assert!(answer.contains("terceiro com imagem"), "{answer}");
     let started = Instant::now();
-    assert_eq!(chat.ask("lento", &schema, Duration::from_secs(30), &|| started.elapsed() > Duration::from_secs(1)), Err("parado".into()));
+    assert_eq!(chat.ask("lento", None, &schema, Duration::from_secs(30), &|| started.elapsed() > Duration::from_secs(1)), Err("parado".into()));
     assert!(started.elapsed() < Duration::from_secs(2));
 }
 

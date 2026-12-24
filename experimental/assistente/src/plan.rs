@@ -1,11 +1,10 @@
 //! What the model is asked and what is accepted from its answer. The answer is
 //! untrusted: anything outside the format is refused.
 use ossk_core_types::Observation;
-use ossk_policy::secrets;
 use serde_json::{Value, json};
 
 pub const MAX_ACTIONS: usize = 6;
-const MAX_CONTROLS: usize = 260;
+pub const MAX_CONTROLS: usize = 260;
 const MAX_TEXT: usize = 2_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +26,16 @@ pub enum Action {
     CopyLink(Option<String>),
     /// Closes one tab of Chrome, never the window. Empty is the tab that is seen.
     CloseTab(String),
+    /// Puts a text of the screen, or of the memory, in the clipboard.
+    CopyText(String),
+    Minimize(String),
+    /// The program is found on this computer; the model gives only the name.
+    CloseWindow {
+        name: String,
+        process: String,
+    },
+    /// Asks for a picture of the window.
+    Look,
     Key(String),
     Scroll {
         down: bool,
@@ -69,6 +78,10 @@ Ações possíveis:
 {"tipo":"copiar_link"}  (copia o endereço da página da janela em que você está trabalhando; com "alvo":"e9" copia o link que está nesse controle, por exemplo em uma mensagem)
 {"tipo":"colar","alvo":"e3"}  (cola no campo o que está copiado; você não vê o texto. Sem "alvo", cola no campo de mensagem da janela)
 {"tipo":"fechar_aba","nome":"Google Agenda"}  (fecha essa aba do Chrome; sem "nome", a aba que está à vista. Para fechar aba use sempre esta ação: o botão "Fechar" da janela fecha o navegador inteiro)
+{"tipo":"copiar_texto","texto":"202612012380847"}  (põe na área de transferência um texto que você leu na tela ou na conversa)
+{"tipo":"minimizar","nome":"Foxit"}
+{"tipo":"fechar_janela","nome":"Explorador de Arquivos"}
+{"tipo":"olhar"}  (você recebe uma imagem da janela; use quando a pessoa falar de desenho, ícone, seta, cor ou posição, ou quando a lista não explicar a tela)
 {"tipo":"tecla","teclas":"enter"}  (também tab, esc, setas "cima" "baixo" "esquerda" "direita", pageup, pagedown, home, end, backspace, delete, f5, ctrl+a, ctrl+f, ctrl+l, ctrl+n, ctrl+s, ctrl+t, ctrl+z, alt+esquerda)
 {"tipo":"rolar","direcao":"baixo","quantidade":3}
 {"tipo":"abrir","nome":"Bloco de Notas"}
@@ -96,6 +109,13 @@ Regras:
 - "area_de_transferencia" diz o que está copiado agora, sem mostrar. Se for "um link" e a pessoa pedir para colar o link, use "colar" sem pedir o link de novo. Nunca use ctrl+c nem ctrl+v.
 - Para levar o link de uma página a uma conversa, tudo em uma resposta: "janela" com o Chrome, "copiar_link", "janela" com o destino, "colar" sem alvo, "fim":true. Se a pessoa disse o nome da conversa e você não sabe se ela está aberta, pare no "janela" do destino e confira antes de colar. Colar não envia: só clique em Enviar se a pessoa pediu para enviar.
 - Em "janela", use um nome que esteja em "programas_abertos" ou o perfil do Chrome. Sites como o WhatsApp podem estar dentro de outro programa.
+- Você age, não ensina: nunca peça para a pessoa clicar, selecionar ou trocar de janela por você. Se a janela é outra, use "janela". Se a lista não basta, use "olhar". Só diga que não conseguiu depois de olhar a imagem e tentar outro caminho.
+- Com imagem, cada controle da lista traz "@x,y", o centro dele na imagem. Para clicar em algo que se vê e não está na lista, use o ponto como alvo: "alvo":"@640,360".
+- "sob_o_mouse" é o controle onde está o mouse da pessoa: é o "aqui", "onde está meu mouse", "esse".
+- "(contém: ...)" é o que já está escrito no campo. "digitar" troca esse conteúdo pelo texto novo; em um texto longo, acrescenta no fim.
+- Depois de digitar em uma busca, ponha "fim":false e veja os resultados. Se não apareceram, olhe a lista principal: a conversa pode já estar à vista. Tente também só a primeira parte do nome.
+- "módulo", "aba", "seção" e "tela" de um sistema são itens do menu dele. Um pedido sobre conversas, grupos ou contatos é no WhatsApp, e não no Google.
+- Quando terminar com "fim":true, a "fala" diz em uma frase curta o resultado. Nunca termine calado um pedido claro.
 - Use só alvos "eN" da lista mais recente. Nunca invente alvo.
 - No máximo 6 ações por resposta. Depois de uma ação que muda a tela, só podem vir ações sem "alvo" ("janela", "copiar_link", "colar", "trazer", "mover", "abrir_site"); para usar alvos novos, pare ali com "fim":false e você receberá a nova lista.
 - "fim":true quando o pedido estiver pronto, ou quando não der para continuar. Nesse caso explique em "fala" e deixe "acoes" vazio.
@@ -119,7 +139,7 @@ pub fn schema() -> String {
                 "additionalProperties": false,
                 "required": ["tipo", "alvo", "texto", "teclas", "direcao", "quantidade", "nome", "endereco"],
                 "properties": {
-                    "tipo": {"type": "string", "enum": ["clicar", "clicar_duas_vezes", "digitar", "colar", "copiar_link", "fechar_aba", "tecla", "rolar", "abrir", "abrir_site", "janela", "trazer", "mover", "mostrar", "esperar"]},
+                    "tipo": {"type": "string", "enum": ["clicar", "clicar_duas_vezes", "digitar", "colar", "copiar_link", "fechar_aba", "copiar_texto", "olhar", "minimizar", "fechar_janela", "tecla", "rolar", "abrir", "abrir_site", "janela", "trazer", "mover", "mostrar", "esperar"]},
                     "alvo": text, "texto": text, "teclas": text, "direcao": text, "nome": text, "endereco": text,
                     "quantidade": {"type": ["integer", "null"]}
                 }
@@ -145,14 +165,20 @@ pub fn parse(answer: &str) -> Result<Plan, String> {
     }
     for action in actions {
         plan.actions.push(match action["tipo"].as_str().unwrap_or_default() {
-            kind @ ("clicar" | "clicar_duas_vezes") => Action::Click { target: field(action, "alvo", 8)?, double: kind != "clicar" },
+            kind @ ("clicar" | "clicar_duas_vezes") => Action::Click { target: field(action, "alvo", 12)?, double: kind != "clicar" },
             "digitar" => Action::Type {
-                target: field(action, "alvo", 8)?,
+                target: field(action, "alvo", 12)?,
                 text: action["texto"].as_str().filter(|text| !text.is_empty() && text.chars().count() <= MAX_TEXT).ok_or("texto ausente ou longo demais")?.into(),
             },
-            "colar" => Action::Paste { target: field(action, "alvo", 8).unwrap_or_default(), text: String::new() },
-            "copiar_link" => Action::CopyLink(field(action, "alvo", 8).ok()),
+            "colar" => Action::Paste { target: field(action, "alvo", 12).unwrap_or_default(), text: String::new() },
+            "copiar_link" => Action::CopyLink(field(action, "alvo", 12).ok()),
             "fechar_aba" => Action::CloseTab(field(action, "nome", 120).unwrap_or_default()),
+            "copiar_texto" => {
+                Action::CopyText(action["texto"].as_str().map(str::trim).filter(|text| !text.is_empty() && text.chars().count() <= MAX_TEXT).ok_or("texto ausente ou longo demais")?.into())
+            }
+            "olhar" => Action::Look,
+            "minimizar" => Action::Minimize(field(action, "nome", 120)?),
+            "fechar_janela" => Action::CloseWindow { name: field(action, "nome", 120)?, process: String::new() },
             "tecla" => Action::Key(field(action, "teclas", 30)?.to_lowercase().replace(' ', "")),
             "rolar" => Action::Scroll { down: !matches!(action["direcao"].as_str(), Some("cima")), amount: action["quantidade"].as_u64().unwrap_or(3).clamp(1, 20) as u32 },
             "abrir" => Action::OpenApp(field(action, "nome", 80)?),
@@ -160,7 +186,7 @@ pub fn parse(answer: &str) -> Result<Plan, String> {
             "janela" => Action::SwitchWindow(field(action, "nome", 120)?),
             "trazer" => Action::Bring(field(action, "nome", 120)?),
             "mover" => Action::MoveTo { name: field(action, "nome", 120)?, screen: action["quantidade"].as_u64().ok_or("falta a tela")?.clamp(1, 9) as usize },
-            "mostrar" => Action::Show { target: field(action, "alvo", 8)?, text: field(action, "texto", 160)? },
+            "mostrar" => Action::Show { target: field(action, "alvo", 12)?, text: field(action, "texto", 160)? },
             "esperar" => Action::Wait,
             other => return Err(format!("ação desconhecida: {}", other.chars().take(30).collect::<String>())),
         });
@@ -175,7 +201,7 @@ pub fn index_of(target: &str, controls: usize) -> Option<usize> {
 }
 
 fn short(text: &str, max: usize) -> String {
-    if secrets::looks_secret(text) {
+    if crate::guard::secret(text) {
         return "[possível segredo ocultado]".into();
     }
     let mut out: String = text.chars().take(max).collect();
@@ -195,6 +221,10 @@ pub struct Around {
     pub draft: Option<String>,
     /// Profiles of Chrome that are open.
     pub profiles: Vec<String>,
+    /// What fields already have, by position.
+    pub fields: Vec<(usize, String)>,
+    pub pointer: Option<usize>,
+    pub picture: Option<crate::agent::Picture>,
     pub instructions: String,
     /// Files of the programs that are open. No titles.
     pub programs: Vec<String>,
@@ -208,11 +238,25 @@ pub fn prompt(task: &str, around: &Around, history: &[String], observation: Opti
         None => (Value::Null, Vec::new()),
         Some(o) => (
             json!({"titulo": short(&o.window.title, 120), "programa": o.window.process}),
-            o.elements.iter().take(MAX_CONTROLS).enumerate().map(|(i, e)| format!("e{} {} {}", i + 1, e.role, short(&e.name, 100))).collect(),
+            o.elements
+                .iter()
+                .take(MAX_CONTROLS)
+                .enumerate()
+                .map(|(i, e)| {
+                    let mut line = format!("e{} {} {}", i + 1, e.role, short(&e.name, 100));
+                    if let Some((_, text)) = around.fields.iter().find(|(index, _)| *index == i) {
+                        line.push_str(&format!(" (contém: {})", short(text, 200)));
+                    }
+                    if let Some((x, y)) = around.picture.as_ref().and_then(|picture| picture.point(&e.bounds)) {
+                        line.push_str(&format!(" @{x},{y}"));
+                    }
+                    line
+                })
+                .collect(),
         ),
     };
     let recent = &history[history.len().saturating_sub(24)..];
-    json!({"pedido_da_pessoa": task, "microfone_aberto": around.open_microphone, "conversa_recente": around.recent, "instrucoes_da_pessoa": around.instructions, "programas_abertos": around.programs, "perfis_do_chrome_abertos": around.profiles, "rascunho": around.draft.as_deref().map(|text| short(text, 600)), "area_de_transferencia": around.copied, "ja_feito": recent, "aviso": note, "janela": window, "controles": controls, "lista_cortada": observation.is_some_and(|o| o.elements.len() > MAX_CONTROLS)})
+    json!({"pedido_da_pessoa": task, "microfone_aberto": around.open_microphone, "conversa_recente": around.recent, "instrucoes_da_pessoa": around.instructions, "programas_abertos": around.programs, "perfis_do_chrome_abertos": around.profiles, "rascunho": around.draft.as_deref().map(|text| short(text, 600)), "area_de_transferencia": around.copied, "sob_o_mouse": around.pointer.map(|index| format!("e{}", index + 1)), "imagem_da_janela": around.picture.as_ref().map(|picture| format!("{}x{}", picture.width, picture.height)), "ja_feito": recent, "aviso": note, "janela": window, "controles": controls, "lista_cortada": observation.is_some_and(|o| o.elements.len() > MAX_CONTROLS)})
         .to_string()
 }
 

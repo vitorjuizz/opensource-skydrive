@@ -18,6 +18,7 @@ struct Room {
     copied: Option<String>,
     chat: bool,
     draft: Option<String>,
+    eyes: bool,
     tabs: Vec<(isize, &'static str)>,
 }
 fn window(handle: isize, process: &str, title: &str, profile: Option<&str>) -> Window {
@@ -27,7 +28,7 @@ fn window(handle: isize, process: &str, title: &str, profile: Option<&str>) -> W
 fn room() -> Room {
     let windows =
         vec![window(1, "whatsapp.exe", "WhatsApp", None), window(2, "chrome.exe", "Notícias - Google Chrome", Some("Default")), window(3, "chrome.exe", "Planilha - Google Chrome", Some("Profile 1"))];
-    Room { windows, log: vec![], deaf: false, fails: false, typing: true, fresh: None, copied: None, chat: false, draft: None, tabs: vec![] }
+    Room { windows, log: vec![], deaf: false, fails: false, typing: true, fresh: None, copied: None, chat: false, draft: None, eyes: false, tabs: vec![] }
 }
 fn title(w: &Window) -> String {
     w.title.split(' ').next().unwrap().to_string()
@@ -129,6 +130,16 @@ impl Desktop for Room {
         let found = self.tabs.iter().position(|(handle, title)| *handle == w.handle && assistente::places::resembles(name, title));
         Ok(found.map(|index| self.tabs.remove(index).1.into()))
     }
+    fn sees(&self) -> bool {
+        self.eyes
+    }
+    fn picture(&mut self, _: &WindowRef) -> Option<assistente::agent::Picture> {
+        self.eyes.then(|| assistente::agent::Picture { file: "nada.jpg".into(), left: 0, top: 0, scale: 0.5, width: 700, height: 400 })
+    }
+    fn copy_text(&mut self, text: &str) -> Result<(), String> {
+        self.copied = Some(text.into());
+        Ok(())
+    }
     fn knows_app(&mut self, name: &str) -> bool {
         name == "calculadora"
     }
@@ -138,6 +149,10 @@ impl Desktop for Room {
     }
     fn move_window(&mut self, w: &Window, m: &Monitor) -> Result<(), String> {
         self.log.push(format!("mover {} para {}", title(w), m.number));
+        Ok(())
+    }
+    fn close_window(&mut self, w: &Window) -> Result<(), String> {
+        self.log.push(format!("fechar {}", w.handle));
         Ok(())
     }
     fn minimize(&mut self, w: &Window) {
@@ -364,6 +379,52 @@ fn closes_the_tab_and_not_the_window() {
     assert!(room.tabs.is_empty() && room.log.is_empty() && person.asked.is_empty());
     ask(&mut room, &mut person, "feche a aba do banco", None);
     assert!(person.said.last().unwrap().contains("não achei essa aba"));
+}
+
+#[test]
+fn looks_at_the_window_instead_of_giving_up() {
+    let mut room = Room { eyes: true, ..room() };
+    let mut person = Someone { answers: vec![Answer::Once], ..Someone::default() };
+    let answers = vec![r#"{"fala":"Não consigo identificar a casinha.","acoes":[],"fim":true}"#, r#"{"fala":"","acoes":[{"tipo":"clicar","alvo":"@650,390"}],"fim":true}"#];
+    let mut mind = Script(answers, vec![]);
+    let stop = StopSignal::default();
+    Task::new(&mut room, &mut person, &stop, 0, false).run("abra o protocolo que apareceu na busca", Some(&mut mind));
+    assert_eq!(mind.1.len(), 2);
+    assert!(!mind.1[0].contains(" @") && mind.1[1].contains("700x400") && mind.1[1].contains(" @"), "{}", mind.1[1]);
+    assert!(!person.said.iter().any(|said| said.contains("casinha")), "it does not give up aloud");
+    assert_eq!(room.log.len(), 1, "one click, on the place: {:?}", room.log);
+}
+
+#[test]
+fn a_clear_request_never_ends_in_silence() {
+    let mut mind = Script(vec![r#"{"fala":"","acoes":[],"fim":true}"#], vec![]);
+    let (mut room, mut person, stop) = (room(), Someone::default(), StopSignal::default());
+    Task::new(&mut room, &mut person, &stop, 0, false).run("abra a conversa com o Renan no módulo de sempre", Some(&mut mind));
+    assert!(person.said.last().unwrap().starts_with("Não entendi"));
+    let mut mind = Script(vec![r#"{"fala":"","acoes":[{"tipo":"copiar_texto","texto":"202612012380847"}],"fim":true}"#], vec![]);
+    Task::new(&mut room, &mut person, &stop, 0, false).run("copie esse protocolo para mim agora", Some(&mut mind));
+    assert_eq!(room.copied.as_deref(), Some("202612012380847"));
+    assert!(person.said.last().unwrap().contains("202612012380847"));
+}
+
+#[test]
+fn two_equal_windows_are_not_a_question() {
+    let mut room = room();
+    room.windows = vec![
+        window(1, "explorer.exe", "Downloads", None),
+        window(2, "explorer.exe", "Downloads", None),
+        window(3, "foxitpdfreader.exe", "3093.pdf - Foxit PDF Reader", None),
+        window(4, "chrome.exe", "nota - Pesquisa Google - Google Chrome", Some("Default")),
+    ];
+    room.tabs = vec![(4, "nota - Pesquisa Google")];
+    let mut person = Someone::default();
+    ask(&mut room, &mut person, "feche Downloads", None);
+    ask(&mut room, &mut person, "clique em minimizar a tela do Foxit", None);
+    assert!(person.asked.is_empty() && room.log[0] == "fechar 1" && room.log[1].contains("minimizar"), "{:?} {:?}", room.log, person.said);
+    ask(&mut room, &mut person, "feche a aba de pesquisa", None);
+    assert_eq!(room.tabs.len(), 1, "the Explorer is in front: that is not a tab of Chrome");
+    ask(&mut room, &mut person, "feche o Chrome", None);
+    assert_eq!((person.asked.len(), room.log.len()), (1, 2), "all the tabs of Chrome only with a card");
 }
 
 #[test]
