@@ -226,6 +226,11 @@ pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Optio
         | Action::Sheet { .. }
         | Action::Document(_)
         | Action::Popup
+        | Action::Pages { .. }
+        | Action::Create { .. }
+        | Action::Transcribe(_)
+        | Action::Rename { .. }
+        | Action::Message { .. }
         | Action::Rule(_)
         | Action::Check(_)
         | Action::Wipe
@@ -373,7 +378,7 @@ fn card(run: &str) -> bool {
 }
 
 /// A real card is only for the person to type.
-fn has_card(text: &str) -> bool {
+pub fn has_card(text: &str) -> bool {
     runs(text).iter().any(|run| card(run) && secrets::looks_secret(run))
 }
 
@@ -471,6 +476,11 @@ pub fn describe(action: &Action, element: Option<&AccessibleElement>, window: Op
         Action::Document(name) if name.is_empty() => "Abrir o último arquivo baixado".into(),
         Action::Document(name) => format!("Abrir o arquivo \"{}\"", clean(name)),
         Action::Popup => "Fechar o pop-up".into(),
+        Action::Pages { order, files } => format!("Criar um PDF ({}) de {}", clean(order), clean(&files.join(", "))),
+        Action::Create { name, .. } => format!("Criar a planilha \"{}\"", clean(name)),
+        Action::Transcribe(_) => "Ouvir o áudio e escrever o que ele diz".into(),
+        Action::Rename { name, to } => format!("Mudar o nome de \"{}\" para \"{}\"", clean(name), clean(to)),
+        Action::Message { what: act, .. } => format!("{} na mensagem {what}", clean(act)),
         Action::Rule(text) => format!("Guardar a regra: {}", clean(text)),
         Action::Tick { on, .. } => format!("{} {what}{place}", if *on { "Marcar" } else { "Desmarcar" }),
         Action::Repeat { .. } => format!("Clicar em todos os {what}{place}"),

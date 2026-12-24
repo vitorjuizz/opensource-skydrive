@@ -428,15 +428,82 @@ impl Desktop for Computer {
     }
 
     fn search(&mut self, window: Option<&WindowRef>, name: &str, words: &str) -> Result<String, String> {
-        Ok(crate::sheet::search(&crate::sheet::rows(&spreadsheet(window, name)?)?, words))
+        Ok(crate::sheet::search(&crate::sheet::rows(&spreadsheet(window, name)?, None)?, words))
     }
 
     fn sheet(&mut self, window: Option<&WindowRef>, name: &str, order: &str) -> Result<String, String> {
         let from = spreadsheet(window, name)?;
         let (path, said) = crate::sheet::organize(&from, order)?;
+        if path.as_os_str().is_empty() {
+            return Ok(format!("Em {}, {said}.", from.file_name().and_then(|name| name.to_str()).unwrap_or("sua planilha")));
+        }
         self.remember();
         launch(&path)?;
         Ok(format!("Criei e abri {} ({said}). O original não mudou.", path.file_name().and_then(|name| name.to_str()).unwrap_or("a planilha")))
+    }
+
+    fn create_sheet(&mut self, name: &str, text: &str, chart: bool) -> Result<String, String> {
+        let folder = files::known().into_iter().find(|(name, _)| *name == "documentos").map(|(_, path)| path).ok_or("não achei a pasta Documentos")?;
+        let (path, said) = crate::sheet::create(&folder, name, text, chart)?;
+        self.remember();
+        launch(&path)?;
+        Ok(format!("Criei e abri {} em Documentos ({said}).", path.file_name().and_then(|name| name.to_str()).unwrap_or("a planilha")))
+    }
+
+    fn pages(&mut self, names: &[String], order: &str) -> Result<String, String> {
+        let folders = folders();
+        let list: Vec<PathBuf> = names.iter().map(|name| papers::find_among(name, &folders, &["pdf"]).ok_or(format!("não achei o PDF {name}"))).collect::<Result<_, _>>()?;
+        let new = crate::pages::work(&list, order)?;
+        let name = |path: &PathBuf| path.file_name().and_then(|name| name.to_str()).unwrap_or("o PDF").to_string();
+        Ok(match &new[..] {
+            [one] => format!("Criei {}. Os originais não mudaram.", name(one)),
+            many => format!("Criei {} arquivos, de {} a {}. O original não mudou.", many.len(), name(&many[0]), name(&many[many.len() - 1])),
+        })
+    }
+
+    fn transcribe(&mut self, name: &str) -> Result<String, String> {
+        let path = if name.is_empty() {
+            let downloads = files::known().into_iter().find(|(name, _)| *name == "downloads").map(|(_, path)| path).ok_or("não achei a pasta Downloads")?;
+            papers::newest_among(&downloads, &crate::audio::KINDS).ok_or("não há áudio em Downloads; baixe a mensagem de voz primeiro")?
+        } else {
+            papers::find_among(name, &folders(), &crate::audio::KINDS).ok_or(format!("não achei o áudio {name}"))?
+        };
+        let program = std::env::current_exe().ok().and_then(|path| Some(path.parent()?.join("voz").join("ouvido.exe"))).ok_or("não achei o reconhecimento de voz")?;
+        let models = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("não achei a pasta do assistente")?).join("OSSK Assistente").join("modelo");
+        let model = [crate::voice::CAREFUL, crate::voice::QUICK].into_iter().find(|model| models.join(model.name).is_file());
+        let model = model.ok_or("falta o modelo de voz deste computador; desligue \"Voz pelo ChatGPT\" uma vez e ligue o microfone para baixar")?;
+        let samples = crate::audio::samples(&path)?;
+        let mut ears = crate::voice::Ears::open(&program, &models, &model)?;
+        let mut out = String::new();
+        for part in crate::audio::parts(&samples) {
+            if hands::STOP.now() != self.started {
+                return Err("parado".into());
+            }
+            out.push_str(&ears.transcribe(part)?);
+            out.push(' ');
+        }
+        if out.trim().is_empty() { Err("não entendi nenhuma palavra nesse áudio".into()) } else { Ok(out.trim().into()) }
+    }
+
+    fn rename(&mut self, name: &str, to: &str) -> Result<String, String> {
+        let from = papers::find_any(name, &folders()).ok_or(format!("não achei o arquivo {name}"))?;
+        let (from, to) = files::rename(&from, to)?;
+        let said = format!("Agora se chama {}. Para voltar, diga \"desfaça\".", to.file_name().and_then(|name| name.to_str()).unwrap_or("assim"));
+        self.moves = vec![(from, to)];
+        Ok(said)
+    }
+
+    fn hover(&mut self, observation: &Observation, index: usize) -> Result<(), String> {
+        let wanted = observation.elements.get(index).ok_or("alvo desconhecido")?;
+        let root = handle(&observation.window.id).ok_or("a janela fechou")?;
+        let page = mail::page(root).ok_or("essa janela não é uma página")?;
+        let live = self.quiet.as_ref().ok_or("sem acessibilidade")?.find(root, &wanted.id)?;
+        let (x, y) = Quiet::bounds(&live).map(|place| hands::center(&place)).ok_or("a mensagem não está à vista")?;
+        if mail::hover(page, x, y) { Ok(()) } else { Err("a página não recebeu o mouse".into()) }
+    }
+
+    fn restore(&mut self, window: &Window) -> Result<(), String> {
+        desk::restore(window)
     }
 
     fn document(&mut self, name: &str) -> Result<String, String> {

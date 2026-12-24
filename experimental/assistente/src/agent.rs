@@ -1,6 +1,7 @@
 //! The loop: look, plan, judge, ask, act, look again.
 use crate::grants::{self, Scope, Store, scope};
 use crate::guard::{self, Verdict};
+use crate::learn::Step as Habit;
 use crate::local::{self, Command, Reading, Request};
 use crate::places::{self, Found, Monitor, Profile, Window};
 use crate::plan::{self, Action};
@@ -139,6 +140,27 @@ pub trait Desktop {
     /// Writes a tidy copy, opens it and tells what it has.
     fn sheet(&mut self, _: Option<&WindowRef>, _: &str, _: &str) -> Result<String, String> {
         Err("não gravo planilhas aqui".into())
+    }
+    /// New PDF files from the ones of the person.
+    fn pages(&mut self, _: &[String], _: &str) -> Result<String, String> {
+        Err("não mexo em PDF aqui".into())
+    }
+    fn create_sheet(&mut self, _: &str, _: &str, _: bool) -> Result<String, String> {
+        Err("não gravo planilhas aqui".into())
+    }
+    fn transcribe(&mut self, _: &str) -> Result<String, String> {
+        Err("não ouço áudios aqui".into())
+    }
+    fn rename(&mut self, _: &str, _: &str) -> Result<String, String> {
+        Err("não achei esse arquivo".into())
+    }
+    /// The mouse passes over a control of a page, without a click.
+    fn hover(&mut self, _: &Observation, _: usize) -> Result<(), String> {
+        Err("não passo o mouse aqui".into())
+    }
+    /// Back to the place and the size of before.
+    fn restore(&mut self, _: &Window) -> Result<(), String> {
+        Err("a janela fechou".into())
     }
     /// Opens a document, never a program, and gives its name.
     fn document(&mut self, _: &str) -> Result<String, String> {
@@ -344,6 +366,19 @@ impl Mind for crate::brain::Relay {
     }
 }
 
+/// What a list of conversations is made of.
+const LINES: [&str; 5] = ["ListItem", "DataItem", "Button", "Custom", "Group"];
+
+/// How to go back from something that was done.
+#[derive(Debug, Clone)]
+pub enum Reverse {
+    Files,
+    Tab(Option<Window>),
+    Window(Window),
+    /// The field had this text.
+    Text(Window, String, String),
+}
+
 pub struct Task<'a> {
     pub desktop: &'a mut dyn Desktop,
     pub person: &'a mut dyn Person,
@@ -393,6 +428,16 @@ pub struct Task<'a> {
     /// Steps released in this task that may run without another card: the ones that
     /// failed before acting, and plain menus, which close when a card is clicked.
     spare: Vec<String>,
+    /// What can be undone, the newest at the end.
+    pub reverse: Vec<Reverse>,
+    /// Data of the person, that only this computer puts in a field.
+    pub data: Vec<(String, String)>,
+    /// The steps that already did this request.
+    pub known: Option<Vec<Habit>>,
+    /// They did not work this time.
+    pub unlearned: bool,
+    /// The steps of the model, when all of them may run again without it.
+    pub learned: Option<Vec<Habit>>,
     /// A page was opened, and the person wants what comes on top of it closed.
     sweep: bool,
 }
@@ -420,6 +465,8 @@ struct Run {
     changed: bool,
     /// The screen is another: the list of controls is old.
     moved: bool,
+    /// The steps until now. `None` when one of them cannot run again without the model.
+    path: Option<Vec<Habit>>,
 }
 
 enum Flow {
@@ -471,6 +518,11 @@ impl<'a> Task<'a> {
             typed_in: None,
             spare: Vec::new(),
             sweep: false,
+            reverse: Vec::new(),
+            data: Vec::new(),
+            known: None,
+            unlearned: false,
+            learned: None,
         }
     }
 
@@ -614,6 +666,18 @@ impl<'a> Task<'a> {
                 return self.person.say("Pronto.");
             }
         }
+        if first == 0 {
+            if let Some(steps) = self.known.take() {
+                if self.again(&steps) {
+                    let last = self.did.last().map(|last| local::told(last)).unwrap_or("Pronto".into());
+                    return self.person.say(&format!("{last}."));
+                }
+                if self.stopped() {
+                    return self.person.say("Parado.");
+                }
+                self.unlearned = true;
+            }
+        }
         let Some(mind) = mind else { return self.person.say("Para esse pedido preciso do ChatGPT (Codex) ou do Claude Code instalado e com o login do seu plano.") };
         if self.target.is_none() && self.desktop.shares() {
             let (windows, profiles) = (self.desktop.windows(), self.desktop.profiles());
@@ -623,6 +687,161 @@ impl<'a> Task<'a> {
             }
         }
         self.run_with(text, mind);
+    }
+
+    /// The steps that worked before. `false` when the screen is another now.
+    fn again(&mut self, steps: &[Habit]) -> bool {
+        for (index, step) in steps.iter().enumerate() {
+            let action = match step {
+                Habit::Click(role, name, program) => {
+                    // The step before may still be loading.
+                    let until = Instant::now() + Duration::from_millis(if index == 0 { 300 } else { 4_000 });
+                    let found = loop {
+                        if self.stopped() {
+                            return false;
+                        }
+                        let found = self.look().0.filter(|o| o.window.process.eq_ignore_ascii_case(program)).and_then(|o| {
+                            let same: Vec<usize> = o.elements.iter().enumerate().filter(|(_, e)| e.role == *role && e.name == *name).map(|(index, _)| index).collect();
+                            if let [one] = same[..] { Some((o, one)) } else { None }
+                        });
+                        if found.is_some() || Instant::now() >= until {
+                            break found;
+                        }
+                        std::thread::sleep(Duration::from_millis(120));
+                    };
+                    let Some((observation, index)) = found else { return false };
+                    if !matches!(self.step(&Action::Click { target: format!("e{}", index + 1), double: false }, Some(&observation)), Outcome::Done | Outcome::Changed) {
+                        return false;
+                    }
+                    continue;
+                }
+                Habit::Site(address) => Action::OpenSite(address.clone()),
+                Habit::Tab(name) => Action::Tab(name.clone()),
+                Habit::Window(name) => Action::SwitchWindow(name.clone()),
+                Habit::App(name) => Action::OpenApp(name.clone()),
+                Habit::Key(keys) => Action::Key(keys.clone()),
+                Habit::Scroll(down, amount) => Action::Scroll { down: *down, amount: *amount },
+            };
+            let observation = if matches!(action, Action::Key(_) | Action::Scroll { .. }) { self.look().0 } else { None };
+            if !matches!(self.step(&action, observation.as_ref()), Outcome::Done | Outcome::Changed) {
+                return false;
+            }
+            if matches!(action, Action::OpenSite(_) | Action::OpenApp(_)) {
+                self.target = self.desktop.opened().or(self.target.take());
+            }
+        }
+        true
+    }
+
+    /// A step that may run again another day: it needs no card in the strictest rules.
+    fn habit(&self, action: &Action, element: Option<&ossk_core_types::AccessibleElement>, window: Option<&WindowRef>) -> Option<Habit> {
+        if guard::judge(action, element, window, self.typed_in.as_deref()) != Verdict::Go {
+            return None;
+        }
+        Some(match action {
+            Action::Click { double: false, .. } => {
+                let element = element.filter(|e| (2..=60).contains(&e.name.trim().chars().count()))?;
+                Habit::Click(element.role.clone(), element.name.clone(), window?.process.clone())
+            }
+            Action::OpenSite(address) => Habit::Site(address.clone()),
+            Action::Tab(name) => Habit::Tab(name.clone()),
+            Action::SwitchWindow(name) => Habit::Window(name.clone()),
+            Action::OpenApp(name) => Habit::App(name.clone()),
+            Action::Key(keys) if !keys.contains("enter") => Habit::Key(keys.clone()),
+            Action::Scroll { down, amount } => Habit::Scroll(*down, *amount),
+            _ => return None,
+        })
+    }
+
+    /// Goes back from the last thing that can be undone.
+    fn undo(&mut self) -> Result<Local, Local> {
+        let Some(last) = self.reverse.pop() else { return Ok(Local::Model) };
+        let failed = |why: String| Local::Refused(format!("Não desfiz: {why}."));
+        match last {
+            Reverse::Files => {
+                let said = self.desktop.files(&crate::files::Job::Undo).map_err(failed)?;
+                Ok(Local::Done(said.unwrap_or("Desfiz.".into())))
+            }
+            Reverse::Tab(window) => {
+                self.target = window;
+                let observation = self.look().0;
+                match self.step(&Action::Key("ctrl+shift+t".into()), observation.as_ref()) {
+                    Outcome::Done | Outcome::Changed => Ok(Local::Done("Reabri a aba.".into())),
+                    other => Ok(self.local(other)),
+                }
+            }
+            Reverse::Window(window) => {
+                self.desktop.restore(&window).map_err(failed)?;
+                Ok(Local::Done("Voltei a janela para onde estava.".into()))
+            }
+            Reverse::Text(window, field, before) => {
+                self.target = Some(window);
+                let observation = self.look().0.ok_or(failed("a janela fechou".into()))?;
+                let index = observation.elements.iter().position(|e| e.name == field && matches!(e.role.as_str(), "Edit" | "ComboBox")).ok_or(failed("o campo não está mais na tela".into()))?;
+                match self.step(&Action::Type { target: format!("e{}", index + 1), text: before }, Some(&observation)) {
+                    Outcome::Done | Outcome::Changed => {
+                        // To go back is not something to go back from.
+                        self.reverse.pop();
+                        Ok(Local::Done("Voltei o texto do campo.".into()))
+                    }
+                    other => Ok(self.local(other)),
+                }
+            }
+        }
+    }
+
+    /// Hovers a message, and presses what shows up only then.
+    fn message(&mut self, target: &str, what: &str, run: &mut Run) -> Result<(), String> {
+        use ossk_policy::dictionary::normalize;
+        let observation = run.observation.clone().ok_or("nenhuma janela na frente")?;
+        let message = plan::index_of(target, observation.elements.len()).ok_or("essa mensagem não está na lista")?;
+        let place = observation.elements[message].bounds.clone();
+        let bare = |text: &str| text.chars().filter(|c| !matches!(c, '\u{fe0f}' | '\u{fe0e}' | ' ')).collect::<String>();
+        let (act, emoji) = what.split_once(':').map_or((what, String::new()), |(act, emoji)| (act, bare(emoji)));
+        let act = normalize(act);
+        const MENU: [&str; 8] = ["mais opcoes", "menu", "abrir menu", "abrir o menu de contexto", "abrir menu de contexto", "context menu", "opcoes da mensagem", "abrir detalhes"];
+        let openers: &[&str] = if act == "reagir" { &["reagir", "react"] } else { &MENU };
+        let wanted: &[&str] = match act.as_str() {
+            "reagir" if !emoji.is_empty() && !emoji.chars().any(char::is_alphanumeric) => &[],
+            "responder" => &["responder", "reply"],
+            "encaminhar" => &["encaminhar", "forward"],
+            "apagar" => &["apagar", "apagar mensagem", "delete"],
+            _ => return Err("use reagir:emoji, responder, encaminhar ou apagar".into()),
+        };
+        // The buttons of this message, and not of the one below.
+        let near = |e: &ossk_core_types::AccessibleElement| {
+            let middle = e.bounds.y + e.bounds.height as i32 / 2;
+            middle >= place.y - 30 && middle <= place.y + place.height as i32 + 30
+        };
+        let choice = |e: &ossk_core_types::AccessibleElement| if wanted.is_empty() { bare(&e.name).contains(&emoji) } else { wanted.contains(&normalize(&e.name).as_str()) };
+        let mut opened: Option<Vec<String>> = None;
+        let until = Instant::now() + Duration::from_millis(4_000);
+        while Instant::now() < until && !self.stopped() {
+            if opened.is_none() {
+                self.desktop.hover(&observation, message)?;
+            }
+            std::thread::sleep(Duration::from_millis(150));
+            let Some(now) = self.look().0 else { continue };
+            let next = match &opened {
+                // Only what the menu brought: a reaction may already be on another message.
+                Some(before) => now.elements.iter().position(|e| e.role != "Text" && !before.contains(&e.id) && choice(e)),
+                None => now.elements.iter().position(|e| e.role == "Button" && near(e) && openers.contains(&normalize(&e.name).as_str())),
+            };
+            let Some(index) = next else { continue };
+            match self.step(&Action::Click { target: format!("e{}", index + 1), double: false }, Some(&now)) {
+                Outcome::Done | Outcome::Changed if opened.is_some() => return Ok(()),
+                Outcome::Done | Outcome::Changed => opened = Some(now.elements.iter().map(|e| e.id.clone()).collect()),
+                Outcome::Failed(why) | Outcome::Refused(why) => return Err(why),
+            }
+        }
+        Err(if opened.is_some() { "o menu da mensagem abriu, mas não achei essa opção".into() } else { "os botões da mensagem não apareceram".into() })
+    }
+
+    /// The conversation that is open is not the one of the request.
+    fn stranger(&self, field: &str, text: &str) -> Option<String> {
+        let open = local::receiver(field)?;
+        let wanted = local::meant_for(text)?;
+        (!places::resembles(&wanted, &open)).then(|| format!("a conversa aberta é de {open}, e o pedido é para {wanted}"))
     }
 
     fn finish_local(&mut self, request: &Request) {
@@ -890,6 +1109,26 @@ impl<'a> Task<'a> {
                 };
                 Ok(Local::Done(format!("\"{}\" está na tela {}, {state}.", guard::clean(&window.title), window.monitor)))
             }
+            Command::Files(crate::files::Job::Undo) if !self.reverse.is_empty() => self.undo(),
+            Command::Chat(name) => self.open_chat(name),
+            Command::Unread => {
+                let Some(window) = self.whatsapp() else { return Ok(Local::Model) };
+                self.target = Some(window);
+                let Some(observation) = self.look().0 else { return Ok(Local::Model) };
+                let new = |e: &&ossk_core_types::AccessibleElement| {
+                    let clean = ossk_policy::dictionary::normalize(&e.name);
+                    LINES.contains(&e.role.as_str()) && (clean.contains("nao lida") || clean.contains("unread")) && clean.len() > 25
+                };
+                let mut list: Vec<String> = observation.elements.iter().filter(new).map(|e| guard::clean(&e.name).chars().take(110).collect()).collect();
+                list.dedup();
+                Ok(if list.is_empty() { Local::Model } else { Local::Done(list.into_iter().take(6).collect::<Vec<_>>().join(" / ")) })
+            }
+            Command::Transcribe => {
+                self.person.status("Ouvindo o áudio…");
+                self.acted.get_or_insert_with(Instant::now);
+                let text = self.desktop.transcribe("").map_err(|why| Local::Refused(format!("Não transcrevi: {why}.")))?;
+                Ok(Local::Done(text))
+            }
             Command::Files(job) => {
                 let what = match job {
                     crate::files::Job::Open(name) => format!("Abrir a pasta \"{name}\""),
@@ -905,6 +1144,9 @@ impl<'a> Task<'a> {
                 match (result, said) {
                     (Ok(()), Some(said)) => {
                         self.did.push(format!("feito: {what}"));
+                        if matches!(job, crate::files::Job::Move { .. }) {
+                            self.reverse.push(Reverse::Files);
+                        }
                         if matches!(job, crate::files::Job::Open(_)) {
                             self.settle_open();
                         }
@@ -1000,6 +1242,7 @@ impl<'a> Task<'a> {
             Command::Size(name, size) => {
                 let window = self.window_or_front(name, request)?;
                 self.arrange(format!("Mudar o tamanho de \"{}\"", guard::clean(&window.title)), |desktop| desktop.resize(&window, *size))?;
+                self.reverse.push(Reverse::Window(window));
                 done("Pronto.")
             }
             Command::Beside(left, right) => {
@@ -1080,6 +1323,7 @@ impl<'a> Task<'a> {
                     desktop.minimize(&window);
                     Ok(())
                 })?;
+                self.reverse.push(Reverse::Window(window));
                 done("Pronto.")
             }
             Command::Move(name, screen) => {
@@ -1090,6 +1334,7 @@ impl<'a> Task<'a> {
                     return Ok(Local::Done(format!("Já está na tela {}.", target.number)));
                 }
                 self.arrange(format!("Mover \"{}\" para a tela {}", guard::clean(&window.title), target.number), |desktop| desktop.move_window(&window, target))?;
+                self.reverse.push(Reverse::Window(window.clone()));
                 Ok(Local::Done(format!("Movi para a tela {}.", target.number)))
             }
             Command::Wait(seconds) => {
@@ -1162,6 +1407,50 @@ impl<'a> Task<'a> {
         }
     }
 
+    fn whatsapp(&mut self) -> Option<Window> {
+        let is = |w: &Window| w.title.to_lowercase().contains("whatsapp");
+        if let Some(window) = self.target.clone().filter(is) {
+            return Some(window);
+        }
+        let mut list: Vec<Window> = self.desktop.windows().into_iter().filter(is).collect();
+        list.sort_by_key(|w| (w.minimized, w.covered));
+        list.into_iter().next()
+    }
+
+    fn open_chat(&mut self, name: &str) -> Result<Local, Local> {
+        let Some(window) = self.whatsapp() else { return Ok(Local::Model) };
+        self.target = Some(window);
+        let Some(observation) = self.look().0 else { return Ok(Local::Model) };
+        let open = |o: &Observation| o.elements.iter().filter(|e| e.role == "Edit").filter_map(|e| local::receiver(&e.name)).any(|open| places::resembles(name, &open));
+        if open(&observation) {
+            return Ok(Local::Done("Essa conversa já está aberta.".into()));
+        }
+        // The line of the list begins with the name, and then come the hour and the text.
+        let wanted = places::sound(name);
+        let begins = |e: &ossk_core_types::AccessibleElement| {
+            let line = places::sound(&e.name);
+            LINES.contains(&e.role.as_str()) && (line == wanted || line.starts_with(&format!("{wanted} ")))
+        };
+        let list: Vec<usize> = observation.elements.iter().enumerate().filter(|(_, e)| begins(e)).map(|(index, _)| index).collect();
+        let [index] = list[..] else { return Ok(Local::Model) };
+        match self.step(&Action::Click { target: format!("e{}", index + 1), double: false }, Some(&observation)) {
+            Outcome::Done | Outcome::Changed => {
+                let until = Instant::now() + Duration::from_millis(1_500);
+                while Instant::now() < until && !self.stopped() {
+                    let Some(now) = self.look().0 else { break };
+                    // Not every version tells in the field who it is.
+                    let told = now.elements.iter().any(|e| e.role == "Edit" && local::receiver(&e.name).is_some());
+                    if open(&now) || !told {
+                        return Ok(Local::Done(format!("Abri a conversa: {}.", guard::clean(name))));
+                    }
+                    std::thread::sleep(Duration::from_millis(120));
+                }
+                Ok(Local::Model)
+            }
+            other => Ok(self.local(other)),
+        }
+    }
+
     fn on_control(&mut self, patient: bool, find: impl Fn(&Observation) -> Option<usize>, action: impl Fn(String) -> Action) -> Result<Local, Local> {
         let until = Instant::now() + Duration::from_secs(if patient { 8 } else { 0 });
         loop {
@@ -1195,7 +1484,9 @@ impl<'a> Task<'a> {
 
     fn run_with(&mut self, text: &str, mind: &mut dyn Mind) {
         let mut run = Run { eyes: local::visual(text), ..Run::default() };
-        run.hard = run.eyes;
+        run.hard = run.eyes || local::heavy(text);
+        run.path = self.did.is_empty().then(Vec::new);
+        self.around.data = self.data.iter().map(|(name, _)| name.clone()).collect();
         // What was done before the model was needed.
         run.history = self.did.clone();
         let mut text = text.to_string();
@@ -1281,7 +1572,11 @@ impl<'a> Task<'a> {
             if let Some(o) = &observation {
                 let fields = o.elements.iter().take(plan::MAX_CONTROLS).enumerate().filter(|(_, e)| matches!(e.role.as_str(), "Edit" | "ComboBox") && e.name != crate::guard::PROTECTED);
                 for index in fields.map(|(index, _)| index).take(10).collect::<Vec<_>>() {
-                    if let Some(text) = self.desktop.written(o, index).filter(|text| !text.is_empty()) {
+                    if let Some(mut text) = self.desktop.written(o, index).filter(|text| !text.is_empty()) {
+                        // What came from this computer does not leave by the way back.
+                        for (name, value) in &self.data {
+                            text = text.replace(value.as_str(), &format!("{{{{{name}}}}}"));
+                        }
                         self.around.fields.push((index, text));
                     }
                 }
@@ -1403,6 +1698,9 @@ impl<'a> Task<'a> {
             }
             let (whole, changed) = (run.whole && matches!(flow, Flow::Next), run.changed);
             if plan.done && whole && !changed && !self.hear(&mut text) {
+                // An answer has to be thought again; only what was done may be repeated.
+                let answered = text.contains('?') || plan.say.chars().count() > 110 || plan.say.ends_with('?');
+                self.learned = run.path.take().filter(|_| !answered);
                 if plan.say.is_empty() {
                     if let Some(last) = self.did.last().map(|last| last.trim_start_matches("feito: ").to_string()) {
                         self.person.say(&format!("{}.", local::told(&last)));
@@ -1482,7 +1780,25 @@ impl<'a> Task<'a> {
         if let Action::Repeat { target, most } = action {
             return self.repeat(target, *most, run, text);
         }
-        if let Action::ReadText(name) | Action::Search { name, .. } = action {
+        if let Action::Message { target, what } = action {
+            let done = self.message(target, what, run);
+            run.path = None;
+            (run.moved, run.observation) = (true, None);
+            return match done {
+                Ok(()) => {
+                    run.history.push(format!("feito: {what} na mensagem {target}"));
+                    self.did.push(format!("feito: {what} em uma mensagem"));
+                    Flow::Next
+                }
+                Err(why) => {
+                    (run.eyes, run.hard, run.whole) = (true, true, false);
+                    run.history.push(format!("falhou: {what} na mensagem ({why})"));
+                    Flow::Break
+                }
+            };
+        }
+        if let Action::ReadText(name) | Action::Search { name, .. } | Action::Transcribe(name) = action {
+            run.path = None;
             self.person.status(if matches!(action, Action::Search { .. }) { "Procurando na planilha…" } else { "Lendo o documento…" });
             let window = run.observation.as_ref().map(|o| o.window.clone());
             // The text goes to the model: it is a window of the person like any other.
@@ -1490,6 +1806,7 @@ impl<'a> Task<'a> {
                 Some(window) if self.consent && !self.may_send(window) => Err("a pessoa não autorizou".into()),
                 _ => match action {
                     Action::Search { text, .. } => self.desktop.search(window.as_ref(), name, text),
+                    Action::Transcribe(_) => self.desktop.transcribe(name),
                     _ => self.desktop.read_text(window.as_ref(), name),
                 },
             };
@@ -1593,6 +1910,20 @@ impl<'a> Task<'a> {
         };
         let action = aimed.as_ref().unwrap_or(action);
         let element = self.element(action, run.observation.as_ref());
+        if let (Action::Type { .. } | Action::Paste { .. }, Some(index)) = (action, element) {
+            let field = run.observation.as_ref().map(|o| o.elements[index].name.clone()).unwrap_or_default();
+            if let Some(why) = self.stranger(&field, text) {
+                (run.whole, run.path) = (false, None);
+                run.history.push(format!("falhou: escrever ({why}); abra a conversa certa antes"));
+                return Flow::Break;
+            }
+        }
+        let habit = self.habit(action, element.and_then(|i| run.observation.as_ref()?.elements.get(i)), run.observation.as_ref().map(|o| &o.window));
+        match (habit, &mut run.path) {
+            (Some(habit), Some(path)) => path.push(habit),
+            (None, path) if !matches!(action, Action::Wait) => *path = None,
+            _ => {}
+        }
         let what = guard::describe(action, element.and_then(|i| run.observation.as_ref().map(|o| &o.elements[i])), None);
         match self.step(action, run.observation.as_ref()) {
             Outcome::Done => run.history.push(format!("feito: {what}")),
@@ -1605,7 +1936,7 @@ impl<'a> Task<'a> {
                 }
             }
             Outcome::Failed(why) => {
-                run.whole = false;
+                (run.whole, run.path) = (false, None);
                 (run.eyes, run.hard) = (true, true);
                 match self.desktop.yielded() {
                     None => run.history.push(format!("falhou: {what} ({why})")),
@@ -1836,7 +2167,22 @@ impl<'a> Task<'a> {
             },
             _ => None,
         };
-        let action = filled.as_ref().unwrap_or(action);
+        // The model wrote only the name of what is kept here.
+        let own = match action {
+            Action::Type { target, text } if text.contains("{{") => match crate::extras::fill(&self.data, text) {
+                Ok(text) => Some(Action::Type { target: target.clone(), text }),
+                Err(why) => return Outcome::Failed(why),
+            },
+            _ => None,
+        };
+        let hidden = own.is_some().then(|| guard::describe(action, element, window));
+        let action = filled.as_ref().or(own.as_ref()).unwrap_or(action);
+        let before = match (action, index, observation) {
+            (Action::Type { .. }, Some(index), Some(o)) if !guard::is_chat(&o.elements[index].name) && !guard::is_search(&o.elements[index].name) => {
+                Some((o.elements[index].name.clone(), self.desktop.written(o, index).unwrap_or_default()))
+            }
+            _ => None,
+        };
         let mut what = guard::describe(action, element, window);
         // One card for both: the link and the keyboard.
         let keyboard = matches!(action, Action::Paste { .. }) && self.desktop.shares() && self.hands.is_none() && element.is_some_and(|e| guard::is_chat(&e.name));
@@ -1871,7 +2217,8 @@ impl<'a> Task<'a> {
         if !matches!(action, Action::Wait) {
             let end = if result.is_ok() { "feito" } else { "não deu certo" };
             let why = result.as_ref().err().map(|why| format!(" ({why})")).unwrap_or_default();
-            let done = format!("{end}: {}{why}", guard::describe(action, element, window));
+            // What was put from here does not go in the memory nor to the model.
+            let done = format!("{end}: {}{why}", hidden.unwrap_or_else(|| guard::describe(action, element, window)));
             self.did.push(done);
             if let Some(window) = window.filter(|_| result.is_ok()) {
                 self.worked = self.target.clone().or_else(|| self.desktop.windows().into_iter().find(|w| w.title == window.title && w.process.eq_ignore_ascii_case(&window.process)));
@@ -1879,7 +2226,18 @@ impl<'a> Task<'a> {
         }
         match result {
             Ok(changed) => {
-                self.desktop.settle(matches!(action, Action::OpenApp(_) | Action::OpenSite(_) | Action::OpenItem(_) | Action::Document(_) | Action::Sheet { .. }));
+                match action {
+                    Action::CloseTab(_) => self.reverse.push(Reverse::Tab(self.target.clone())),
+                    Action::MoveFiles { .. } | Action::Rename { .. } => self.reverse.push(Reverse::Files),
+                    Action::Type { .. } => {
+                        // An empty field has no text to go back to.
+                        if let (Some((field, before)), Some(place)) = (before.filter(|(_, text)| !text.is_empty()), self.worked.clone()) {
+                            self.reverse.push(Reverse::Text(place, field, before));
+                        }
+                    }
+                    _ => {}
+                }
+                self.desktop.settle(matches!(action, Action::OpenApp(_) | Action::OpenSite(_) | Action::OpenItem(_) | Action::Document(_) | Action::Sheet { .. } | Action::Create { .. }));
                 self.sweep |= matches!(action, Action::OpenSite(_)) || matches!(action, Action::Key(keys) if keys == "f5");
                 if changed { Outcome::Changed } else { Outcome::Done }
             }
@@ -1910,10 +2268,32 @@ impl<'a> Task<'a> {
     fn act(&mut self, action: &Action, observation: Option<&Observation>, index: Option<usize>) -> Result<bool, String> {
         let seen = || observation.ok_or("nenhuma janela na frente");
         match action {
-            Action::Look | Action::Wait | Action::ReadText(_) | Action::Search { .. } | Action::Popup | Action::Rule(_) | Action::Tick { .. } | Action::Repeat { .. } => {}
+            Action::Look
+            | Action::Wait
+            | Action::ReadText(_)
+            | Action::Search { .. }
+            | Action::Transcribe(_)
+            | Action::Message { .. }
+            | Action::Popup
+            | Action::Rule(_)
+            | Action::Tick { .. }
+            | Action::Repeat { .. } => {}
             Action::Document(name) => {
                 self.desktop.document(name)?;
                 return Ok(true);
+            }
+            Action::Pages { files, order } => {
+                let said = self.desktop.pages(files, order)?;
+                self.person.say(&said);
+            }
+            Action::Create { name, text, chart } => {
+                let said = self.desktop.create_sheet(name, text, *chart)?;
+                self.person.say(&said);
+                return Ok(true);
+            }
+            Action::Rename { name, to } => {
+                let said = self.desktop.rename(name, to)?;
+                self.person.say(&said);
             }
             Action::Sheet { name, order } => {
                 let said = self.desktop.sheet(observation.map(|o| &o.window), name, order)?;
@@ -1988,6 +2368,7 @@ impl<'a> Task<'a> {
                 let monitors = self.desktop.monitors();
                 let target = places::find_screen(&local::Screen::Number(*screen), window.monitor, &monitors)?;
                 self.desktop.move_window(&window, target)?;
+                self.reverse.push(Reverse::Window(window));
                 return Ok(true);
             }
             Action::Scroll { down, amount } => {
@@ -2068,6 +2449,7 @@ impl<'a> Task<'a> {
                 let ask = Request { command: Command::Minimize(name.clone()), target: None, behind: true };
                 let window = self.window(name, &ask).map_err(|_| self.which())?;
                 self.desktop.minimize(&window);
+                self.reverse.push(Reverse::Window(window));
             }
             Action::CloseWindow { .. } => {
                 let window = self.closing.take().ok_or("não sei qual janela")?;

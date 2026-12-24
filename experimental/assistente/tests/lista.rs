@@ -1,5 +1,6 @@
 //! Boxes, long lists, rules and pop-ups, with an invented page.
 use assistente::agent::{Answer, Desktop, Hand, Mind, Person, Question, StopSignal, Task};
+use assistente::learn::Step;
 use assistente::places::Window;
 use assistente::plan::Around;
 use ossk_core_types::{AccessibleElement, Observation, Rect, WindowRef};
@@ -14,10 +15,23 @@ struct Page {
     frozen: bool,
     front: &'static str,
     sheets: Vec<String>,
+    typed: Vec<String>,
+    /// What shows up only with the mouse over a message.
+    hidden: Vec<(u32, &'static str, &'static str)>,
 }
 fn window(handle: isize, process: &str) -> Window {
     let bounds = Rect { x: 0, y: 0, width: 800, height: 600 };
-    Window { handle, title: format!("Loja - {process}"), process: process.into(), monitor: 1, minimized: false, maximized: false, covered: false, bounds, profile: None }
+    Window {
+        handle,
+        title: if process == "chat.exe" { "WhatsApp".into() } else { format!("Loja - {process}") },
+        process: process.into(),
+        monitor: 1,
+        minimized: false,
+        maximized: false,
+        covered: false,
+        bounds,
+        profile: None,
+    }
 }
 impl Desktop for Page {
     fn front(&mut self) -> Option<WindowRef> {
@@ -28,14 +42,14 @@ impl Desktop for Page {
         Ok(WindowRef { id: w.process.clone(), title: w.title.clone(), process: w.process.clone() })
     }
     fn windows(&mut self) -> Vec<Window> {
-        vec![window(1, "claude.exe"), window(2, "chrome.exe")]
+        vec![window(1, "claude.exe"), window(2, "chrome.exe"), window(3, "chat.exe")]
     }
     fn observe(&mut self, window: &WindowRef) -> Result<Observation, String> {
         let element = |(at, (id, role, name)): (usize, &(u32, &str, &str))| AccessibleElement {
             id: id.to_string(),
             role: (*role).into(),
             name: (*name).into(),
-            bounds: if *role == "Document" { Rect { x: 0, y: 0, width: 800, height: 600 } } else { Rect { x: 0, y: at as i32 * 30, width: 90, height: 20 } },
+            bounds: if *role == "Document" { Rect { x: 0, y: 0, width: 800, height: 600 } } else { Rect { x: 0, y: if *id == 50 { 35 } else { at as i32 * 30 }, width: 90, height: 20 } },
         };
         Ok(Observation { id: "o".into(), window: window.clone(), elements: self.list.iter().enumerate().map(element).collect(), capabilities: vec![] })
     }
@@ -73,7 +87,27 @@ impl Desktop for Page {
         self.sheets.push(format!("rolar {}", w.process));
         Ok(())
     }
-    fn quietly(&mut self, o: &Observation, index: usize, _: Option<&str>) -> Result<(), Hand> {
+    fn hover(&mut self, _: &Observation, _: usize) -> Result<(), String> {
+        let new: Vec<_> = self.hidden.iter().filter(|new| new.0 < 60 && !self.list.contains(new)).copied().collect();
+        self.list.extend(new);
+        Ok(())
+    }
+    fn restore(&mut self, w: &Window) -> Result<(), String> {
+        self.sheets.push(format!("voltar {}", w.process));
+        Ok(())
+    }
+    fn write_behind(&mut self, _: &Observation, _: usize, text: &str) -> Result<(), Hand> {
+        self.typed.push(text.into());
+        Ok(())
+    }
+    fn written(&mut self, _: &Observation, _: usize) -> Option<String> {
+        self.typed.last().cloned()
+    }
+    fn quietly(&mut self, o: &Observation, index: usize, text: Option<&str>) -> Result<(), Hand> {
+        if let Some(text) = text {
+            self.typed.push(text.into());
+            return Ok(());
+        }
         let id: u32 = o.elements[index].id.parse().unwrap();
         self.clicked.push(id);
         if self.frozen {
@@ -82,6 +116,13 @@ impl Desktop for Page {
         match o.elements[index].role.as_str() {
             "CheckBox" if self.chosen.contains(&id) => self.chosen.retain(|other| *other != id),
             "CheckBox" => self.chosen.push(id),
+            // A conversation opens, and the field says whose it is.
+            "ListItem" => self.list.iter_mut().filter(|(.., name)| name.starts_with("Digite")).for_each(|(.., name)| *name = "Digite uma mensagem para Marina"),
+            "Button" if o.elements[index].name == "Reagir" => {
+                let new: Vec<_> = self.hidden.iter().filter(|new| new.0 >= 60).copied().collect();
+                self.list.extend(new);
+            }
+            "Hyperlink" => {}
             _ => self.list.retain(|(other, ..)| *other != id),
         }
         Ok(())
@@ -208,4 +249,88 @@ fn a_sheet_is_searched_and_copied_without_the_screen() {
     let (person, prompts) = run(&mut page, "ache a Marlene do Curral do Mato e me dê uma planilha só dela", "", &answers);
     assert!(prompts[1].contains("1 linha em Imoveis.csv: curral|marlene"));
     assert_eq!((page.sheets, person.said.contains(&"Criei a cópia.".to_string())), (vec!["Imoveis.csv: filtrar=marlene".to_string()], true));
+}
+
+#[test]
+fn what_worked_once_runs_without_the_model_and_falls_back() {
+    let list = vec![(1, "Document", "Site"), (2, "Hyperlink", "SiteVB"), (3, "Button", "Enviar"), (4, "Edit", "Nome")];
+    let mut page = Page { list: list.clone(), ..Page::default() };
+    let (mut person, stop) = (Someone::default(), StopSignal::default());
+    let mut mind = Script(vec![plan(r#"{"tipo":"clicar","alvo":"e2"},{"tipo":"rolar","direcao":"baixo","quantidade":2}"#, true)], vec![]);
+    let mut task = Task::new(&mut page, &mut person, &stop, 0, false);
+    task.run("vá na parte de saúde do portal", Some(&mut mind));
+    let steps = task.learned.take().unwrap();
+    assert_eq!(steps, [Step::Click("Hyperlink".into(), "SiteVB".into(), "chrome.exe".into()), Step::Scroll(true, 2)]);
+    let mut again = Task::new(&mut page, &mut person, &stop, 0, false);
+    again.known = Some(steps.clone());
+    again.run("vá na parte de saúde do portal", None);
+    assert!(!again.unlearned && again.calls == 0);
+    assert_eq!((page.clicked.len(), person.said.last().unwrap().as_str()), (2, "Rolei para baixo."));
+    // The page changed: the model does it, and what was learned goes away.
+    page.list.remove(1);
+    let mut mind = Script(vec![plan("", true)], vec![]);
+    let mut other = Task::new(&mut page, &mut person, &stop, 0, false);
+    other.known = Some(steps);
+    other.run("vá na parte de saúde do portal", Some(&mut mind));
+    assert!(other.unlearned && !mind.1.is_empty());
+    // Sending and writing are never repeated by themselves.
+    for step in [r#"{"tipo":"clicar","alvo":"e3"}"#, r#"{"tipo":"digitar","alvo":"e4","texto":"oi"}"#] {
+        let mut page = Page { list: list.clone(), ..Page::default() };
+        let mut task = Task::new(&mut page, &mut person, &stop, 0, false);
+        task.run("faça o que falta nessa tela do portal", Some(&mut Script(vec![plan(step, true), plan("", true)], vec![])));
+        assert!(task.learned.is_none(), "{step}");
+    }
+}
+
+#[test]
+fn opens_a_conversation_by_name_and_does_not_write_in_another() {
+    let list = vec![(1, "ListItem", "Marina 13:40 Oi, tudo bem?"), (2, "ListItem", "Vitrine Azul 12:00"), (3, "Edit", "Digite uma mensagem para Caio")];
+    let mut page = Page { list: list.clone(), ..Page::default() };
+    let (person, prompts) = run(&mut page, "abra a conversa com a Marina", "", &[plan("", true)]);
+    assert_eq!((page.clicked, prompts.len(), person.said.last().unwrap().as_str()), (vec![1], 0, "Abri a conversa: marina."));
+    let mut page = Page { list, ..Page::default() };
+    let step = plan(r#"{"tipo":"digitar","alvo":"e3","texto":"chego já"}"#, true);
+    let (_, prompts) = run(&mut page, "escreva que chego já na conversa com a Marina", "", &[step, plan("", true)]);
+    assert!(page.typed.is_empty() && prompts[1].contains("a conversa aberta é de caio"), "{prompts:?}");
+}
+
+#[test]
+fn reacts_to_the_message_that_was_meant() {
+    let list = vec![(1, "Text", "Conversa"), (2, "ListItem", "Marina: já cheguei 13:48"), (3, "Edit", "Digite uma mensagem")];
+    let hidden = vec![(50, "Button", "Reagir"), (60, "Button", "👍"), (61, "Button", "❤\u{fe0f}")];
+    let mut page = Page { list: list.clone(), hidden, ..Page::default() };
+    let step = plan(r#"{"tipo":"mensagem","alvo":"e2","texto":"reagir:❤️"}"#, true);
+    run(&mut page, "reaja com coração na mensagem dela", "", std::slice::from_ref(&step));
+    assert_eq!(page.clicked, [50, 61]);
+    let mut page = Page { list, ..Page::default() };
+    let (_, prompts) = run(&mut page, "reaja com coração na mensagem dela", "", &[step, plan("", true)]);
+    assert!(page.clicked.is_empty() && prompts[1].contains("não apareceram"));
+}
+
+#[test]
+fn data_of_the_person_never_goes_to_the_model() {
+    let mut page = Page { list: vec![(1, "Edit", "Telefone")], ..Page::default() };
+    let (mut person, stop) = (Someone::default(), StopSignal::default());
+    let step = |field: &str| plan(&format!(r#"{{"tipo":"digitar","alvo":"e1","texto":"{{{{{field}}}}}"}}"#), false);
+    let mut mind = Script(vec![step("telefone"), step("email"), plan("", true)], vec![]);
+    let mut task = Task::new(&mut page, &mut person, &stop, 0, false);
+    task.data = vec![("telefone".into(), "77 98888-1234".into())];
+    task.run("preencha o formulário com os meus dados", Some(&mut mind));
+    assert!(task.did.iter().all(|line| !line.contains("98888")));
+    assert_eq!(page.typed, ["77 98888-1234"]);
+    assert!(mind.1.iter().all(|prompt| !prompt.contains("98888")) && mind.1[1].contains("{{telefone}}") && mind.1[2].contains("não tenho o dado"));
+}
+
+#[test]
+fn goes_back_from_the_last_thing() {
+    let mut page = Page { list: vec![(1, "Edit", "Nome")], typed: vec!["Ana".into()], ..Page::default() };
+    let (mut person, stop) = (Someone::default(), StopSignal::default());
+    let mut task = Task::new(&mut page, &mut person, &stop, 0, false);
+    task.run("minimize o chrome", None);
+    task.run("faça a troca do nome da ficha", Some(&mut Script(vec![plan(r#"{"tipo":"digitar","alvo":"e1","texto":"Bia"}"#, true)], vec![])));
+    task.target = None;
+    task.run("desfaça", None);
+    task.run("desfaça", None);
+    assert!(task.reverse.is_empty());
+    assert_eq!((page.typed, page.sheets), (vec!["Ana".to_string(), "Bia".into(), "Ana".into()], vec!["voltar chrome.exe".to_string()]));
 }

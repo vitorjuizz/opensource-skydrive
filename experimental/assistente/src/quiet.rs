@@ -119,6 +119,31 @@ impl Quiet {
         }
     }
 
+    /// The name of what is in a point, or of what has it inside. Never of a password.
+    pub fn name_at(&self, x: i32, y: i32) -> Option<String> {
+        // SAFETY: only reads.
+        unsafe {
+            let mut at = self.client.ElementFromPoint(POINT { x, y }).ok();
+            let walker = self.client.ControlViewWalker().ok()?;
+            for _ in 0..4 {
+                let element = at.take()?;
+                if element.CurrentIsPassword().is_ok_and(|yes| yes.as_bool()) {
+                    return None;
+                }
+                let name = String::from_utf16_lossy(&element.CurrentName().ok()?);
+                let kind = element.CurrentControlType().ok()?;
+                if kind == UIA_WindowControlTypeId || kind == UIA_DocumentControlTypeId || kind == UIA_PaneControlTypeId {
+                    return None;
+                }
+                if (1..=60).contains(&name.trim().chars().count()) {
+                    return Some(name.trim().into());
+                }
+                at = walker.GetParentElement(&element).ok();
+            }
+            None
+        }
+    }
+
     fn root(&self, window: HWND) -> Result<IUIAutomationElement, String> {
         // SAFETY: a handle that is no longer a window makes the call fail.
         unsafe { self.client.ElementFromHandle(window) }.map_err(|_| "a janela fechou".into())

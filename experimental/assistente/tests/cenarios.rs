@@ -187,6 +187,27 @@ impl Drop for Typist {
     }
 }
 
+fn pdf(path: &Path, words: &str) {
+    let stream = format!("BT /F1 12 Tf 50 700 Td ({words}) Tj ET");
+    let parts = [
+        "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>".into(),
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>".into(),
+        format!("<</Length {}>>stream\n{stream}\nendstream", stream.len()),
+        "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>".into(),
+    ];
+    let (mut out, mut places) = (String::from("%PDF-1.4\n"), Vec::new());
+    for (index, part) in parts.iter().enumerate() {
+        places.push(out.len());
+        out.push_str(&format!("{} 0 obj\n{part}\nendobj\n", index + 1));
+    }
+    let start = out.len();
+    out.push_str("xref\n0 6\n0000000000 65535 f \n");
+    places.iter().for_each(|place| out.push_str(&format!("{place:010} 00000 n \n")));
+    out.push_str(&format!("trailer<</Size 6/Root 1 0 R>>\nstartxref\n{start}\n%%EOF"));
+    std::fs::write(path, out).unwrap();
+}
+
 struct Report(Vec<String>);
 impl Report {
     fn check(&mut self, name: &str, ok: bool, detail: impl std::fmt::Display) {
@@ -637,6 +658,45 @@ fn works_while_the_person_types() {
     let copy = downloads.join("Imoveis_teste organizada.xlsx");
     report.check("cria a cópia organizada", copy.is_file() && answer.contains("2 linhas e 3 colunas, 1 destacadas"), &answer);
     let _ = Command::new("taskkill").args(["/F", "/IM", "OpenWith.exe"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+
+    println!("\n16. Atalhos aprendidos, dados, horários, PDF, histórico e relatório");
+    let calls = || std::fs::read_to_string(&model).unwrap_or_default().lines().count();
+    app.ask("use o perfil Trabalho");
+    app.ask("teste: rolar=cima");
+    let before = calls();
+    let answer = app.ask("teste: rolar=cima");
+    report.check("repete sem chamar a IA", calls() == before, format!("{answer} {} chamadas", calls() - before));
+    app.say("guarde meu telefone: 77 90000-1234");
+    app.say("quando eu falar sobe tudo é role para cima");
+    wait(400);
+    report.check("guarda dado e apelido", app.text(LOG).contains("role para cima"), app.text(LOG));
+    let before = calls();
+    let answer = app.ask("sobe tudo");
+    report.check("o apelido vale sem IA", calls() == before && answer.contains("Pronto"), &answer);
+    app.say("daqui a 1 minuto me lembre de beber água");
+    for (name, words) in [("ossk um.pdf", "um"), ("ossk dois.pdf", "dois")] {
+        pdf(&downloads.join(name), words);
+    }
+    let answer = app.ask("teste: pdf=ossk um.pdf|ossk dois.pdf=juntar");
+    report.check("junta PDFs", downloads.join("ossk um e outros.pdf").is_file(), &answer);
+    let answer = app.ask("teste: criar_planilha=Precos teste=Loja\\tPreco\\nA\\t10");
+    let documents = assistente::files::known().into_iter().find(|(name, _)| *name == "documentos").unwrap().1;
+    report.check("cria planilha nova", documents.join("Precos teste.xlsx").is_file(), &answer);
+    let _ = Command::new("taskkill").args(["/F", "/IM", "OpenWith.exe"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let history = local.join("OSSK Assistente").join("historico");
+    let kept = std::fs::read_dir(&history).map(|list| list.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>()).unwrap_or_default();
+    let text = kept.iter().find(|name| name.ends_with(".txt")).map(|name| std::fs::read_to_string(history.join(name)).unwrap()).unwrap_or_default();
+    report.check("guarda o histórico com imagem", kept.iter().any(|name| name.ends_with(".jpg")) && text.contains("sobe tudo"), format!("{kept:?}"));
+    app.say("gere o relatório de falha");
+    let found =
+        || std::fs::read_dir(&downloads).unwrap().flatten().find(|entry| entry.file_name().to_string_lossy().starts_with("Relatorio-OSSK")).map(|entry| std::fs::read_to_string(entry.path()).unwrap());
+    let text = until(4, found).unwrap_or_default();
+    report.check("gera o relatório", text.contains("Assistente OSSK 1.") && text.contains("CONVERSA"), &text);
+    app.say("só obedeça quando eu disser jarvis");
+    wait(300);
+    report.check("palavra de ativação", app.text(LOG).contains("só obedeço"), app.text(LOG));
+    app.say("desligue a palavra de ativação");
+    report.check("lembra na hora", until(75, || app.text(LOG).contains("Lembrete: beber água").then_some(())).is_some(), app.text(LOG));
 
     println!("\nmedidas:\n{}", std::fs::read_to_string(local.join("OSSK Assistente").join("medidas.csv")).unwrap_or_default());
     drop((app, typist));

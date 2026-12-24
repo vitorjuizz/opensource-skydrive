@@ -31,8 +31,12 @@ pub fn find_any(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
 
 /// The last document that arrived in the folder.
 pub fn newest(folder: &Path) -> Option<PathBuf> {
+    newest_among(folder, &DOCUMENTS)
+}
+
+pub fn newest_among(folder: &Path, kinds: &[&str]) -> Option<PathBuf> {
     let time = |path: &PathBuf| path.metadata().and_then(|data| data.modified().map(|changed| data.created().map_or(changed, |made| made.max(changed)))).ok();
-    std::fs::read_dir(folder).ok()?.flatten().map(|entry| entry.path()).filter(|path| path.is_file() && is_document(path)).max_by_key(time)
+    std::fs::read_dir(folder).ok()?.flatten().map(|entry| entry.path()).filter(|path| path.is_file() && kinds.contains(&kind(path).as_str())).max_by_key(time)
 }
 
 pub fn find_among(name: &str, folders: &[PathBuf], kinds: &[&str]) -> Option<PathBuf> {

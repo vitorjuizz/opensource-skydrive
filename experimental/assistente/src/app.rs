@@ -1,15 +1,19 @@
 use assistente::agent::{self, Answer, Mind, Person, Question, Task};
 use assistente::brain::{self, Kind, Relay};
 use assistente::desk;
+use assistente::diary;
 use assistente::draw::{self, Canvas, area};
+use assistente::extras::{self, Clock, Extra, Kept, When};
 use assistente::eyes::{self, Apps, Computer, FRONT, Stage};
 use assistente::free;
 use assistente::gemini;
 use assistente::grants::Store;
 use assistente::hands::{self, STOP};
+use assistente::learn::{self, Habits};
 use assistente::local::{self, Command, Reading};
 use assistente::look::{self, ButtonText, CardText, EDGE, Face, Look, Mode, POINTER, Part, Theme};
 use assistente::memory::{self, Memory};
+use assistente::phone::{self, Call, Line};
 use assistente::places::{self, Found, Window};
 use assistente::plan::Around;
 use assistente::reader::{self, Order};
@@ -117,6 +121,9 @@ enum ToWindow {
     Wipe,
     Title(String),
     Rule(String),
+    Phone(Call),
+    /// The name of what the person clicked, for the routine that is being recorded.
+    Watched(String),
     /// A message is ready and was not sent.
     Drafted(bool),
 }
@@ -129,6 +136,8 @@ struct Errand {
     kind: Kind,
     careful: bool,
     instructions: String,
+    /// Data of the person, that only fills fields here.
+    data: Vec<(String, String)>,
     /// When the person ended the request.
     asked: Instant,
 }
@@ -238,6 +247,21 @@ struct State {
     /// "Desça", and when it was said: "para" may be the rest of it.
     moved: Option<(String, Instant)>,
     drafted: bool,
+    /// Words, names, data and hours of the person.
+    kept: Kept,
+    /// Called by the name: it goes on hearing until then.
+    called: Option<Instant>,
+    /// What waits for the task that runs now.
+    queue: Vec<String>,
+    /// When the clock was last seen, and the last file that was downloaded.
+    minute: Instant,
+    latest: Option<PathBuf>,
+    /// The phone that is paired, and what turns it off.
+    phone: Option<(Line, Arc<AtomicBool>)>,
+    /// The last request came from there: the answer goes there too.
+    by_phone: bool,
+    /// The last click that is already in the routine.
+    watching: Option<Instant>,
     tour: Option<(usize, Instant)>,
     lesson_until: Option<Instant>,
     last: String,
@@ -370,6 +394,9 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
     let mut mind: Option<Relay> = None;
     let mut chosen = None;
     let mut memory = Memory::open(&folder.join("memoria.dat"));
+    let mut habits = Habits::open(&folder.join("habitos.dat"));
+    let mut reverse = Vec::new();
+    diary::clean(&folder);
     let mut earlier: Option<(Window, Instant)> = None;
     let mut front_then = None;
     let mut doubt = None;
@@ -381,9 +408,11 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
     }
     for errand in errands {
         let mut next = Some((errand.text, errand.heard));
+        let mut done = Vec::new();
         while let Some((text, heard)) = next.take() {
             if memory::forgets(&text) {
                 memory.clear();
+                habits.clear();
                 earlier = None;
                 tell(ToWindow::Say("Esqueci a conversa.".into()));
                 continue;
@@ -402,13 +431,21 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
             task.earlier = earlier.as_ref().filter(|(_, since)| since.elapsed() < Duration::from_secs(900)).map(|(window, _)| window.clone());
             task.same_front = front_then == Some(FRONT.load(Ordering::Relaxed));
             task.draft = draft.take().filter(|(_, since)| since.elapsed() < Duration::from_secs(600)).map(|(draft, _)| draft);
+            (task.data, task.reverse) = (errand.data.clone(), std::mem::take(&mut reverse));
+            habits.next(&text);
+            task.known = learn::steady(&text).then(|| habits.steps(&text)).flatten();
             task.run(&text, mind.as_mut().map(|mind| mind as &mut dyn Mind));
             if task.stay {
                 place = task.target.take().map(|window| (window, Instant::now()));
             }
+            let seen = task.worked.clone();
             if let Some(window) = task.worked.take() {
                 earlier = Some((window, Instant::now()));
             }
+            reverse = std::mem::take(&mut task.reverse);
+            let extra = reverse.len().saturating_sub(20);
+            reverse.drain(..extra);
+            let (unlearned, learned) = (task.unlearned, task.learned.take());
             front_then = Some(FRONT.load(Ordering::Relaxed));
             let did = std::mem::take(&mut task.did);
             let (calls, acted, stopped, spent) = (task.calls, task.acted, STOP.now() != errand.started, task.spent);
@@ -424,6 +461,13 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
                 mind.rest();
             }
             memory.add(&text, &did, &person.said);
+            if unlearned {
+                habits.drop_used();
+            }
+            if let Some(steps) = learned.filter(|_| !stopped) {
+                habits.learned(&text, steps);
+            }
+            done.push((text.clone(), did, person.said.clone(), seen));
             // Said when the task was already ending.
             let more = person.news();
             if STOP.now() == errand.started && !more.is_empty() {
@@ -431,6 +475,9 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
             }
         }
         tell(ToWindow::Busy(false));
+        for (text, did, said, seen) in done {
+            diary::keep(&folder, &text, &did, &said, seen.as_ref());
+        }
     }
 }
 
@@ -630,6 +677,14 @@ pub fn run() {
             half: None,
             moved: None,
             drafted: false,
+            kept: Kept::open(&folder.join("meus.dat")),
+            called: None,
+            queue: Vec::new(),
+            minute: Instant::now(),
+            latest: None,
+            phone: None,
+            by_phone: false,
+            watching: None,
             tour: None,
             lesson_until: None,
             last: String::new(),
@@ -669,6 +724,9 @@ pub fn run() {
         raise(bar);
         if with(|state| state.want_mic) == Some(true) {
             set_mic(true);
+        }
+        if let Some(line) = Line::open(&data_folder()) {
+            pick_up(line, String::new());
         }
 
         let mut event = MSG::default();
@@ -1123,6 +1181,274 @@ fn is_busy() -> bool {
 }
 
 /// Everything that is asked passes here. `true` when it is already solved.
+/// What was heard, with the names of the person. `None` when it was not for the assistant.
+fn understood(event: Hear, answering: bool) -> Option<Hear> {
+    let (text, paused) = match &event {
+        Hear::Words(text, paused) => (text.clone(), Some(*paused)),
+        Hear::Sentence(text) => (text.clone(), None),
+        _ => return Some(event),
+    };
+    let make = |text: String| paused.map_or_else(|| Hear::Sentence(text.clone()), |paused| Hear::Words(text.clone(), paused));
+    with(|state| {
+        let text = state.kept.heard(&text);
+        let open = answering || state.asking || state.called.is_some_and(|until| Instant::now() < until) || local::parse(&text) == Some(Command::Stop);
+        if open || state.kept.wake.is_empty() {
+            return Some(make(text));
+        }
+        let rest = state.kept.called(&text)?;
+        if paused.is_none() {
+            // "Jarvis" alone: the request comes next.
+            state.called = Some(Instant::now() + Duration::from_secs(12));
+        }
+        (!rest.is_empty()).then(|| make(rest))
+    })
+    .flatten()
+}
+
+fn clock() -> Clock {
+    // SAFETY: only reads the clock.
+    let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_secs());
+    Clock { now: seconds, day: now.wDayOfWeek.into(), minute: u32::from(now.wHour) * 60 + u32::from(now.wMinute) }
+}
+
+fn downloads() -> Option<PathBuf> {
+    assistente::files::known().into_iter().find(|(name, _)| *name == "downloads").map(|(_, path)| path)
+}
+
+/// Once each few seconds: what was marked for now, and what was just downloaded.
+fn look_at_clock() {
+    if with(|state| state.minute.elapsed() < Duration::from_secs(3)) != Some(false) {
+        return;
+    }
+    let waits = with(|state| {
+        state.minute = Instant::now();
+        state.kept.errands.iter().any(|errand| errand.when == When::Download)
+    });
+    let newest = if waits == Some(true) { downloads().and_then(|folder| assistente::papers::newest(&folder)) } else { None };
+    let next = with(|state| {
+        let new = newest.is_some() && state.latest.is_some() && newest != state.latest;
+        if newest.is_some() {
+            state.latest = newest;
+        }
+        let list = state.kept.due(clock(), new);
+        state.queue.extend(list);
+        if state.busy || state.teaching || state.card.is_some() || state.queue.is_empty() { None } else { Some(state.queue.remove(0)) }
+    })
+    .flatten();
+    let Some(text) = next else { return };
+    if let Some(what) = extras::reminder(&text) {
+        return say(&format!("Lembrete: {what}."));
+    }
+    log(&format!("Na hora marcada: {text}"));
+    begin(&text, false);
+}
+
+/// The clicks of the person become steps of the routine.
+fn watch_clicks() {
+    let Some((age, x, y)) = hands::last_click() else { return };
+    let new = with(|state| {
+        let last = state.watching.filter(|_| state.teaching)?;
+        let at = Instant::now().checked_sub(age)?;
+        if at <= last + Duration::from_millis(30) {
+            return None;
+        }
+        state.watching = Some(at);
+        Some(state.tell.clone())
+    })
+    .flatten();
+    let Some(tell) = new else { return };
+    let mut owner = 0;
+    // SAFETY: only reads who owns the window.
+    unsafe { GetWindowThreadProcessId(hands::window_at(x, y), Some(&raw mut owner)) };
+    if owner == std::process::id() {
+        return;
+    }
+    std::thread::spawn(move || {
+        // SAFETY: prepares COM for this thread, which ends here.
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        if let Some(name) = assistente::quiet::Quiet::new().ok().and_then(|quiet| quiet.name_at(x, y)) {
+            let _ = tell.send(ToWindow::Watched(name));
+        }
+    });
+}
+
+/// What the person set by voice or by writing.
+fn apply(extra: Extra) {
+    if let Some(said) = with(|state| state.kept.apply(&extra)).flatten() {
+        return say(&said);
+    }
+    let folder = data_folder();
+    match extra {
+        Extra::Watch(name) => {
+            begin_lesson(&name);
+            with(|state| state.watching = Some(Instant::now()));
+            say("Pode clicar: cada clique vira um passo. O que você digitar não é gravado. \"Desfazer\" tira o último e \"pronto\" salva.");
+        }
+        Extra::Report => say(&match write_report() {
+            Some(name) => format!("Salvei {name} em Downloads. Confira antes de enviar."),
+            None => "Não consegui salvar o relatório.".into(),
+        }),
+        Extra::History => {
+            let place = folder.join("historico");
+            if !place.is_dir() {
+                return say("O histórico ainda está vazio.");
+            }
+            open_with_explorer(&place);
+            say("Abri o histórico dos últimos 7 dias. Para apagar, diga \"apague o histórico\".");
+        }
+        Extra::NoHistory => {
+            let _ = std::fs::remove_dir_all(folder.join("historico"));
+            say("Apaguei o histórico.");
+        }
+        Extra::Update => update(),
+        Extra::Phone => connect_phone(),
+        Extra::NoPhone => {
+            if let Some((_, on)) = with(|state| state.phone.take()).flatten() {
+                on.store(false, Ordering::Relaxed);
+            }
+            phone::forget(&folder);
+            say("Desconectei o celular e apaguei a chave.");
+        }
+        _ => {}
+    }
+}
+
+fn open_with_explorer(path: &Path) {
+    let explorer = std::env::var_os("SYSTEMROOT").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into()).join("explorer.exe");
+    let _ = std::process::Command::new(explorer).arg(path).spawn();
+}
+
+/// What helps to find a failure. No keys, and long numbers are hidden.
+fn write_report() -> Option<String> {
+    let folder = data_folder();
+    let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap_or_default();
+    let times = read("medidas.csv");
+    let lines: Vec<&str> = times.lines().collect();
+    let last = lines[lines.len().saturating_sub(80)..].join("\r\n");
+    let time = clock();
+    let text = format!(
+        "Assistente OSSK {}\r\n\r\nPREFERÊNCIAS\r\n{}\r\nTEMPOS (ms_ate_agir;chamadas_ia;fim;ms_total;ms_lendo;ms_ia)\r\n{last}\r\n\r\nCONVERSA\r\n{}\r\n",
+        env!("CARGO_PKG_VERSION"),
+        read("preferencias.txt"),
+        local::masked(&text_of(LOG).replace("\r\n", " \r\n "))
+    );
+    let name = format!("Relatorio-OSSK-{:02}h{:02}-{}.txt", time.minute / 60, time.minute % 60, time.now % 10_000);
+    std::fs::write(downloads()?.join(&name), format!("\u{feff}{text}")).ok()?;
+    Some(name)
+}
+
+/// A newer installer that the person already downloaded.
+fn update() {
+    let version = |name: &str| {
+        let numbers = name.strip_prefix("Assistente-OSSK-Instalador-")?.strip_suffix(".exe")?;
+        let parts: Vec<u32> = numbers.split('.').map(|part| part.parse().ok()).collect::<Option<_>>()?;
+        (parts.len() == 3).then_some(parts)
+    };
+    let mine = version(&format!("Assistente-OSSK-Instalador-{}.exe", env!("CARGO_PKG_VERSION")));
+    let best = downloads()
+        .and_then(|folder| std::fs::read_dir(folder).ok())
+        .and_then(|list| list.flatten().filter_map(|entry| Some((version(entry.file_name().to_str()?)?, entry.path()))).max())
+        .filter(|(new, _)| Some(new) > mine.as_ref());
+    let Some((_, path)) = best else {
+        return say(&format!("Você já usa a versão {}, a mais nova que achei em Downloads.", env!("CARGO_PKG_VERSION")));
+    };
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string();
+    let panel = with(|state| state.panel);
+    if message(
+        panel,
+        &format!("Instalar {name}, que está em Downloads?\n\nSó aceite se foi você quem baixou. O assistente fecha e abre de novo na versão nova."),
+        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+    ) == IDYES
+        && std::process::Command::new(&path).spawn().is_err()
+    {
+        say("O instalador não abriu.");
+    }
+}
+
+fn connect_phone() {
+    if with(|state| state.phone.is_some()) == Some(true) {
+        return say("O celular já está conectado. Para trocar, diga \"desconecte o celular\".");
+    }
+    let Some(line) = assistente::clip::read().ok().flatten().and_then(|text| Line::new(&text)) else {
+        return say("No Telegram do celular, abra @BotFather, mande /newbot e siga os passos. Copie neste computador a chave que ele der e diga de novo \"conecte o celular\".");
+    };
+    let text =
+        "Os pedidos e as respostas vão passar pelo Telegram, e quem tiver o seu celular desbloqueado poderá comandar este computador. Pagamento continua pedindo o seu clique aqui.\n\nConectar?";
+    if message(with(|state| state.panel), text, MB_YESNO | MB_ICONQUESTION) != IDYES {
+        return;
+    }
+    let _ = assistente::clip::write("");
+    let code = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.subsec_nanos() / 100 % 900_000) + 100_000;
+    say(&format!("Mande {code} para o seu bot no Telegram."));
+    pick_up(line, code.to_string());
+}
+
+/// Begins to hear the phone.
+fn pick_up(line: Line, code: String) {
+    let on = Arc::new(AtomicBool::new(true));
+    let Some(window) = with(|state| {
+        state.phone = Some((line.clone(), on.clone()));
+        state.tell.clone()
+    }) else {
+        return;
+    };
+    let (tell, calls) = channel();
+    std::thread::spawn(move || phone::listen(line, &data_folder(), &code, &on, &tell));
+    std::thread::spawn(move || calls.into_iter().for_each(|call| drop(window.send(ToWindow::Phone(call)))));
+}
+
+fn ring(call: Call) {
+    match call {
+        Call::Paired(name) => {
+            // The chat is known now.
+            let line = Line::open(&data_folder());
+            with(|state| {
+                if let (Some(phone), Some(line)) = (&mut state.phone, line) {
+                    phone.0 = line;
+                }
+            });
+            say(&format!("Celular de {name} conectado."));
+        }
+        Call::Failed(why) => {
+            with(|state| state.phone = None);
+            say(&format!("O celular não conectou: {why}."));
+        }
+        Call::Text(text) => {
+            log(&format!("Você (celular): {text}"));
+            let Some((line, folder)) = with(|state| Some((state.phone.as_ref()?.0.clone(), state.folder.clone()))).flatten() else { return };
+            if matches!(normalize(&text).as_str(), "print" | "tela" | "mostre a tela" | "tire um print") {
+                let front = FRONT.load(Ordering::Relaxed);
+                std::thread::spawn(move || {
+                    let window = HWND(front as *mut c_void);
+                    let file = std::env::temp_dir().join("ossk-celular.jpg");
+                    let private = diary::private(window);
+                    let sent = if private {
+                        Err("a janela da frente é de banco ou senha".into())
+                    } else {
+                        assistente::sight::take(window, &file).ok_or("não consegui ver a janela".to_string()).and_then(|_| phone::picture(&line, &folder, &file))
+                    };
+                    let _ = std::fs::remove_file(&file);
+                    if let Err(why) = sent {
+                        let _ = phone::send(&line, &folder, &format!("Não mandei a imagem: {why}."));
+                    }
+                });
+                return;
+            }
+            let busy = is_working();
+            let text = with(|state| state.kept.meant(&text)).unwrap_or(text);
+            if local::parse(&text) == Some(Command::Stop) {
+                stop();
+            } else {
+                with(|state| state.by_phone = true);
+                if !route(&text) {
+                    if busy { add_news(text) } else { submit(text, false, Instant::now()) }
+                }
+            }
+        }
+    }
+}
+
 /// `false` when there is no more room.
 fn keep_rule(text: &str) -> bool {
     let text = text.replace([';', '\n', '\r'], ",");
@@ -1188,6 +1514,10 @@ fn route(text: &str) -> bool {
             return true;
         }
     }
+    if let Some(extra) = extras::parse(text, clock()) {
+        apply(extra);
+        return true;
+    }
     if let Some(rule) = local::rule(text) {
         teach_rule(rule);
         return true;
@@ -1239,7 +1569,7 @@ fn submit(text: String, heard: bool, asked: Instant) {
         state.tour = None;
         let kind = KINDS[state.plan];
         state.leaves = state.leaves.map(|_| Instant::now() + Duration::from_secs(1));
-        state.busy = state.errands.send(Errand { text, heard, started: STOP.now(), kind, careful: state.careful, instructions, asked }).is_ok();
+        state.busy = state.errands.send(Errand { text, heard, started: STOP.now(), kind, careful: state.careful, instructions, data: state.kept.data.clone(), asked }).is_ok();
         let _ = state.voice.send(String::new());
         state.answer_until = Some(Instant::now());
     });
@@ -1259,6 +1589,11 @@ fn send_from(id: i32) {
         close_entry();
     }
     log(&format!("Você: {text}"));
+    let text = with(|state| {
+        state.by_phone = false;
+        state.kept.meant(&text)
+    })
+    .unwrap_or(text);
     if local::parse(&text) == Some(Command::Stop) && with(|state| state.teaching) == Some(false) {
         return stop();
     }
@@ -1413,6 +1748,7 @@ fn refuses(text: &str) -> bool {
 fn hear(event: Hear) {
     let Some((busy, card, reading, teaching)) = with(|state| (state.busy, state.card.is_some(), !state.reading.is_empty(), state.teaching)) else { return };
     let active = busy || reading;
+    let Some(event) = understood(event, card || teaching) else { return };
     // The rest of a sentence that stopped in the middle.
     let event = match event {
         Hear::Words(text, paused) => {
@@ -1509,7 +1845,10 @@ fn hear(event: Hear) {
             if local::revokes(&text) {
                 return allow_all(false);
             }
-            let known = teaching || with(|state| state.book.lock().is_ok_and(|book| book.find(&text).is_some())) == Some(true) || with(|state| state.asking) == Some(true);
+            let known = teaching
+                || with(|state| state.book.lock().is_ok_and(|book| book.find(&text).is_some())) == Some(true)
+                || with(|state| state.asking) == Some(true)
+                || with(|state| state.kept.meant(&text) != text) == Some(true);
             if local::for_another(&text) {
                 return;
             }
@@ -1618,6 +1957,12 @@ fn give_up_waiting() {
 
 /// A request of the voice, from the moment the voice ended.
 fn begin(text: &str, busy: bool) {
+    let long = with(|state| {
+        state.by_phone = false;
+        state.kept.meant(text)
+    })
+    .unwrap_or_else(|| text.into());
+    let text = long.as_str();
     if local::parse(text) == Some(Command::Stop) && with(|state| state.teaching) == Some(false) {
         return stop();
     }
@@ -1629,6 +1974,10 @@ fn begin(text: &str, busy: bool) {
 
 fn say(text: &str) {
     log(&format!("Assistente: {text}"));
+    if let Some((line, folder)) = with(|s| s.by_phone.then(|| Some((s.phone.as_ref()?.0.clone(), s.folder.clone()))).flatten()).flatten() {
+        let text = text.to_string();
+        std::thread::spawn(move || phone::send(&line, &folder, &text));
+    }
     let Some((window, scale, bar, speak)) = with(|s| (s.answer, s.scale, bar_place(s), s.speak)) else { return };
     if speak {
         let _ = with(|state| state.voice.send(text.into()));
@@ -2030,6 +2379,9 @@ fn open_card(request: Request) {
         step_aside(place);
         point_at(place, CARD_TIME);
     }
+    if with(|state| state.by_phone) == Some(true) {
+        say(&format!("Preciso da sua permissão no computador: {}.", request.what));
+    }
     let text = CardText { what: &request.what, why: &request.why, always: request.always.as_deref(), seconds: CARD_TIME.as_secs(), tab: !request.money, focus: None };
     let Some(drawing) = look::card(&text, scale) else {
         let _ = request.answer.send(Answer::No);
@@ -2301,6 +2653,8 @@ fn tick() {
         close_card(Answer::Once);
     }
     give_up_waiting();
+    watch_clicks();
+    look_at_clock();
     let events: Vec<ToWindow> = with(|state| state.events.try_iter().collect()).unwrap_or_default();
     events.into_iter().for_each(handle);
 
@@ -2419,6 +2773,12 @@ fn handle(event: ToWindow) {
         }
         ToWindow::Check(text) => check_note(&text),
         ToWindow::Wipe => change_notes(Vec::clear),
+        ToWindow::Phone(call) => ring(call),
+        ToWindow::Watched(name) => {
+            if with(|state| state.teaching && state.watching.is_some()) == Some(true) {
+                teach_step(&format!("clique em {name}"));
+            }
+        }
         ToWindow::Rule(text) => {
             keep_rule(&text);
         }
@@ -2664,7 +3024,7 @@ fn teach_step(text: &str) {
 }
 
 fn end_lesson() {
-    with(|state| state.teaching = false);
+    with(|state| (state.teaching, state.watching) = (false, None));
     name_teaching();
     if save_routine() {
         say(&format!("Rotina salva. Confira os passos e, quando quiser, diga \"{}\".", text_of(ROUTINE_NAME)));
@@ -2740,6 +3100,9 @@ fn quit() {
         mic.store(false, Ordering::Relaxed);
         // Time to close the device and the program that listens.
         std::thread::sleep(Duration::from_millis(150));
+    }
+    if let Some((_, on)) = with(|state| state.phone.take()).flatten() {
+        on.store(false, Ordering::Relaxed);
     }
     if let Some(panel) = with(|state| state.panel) {
         // SAFETY: our own window.

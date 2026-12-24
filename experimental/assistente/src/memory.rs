@@ -105,12 +105,12 @@ mod tests {
     fn remembers_after_a_restart_and_forgets_when_asked() {
         let file = std::env::temp_dir().join(format!("ossk-memoria-{}", std::process::id()));
         let mut memory = Memory::open(&file);
-        memory.add("abra a conversa com a Thalita", &["feito: Clicar em \"Thalita\" em WhatsApp".into()], "");
+        memory.add("abra a conversa com a Beatriz", &["feito: Clicar em \"Beatriz\" em WhatsApp".into()], "");
         memory.add("minha senha é abacaxi", &[], "ok");
         memory.add("digite 4111 1111 1111 1111", &[], "não");
         let lines = Memory::open(&file).lines();
         assert_eq!(lines.len(), 2);
-        assert!(lines[0]["voce_fez"][0].as_str().unwrap().contains("Thalita"));
+        assert!(lines[0]["voce_fez"][0].as_str().unwrap().contains("Beatriz"));
         assert!(!lines[1].to_string().contains("4111"));
         for n in 0..60 {
             memory.add(&format!("pedido número {n}"), &[], "");

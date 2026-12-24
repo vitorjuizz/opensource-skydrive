@@ -187,6 +187,23 @@ pub fn carry(here: &Path, what: &str, target: &Path) -> Result<Option<(Moves, St
     Ok(Some((moved, format!("{said} Para voltar, diga \"desfaça\"."))))
 }
 
+/// Another name in the same folder. The kind of the file stays.
+pub fn rename(from: &Path, name: &str) -> Result<(PathBuf, PathBuf), String> {
+    let kind = from.extension().and_then(|kind| kind.to_str()).unwrap_or_default();
+    let name = name.trim();
+    let end = format!(".{}", kind.to_lowercase());
+    let stem = if !kind.is_empty() && name.to_lowercase().ends_with(&end) { &name[..name.len() - end.len()] } else { name };
+    if !plain(stem.trim()) {
+        return Err("esse nome não serve para um arquivo".into());
+    }
+    let to = from.with_file_name(if kind.is_empty() { stem.trim().to_string() } else { format!("{}.{kind}", stem.trim()) });
+    if to.exists() {
+        return Err("já existe um arquivo com esse nome".into());
+    }
+    std::fs::rename(from, &to).map_err(|_| "o arquivo está em uso ou sem permissão")?;
+    Ok((from.into(), to))
+}
+
 pub fn undo(moves: Moves) -> String {
     let total = moves.len();
     let back = moves.into_iter().rev().filter(|(from, to)| !from.exists() && std::fs::rename(to, from).is_ok()).count();
@@ -285,6 +302,10 @@ mod tests {
         assert!(carry(&downloads, "app", &documents).unwrap_err().contains("mais completo"));
         assert_eq!(carry(&downloads, "contrato", &documents), Ok(None));
         assert_eq!(pick(&downloads, "todos os arquivos").unwrap().len(), 4, "not the hidden file of Windows");
+        let moved = rename(&downloads.join("foto.png"), "Praia 2026.png").unwrap();
+        assert!(downloads.join("Praia 2026.png").exists() && rename(&downloads.join("nota 3093.pdf"), "../fora").is_err());
+        assert!(rename(&downloads.join("nota 3093.pdf"), "Nota.exe").unwrap().1.ends_with("Nota.exe.pdf"));
+        assert!(undo(vec![moved]).contains("1 de volta") && downloads.join("foto.png").exists());
         assert!(create(&downloads, "Notas 2027").is_ok() && create(&downloads, "Notas 2027").is_err() && create(&downloads, "../x").is_err());
         std::fs::remove_dir_all(&home).unwrap();
     }

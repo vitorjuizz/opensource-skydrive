@@ -377,7 +377,7 @@ fn the_next_request_knows_what_was_done_and_where() {
     let (stop, mut person) = (StopSignal::default(), Someone { answers: vec![Answer::Once], ..Someone::default() });
     let mut mind = Script(vec![r#"{"fala":"","acoes":[{"tipo":"digitar","alvo":"e2","texto":"Fiquei sabendo, não vi não"}],"fim":true}"#], vec![]);
     let mut task = Task::new(&mut room, &mut person, &stop, 0, false);
-    task.run("digite no WhatsApp para a Thalita: fiquei sabendo, não vi não", Some(&mut mind));
+    task.run("digite no WhatsApp para a Beatriz: fiquei sabendo, não vi não", Some(&mut mind));
     assert!(task.did[0].starts_with("feito: Escrever \"Fiquei sabendo, não vi não\""), "{:?}", task.did);
     assert_eq!(task.worked.as_ref().map(|w| w.handle), Some(5));
     let earlier = task.worked.take();

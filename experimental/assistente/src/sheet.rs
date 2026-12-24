@@ -1,5 +1,6 @@
 //! Reads the rows of a CSV or of an Excel file of the person, finds what was asked, and
 //! writes a new Excel file, tidy, beside the first. The file of the person never changes.
+use crate::pages;
 use crate::places::sound;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -10,12 +11,18 @@ const MOST_ROWS: usize = 200_000;
 
 pub type Rows = Vec<Vec<String>>;
 
-pub fn rows(path: &Path) -> Result<Rows, String> {
+/// The names of the sheets of a file.
+pub fn names(path: &Path) -> Vec<String> {
+    std::fs::read(path).ok().filter(|data| data.starts_with(b"PK")).map(|data| sheets(&data).into_iter().map(|(name, _)| name).collect()).unwrap_or_default()
+}
+
+/// Without a name, the first sheet.
+pub fn rows(path: &Path, sheet: Option<&str>) -> Result<Rows, String> {
     if path.metadata().map_err(|_| "não consegui abrir o arquivo")?.len() > LARGEST {
         return Err("o arquivo é grande demais".into());
     }
     let data = std::fs::read(path).map_err(|_| "não consegui abrir o arquivo")?;
-    let mut rows = if data.starts_with(b"PK") { excel(&data)? } else { separated(&text(data)) };
+    let mut rows = if data.starts_with(b"PK") { excel(&data, sheet)? } else { separated(&text(data)) };
     rows.retain(|row| row.iter().any(|cell| !cell.trim().is_empty()));
     rows.truncate(MOST_ROWS);
     if rows.is_empty() { Err("a planilha está vazia".into()) } else { Ok(rows) }
@@ -118,9 +125,34 @@ fn column(place: &str) -> usize {
     place.bytes().take_while(u8::is_ascii_uppercase).fold(0_usize, |n, letter| (n * 26 + usize::from(letter - b'A') + 1).min(20_000))
 }
 
-fn excel(data: &[u8]) -> Result<Rows, String> {
+/// The name of each sheet, and the file where it is.
+fn sheets(data: &[u8]) -> Vec<(String, String)> {
+    let (Some(book), Some(links)) = (part(data, "xl/workbook.xml"), part(data, "xl/_rels/workbook.xml.rels")) else { return Vec::new() };
+    let tag = |piece: &str| format!(" {}", piece.split('>').next().unwrap_or_default());
+    let links: Vec<String> = links.split("<Relationship ").skip(1).map(tag).collect();
+    book.split("<sheet ")
+        .skip(1)
+        .map(tag)
+        .filter_map(|sheet| {
+            let id = attribute(&sheet, "r:id")?;
+            let target = attribute(links.iter().find(|link| attribute(link, "Id") == Some(id))?, "Target")?;
+            let place = target.strip_prefix('/').map_or(format!("xl/{target}"), Into::into);
+            Some((plain(attribute(&sheet, "name")?), place))
+        })
+        .collect()
+}
+
+fn excel(data: &[u8], wanted: Option<&str>) -> Result<Rows, String> {
     let shared: Vec<String> = part(data, "xl/sharedStrings.xml").map(|xml| xml.split("<si>").skip(1).map(words).collect()).unwrap_or_default();
-    let sheet = part(data, "xl/worksheets/sheet1.xml").ok_or("não consegui ler essa planilha")?;
+    let all = sheets(data);
+    let place = match wanted {
+        Some(name) => {
+            let found = all.iter().find(|(other, _)| heard(other) == heard(name)).or_else(|| all.iter().find(|(other, _)| has(std::slice::from_ref(other), name)));
+            found.map(|(_, place)| place.clone()).ok_or(format!("não achei a aba \"{name}\"; tenho: {}", all.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ")))?
+        }
+        None => all.first().map_or("xl/worksheets/sheet1.xml".into(), |(_, place)| place.clone()),
+    };
+    let sheet = part(data, &place).ok_or("não consegui ler essa planilha")?;
     let mut rows = Rows::new();
     for line in sheet.split("<row").skip(1).take(MOST_ROWS) {
         let mut row: Vec<String> = Vec::new();
@@ -199,6 +231,12 @@ struct Order {
     only: Vec<String>,
     marks: Vec<(String, usize)>,
     sort: Option<String>,
+    sheet: Option<String>,
+    /// One line for each different value of this column.
+    group: Option<String>,
+    /// What is added in each group. Without it, only how many.
+    sum: Option<String>,
+    chart: bool,
 }
 
 fn order(text: &str) -> Result<Order, String> {
@@ -210,6 +248,10 @@ fn order(text: &str) -> Result<Order, String> {
             "colunas" => order.columns = list().collect(),
             "filtrar" => order.only = list().collect(),
             "ordenar" => order.sort = list().next(),
+            "aba" => order.sheet = list().next(),
+            "agrupar" => order.group = list().next(),
+            "somar" => order.sum = list().next(),
+            "grafico" | "gráfico" => order.chart = !value.trim().eq_ignore_ascii_case("nao") && !value.trim().eq_ignore_ascii_case("não"),
             "destacar" => {
                 for mark in list() {
                     let (what, color) = mark.rsplit_once(':').unwrap_or((&mark, "vermelho"));
@@ -264,22 +306,37 @@ fn letters(mut index: usize) -> String {
 
 /// Writes the new file and tells what it has.
 pub fn organize(path: &Path, text: &str) -> Result<(PathBuf, String), String> {
-    let (all, order) = (rows(path)?, order(text)?);
+    let order = order(text)?;
+    let all = rows(path, order.sheet.as_deref())?;
     let start = header(&all);
     let width = all.iter().map(Vec::len).max().unwrap_or(0);
     let mut names = all[start].clone();
     names.resize(width, String::new());
     let body = &all[start + 1..];
+    let mut kept: Vec<&Vec<String>> = body.iter().filter(|row| order.only.iter().all(|word| has(row, word))).collect();
+    if kept.is_empty() {
+        return Err("nenhuma linha ficou com esse filtro".into());
+    }
+    let folder = path.parent().ok_or("não achei a pasta")?;
+    let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("planilha");
+    if let Some(name) = &order.group {
+        let table = grouped(&names, &kept, name, order.sum.as_deref())?;
+        let count = table.len() - 1;
+        let target = pages::free(folder, &format!("{stem} resumo"), "xlsx")?;
+        store(&target, &write(&table, &[], order.chart))?;
+        return Ok((target, format!("{count} grupos{}", if order.chart { ", com gráfico" } else { "" })));
+    }
+    if let Some(name) = &order.sum {
+        let by = find_column(&names, name)?;
+        let total: f64 = kept.iter().filter_map(|row| number(row.get(by)?)).sum();
+        return Ok((PathBuf::new(), format!("a soma de {} em {} linhas é {}", names[by], kept.len(), written(total))));
+    }
     // Without a choice, only the columns that have something.
     let columns: Vec<usize> = if order.columns.is_empty() {
         (0..width).filter(|index| body.iter().any(|row| row.get(*index).is_some_and(|cell| !cell.is_empty()))).collect()
     } else {
         order.columns.iter().map(|name| find_column(&names, name)).collect::<Result<_, _>>()?
     };
-    let mut kept: Vec<&Vec<String>> = body.iter().filter(|row| order.only.iter().all(|word| has(row, word))).collect();
-    if kept.is_empty() {
-        return Err("nenhuma linha ficou com esse filtro".into());
-    }
     if let Some(name) = &order.sort {
         let by = find_column(&names, name)?;
         let cell = |row: &Vec<String>| row.get(by).cloned().unwrap_or_default();
@@ -291,33 +348,109 @@ pub fn organize(path: &Path, text: &str) -> Result<(PathBuf, String), String> {
             }
         });
     }
-    let (mut sheet, mut marked) = (String::new(), 0);
-    let mut widths: Vec<usize> = columns.iter().map(|index| names[*index].chars().count()).collect();
-    let mut write = |line: usize, row: &[String], style: usize, plain: bool| {
-        sheet.push_str(&format!("<row r=\"{line}\">"));
-        for (at, index) in columns.iter().enumerate() {
-            let cell = row.get(*index).map(String::as_str).unwrap_or_default();
-            widths[at] = widths[at].max(cell.chars().count());
-            let place = format!("{}{line}", letters(at));
-            match number(cell).filter(|_| !plain) {
+    let cells = |row: &Vec<String>| columns.iter().map(|index| row.get(*index).cloned().unwrap_or_default()).collect::<Vec<_>>();
+    let table: Rows = std::iter::once(cells(&names)).chain(kept.iter().map(|row| cells(row))).collect();
+    // The mark looks at the whole row, also at the columns that stayed out.
+    let marks: Vec<Option<usize>> = kept.iter().map(|row| order.marks.iter().find(|(word, _)| has(row, word)).map(|(_, color)| *color)).collect();
+    let stem = stem.split(" organizada").next().unwrap_or(stem);
+    let target = pages::free(folder, &format!("{stem} organizada"), "xlsx")?;
+    store(&target, &write(&table, &marks, order.chart))?;
+    let mut said = format!("{} linhas e {} colunas", kept.len(), columns.len());
+    if !order.marks.is_empty() {
+        said.push_str(&format!(", {} destacadas", marks.iter().flatten().count()));
+    }
+    Ok((target, said))
+}
+
+/// A new file with what was read somewhere else: lines, and columns divided by tabs.
+pub fn create(folder: &Path, name: &str, text: &str, chart: bool) -> Result<(PathBuf, String), String> {
+    let table: Rows =
+        text.replace("\\t", "\t").replace("\\n", "\n").lines().filter(|line| !line.trim().is_empty()).map(|line| line.split('\t').map(|cell| cell.trim().to_string()).collect()).collect();
+    if table.len() < 2 {
+        return Err("a tabela precisa de cabeçalho e de pelo menos uma linha".into());
+    }
+    let stem: String = name.trim().trim_end_matches(".xlsx").chars().filter(|c| c.is_alphanumeric() || " -_().".contains(*c)).take(80).collect();
+    let target = pages::free(folder, if stem.trim().is_empty() { "Planilha nova" } else { stem.trim() }, "xlsx")?;
+    store(&target, &write(&table, &[], chart))?;
+    Ok((target, format!("{} linhas e {} colunas", table.len() - 1, table[0].len())))
+}
+
+fn written(number: f64) -> String {
+    let text = format!("{number:.2}");
+    let (whole, cents) = text.split_once('.').unwrap_or((&text, "00"));
+    let (sign, whole) = whole.strip_prefix('-').map_or(("", whole), |rest| ("-", rest));
+    let mut out = String::new();
+    for (index, digit) in whole.chars().enumerate() {
+        if index > 0 && (whole.len() - index).is_multiple_of(3) {
+            out.push('.');
+        }
+        out.push(digit);
+    }
+    if cents == "00" { format!("{sign}{out}") } else { format!("{sign}{out},{cents}") }
+}
+
+/// The largest group first.
+fn grouped(names: &[String], rows: &[&Vec<String>], by: &str, sum: Option<&str>) -> Result<Rows, String> {
+    let by = find_column(names, by)?;
+    let sum = sum.map(|name| find_column(names, name)).transpose()?;
+    let mut groups: Vec<(String, String, usize, f64)> = Vec::new();
+    let mut known = std::collections::HashMap::new();
+    for row in rows {
+        let name = row.get(by).cloned().unwrap_or_default();
+        let value = sum.and_then(|sum| number(row.get(sum)?)).unwrap_or(0.0);
+        let at = *known.entry(sound(&name)).or_insert_with(|| {
+            groups.push((sound(&name), if name.is_empty() { "(vazio)".into() } else { name.clone() }, 0, 0.0));
+            groups.len() - 1
+        });
+        groups[at].2 += 1;
+        groups[at].3 += value;
+    }
+    groups.sort_by(|a, b| if sum.is_some() { b.3.total_cmp(&a.3) } else { b.2.cmp(&a.2) });
+    let round = |number: f64| format!("{}", (number * 100.0).round() / 100.0);
+    let mut table = vec![vec![names[by].clone(), "Quantidade".to_string()]];
+    if let Some(sum) = sum {
+        // The number that the chart shows comes right after the name.
+        table[0] = vec![names[by].clone(), format!("Soma de {}", names[sum]), "Quantidade".into()];
+    }
+    table.extend(groups.into_iter().map(|(_, name, count, total)| if sum.is_some() { vec![name, round(total), count.to_string()] } else { vec![name, count.to_string()] }));
+    Ok(table)
+}
+
+fn store(target: &Path, files: &[(String, String)]) -> Result<(), String> {
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(target).map_err(|_| "não consegui gravar nessa pasta")?;
+    file.write_all(&pack(files)?).map_err(|_| "não consegui gravar o arquivo".into())
+}
+
+/// The first line has the names. The colors are by line, without the first.
+fn write(table: &Rows, marks: &[Option<usize>], chart: bool) -> Vec<(String, String)> {
+    let width = table.iter().map(Vec::len).max().unwrap_or(1).max(1);
+    let mut sheet = String::new();
+    let mut widths = vec![0; width];
+    for (line, row) in table.iter().enumerate() {
+        let style = if line == 0 { 1 } else { marks.get(line - 1).copied().flatten().map_or(0, |color| color + 2) };
+        sheet.push_str(&format!("<row r=\"{}\">", line + 1));
+        for (at, widest) in widths.iter_mut().enumerate() {
+            let cell = row.get(at).map(String::as_str).unwrap_or_default();
+            *widest = (*widest).max(cell.chars().count());
+            let place = format!("{}{}", letters(at), line + 1);
+            match number(cell).filter(|_| line > 0) {
                 Some(number) => sheet.push_str(&format!("<c r=\"{place}\" s=\"{style}\"><v>{number}</v></c>")),
                 None => sheet.push_str(&format!("<c r=\"{place}\" s=\"{style}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>", escape(cell))),
             }
         }
         sheet.push_str("</row>");
-    };
-    write(1, &names, 1, true);
-    for (line, row) in kept.iter().enumerate() {
-        let color = order.marks.iter().find(|(word, _)| has(row, word)).map(|(_, color)| *color);
-        marked += usize::from(color.is_some());
-        write(line + 2, row, color.map_or(0, |color| color + 2), false);
     }
+    // A chart needs a column of numbers.
+    let numbers = (1..width).find(|at| table.iter().skip(1).all(|row| row.get(*at).is_some_and(|cell| number(cell).is_some())));
+    let chart = numbers.filter(|_| chart && table.len() > 2);
     let cols: String = widths.iter().enumerate().map(|(at, width)| format!("<col min=\"{0}\" max=\"{0}\" width=\"{1}\" customWidth=\"1\"/>", at + 1, (width + 3).clamp(9, 60))).collect();
-    let area = format!("A1:{}{}", letters(columns.len().saturating_sub(1)), kept.len() + 1);
+    let area = format!("A1:{}{}", letters(width - 1), table.len());
     let head = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
     let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    let link = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let drawing = if chart.is_some() { "<drawing r:id=\"rId1\"/>" } else { "" };
     let sheet = format!(
-        "{head}<worksheet xmlns=\"{main}\"><sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews><cols>{cols}</cols><sheetData>{sheet}</sheetData><autoFilter ref=\"{area}\"/></worksheet>"
+        "{head}<worksheet xmlns=\"{main}\" xmlns:r=\"{link}\"><sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews><cols>{cols}</cols><sheetData>{sheet}</sheetData><autoFilter ref=\"{area}\"/>{drawing}</worksheet>"
     );
     let fills: String = COLORS.iter().map(|(_, fill, _)| format!("<fill><patternFill patternType=\"solid\"><fgColor rgb=\"{fill}\"/></patternFill></fill>")).collect();
     let fonts: String = COLORS.iter().map(|(.., ink)| format!("<font><sz val=\"11\"/><color rgb=\"{ink}\"/><name val=\"Calibri\"/></font>")).collect();
@@ -328,13 +461,17 @@ pub fn organize(path: &Path, text: &str) -> Result<(PathBuf, String), String> {
         COLORS.len() + 3
     );
     let office = "application/vnd.openxmlformats-officedocument.spreadsheetml";
-    let link = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     let package = "http://schemas.openxmlformats.org/package/2006";
-    let files = [
+    let more = if chart.is_some() {
+        "<Override PartName=\"/xl/drawings/drawing1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.drawing+xml\"/><Override PartName=\"/xl/charts/chart1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.drawingml.chart+xml\"/>"
+    } else {
+        ""
+    };
+    let mut files = vec![
         (
             "[Content_Types].xml",
             format!(
-                "{head}<Types xmlns=\"{package}/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"{office}.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"{office}.worksheet+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"{office}.styles+xml\"/></Types>"
+                "{head}<Types xmlns=\"{package}/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"{office}.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"{office}.worksheet+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"{office}.styles+xml\"/>{more}</Types>"
             ),
         ),
         ("_rels/.rels", format!("{head}<Relationships xmlns=\"{package}/relationships\"><Relationship Id=\"rId1\" Type=\"{link}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>")),
@@ -348,21 +485,44 @@ pub fn organize(path: &Path, text: &str) -> Result<(PathBuf, String), String> {
         ("xl/styles.xml", styles),
         ("xl/worksheets/sheet1.xml", sheet),
     ];
-    let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("planilha");
-    let stem = stem.split(" organizada").next().unwrap_or(stem);
-    let folder = path.parent().ok_or("não achei a pasta")?;
-    let free = (1..100).map(|n| folder.join(if n == 1 { format!("{stem} organizada.xlsx") } else { format!("{stem} organizada {n}.xlsx") })).find(|path| !path.exists());
-    let target = free.ok_or("já há muitas cópias dessa planilha")?;
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&target).map_err(|_| "não consegui gravar nessa pasta")?;
-    file.write_all(&pack(&files)?).map_err(|_| "não consegui gravar o arquivo")?;
-    let mut said = format!("{} linhas e {} colunas", kept.len(), columns.len());
-    if !order.marks.is_empty() {
-        said.push_str(&format!(", {marked} destacadas"));
+    if let Some(at) = chart {
+        let relation =
+            |kind: &str, target: &str| format!("{head}<Relationships xmlns=\"{package}/relationships\"><Relationship Id=\"rId1\" Type=\"{link}/{kind}\" Target=\"{target}\"/></Relationships>");
+        files.push(("xl/worksheets/_rels/sheet1.xml.rels", relation("drawing", "../drawings/drawing1.xml")));
+        files.push(("xl/drawings/_rels/drawing1.xml.rels", relation("chart", "../charts/chart1.xml")));
+        files.push(("xl/drawings/drawing1.xml", drawn(head, link, width)));
+        files.push(("xl/charts/chart1.xml", bars(head, table, at)));
     }
-    Ok((target, said))
+    files.into_iter().map(|(name, text)| (name.to_string(), text)).collect()
 }
 
-fn pack(files: &[(&str, String)]) -> Result<Vec<u8>, String> {
+/// Where the chart is: at the right of the table.
+fn drawn(head: &str, link: &str, width: usize) -> String {
+    let draw = "http://schemas.openxmlformats.org/drawingml/2006";
+    let corner = |name: &str, column: usize, row: usize| format!("<xdr:{name}><xdr:col>{column}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:{name}>");
+    format!(
+        "{head}<xdr:wsDr xmlns:xdr=\"{draw}/spreadsheetDrawing\" xmlns:a=\"{draw}/main\"><xdr:twoCellAnchor>{}{}<xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"2\" name=\"Gráfico\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></xdr:xfrm><a:graphic><a:graphicData uri=\"{draw}/chart\"><c:chart xmlns:c=\"{draw}/chart\" xmlns:r=\"{link}\" r:id=\"rId1\"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>",
+        corner("from", width + 1, 1),
+        corner("to", width + 11, 24)
+    )
+}
+
+/// Bars of the first lines: more than twenty nobody reads.
+fn bars(head: &str, table: &Rows, at: usize) -> String {
+    let rows: Vec<&Vec<String>> = table.iter().skip(1).take(20).collect();
+    let last = rows.len() + 1;
+    let point = |index: usize, text: &str| format!("<c:pt idx=\"{index}\"><c:v>{text}</c:v></c:pt>");
+    let names: String = rows.iter().enumerate().map(|(index, row)| point(index, &escape(row.first().map(String::as_str).unwrap_or_default()))).collect();
+    let values: String = rows.iter().enumerate().filter_map(|(index, row)| Some(point(index, &number(row.get(at)?)?.to_string()))).collect();
+    let (count, column) = (rows.len(), letters(at));
+    let title = escape(table[0].get(at).map(String::as_str).unwrap_or_default());
+    let draw = "http://schemas.openxmlformats.org/drawingml/2006";
+    format!(
+        "{head}<c:chartSpace xmlns:c=\"{draw}/chart\" xmlns:a=\"{draw}/main\"><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:rPr lang=\"pt-BR\" sz=\"1300\"/><a:t>{title}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val=\"0\"/></c:title><c:autoTitleDeleted val=\"0\"/><c:plotArea><c:layout/><c:barChart><c:barDir val=\"bar\"/><c:grouping val=\"clustered\"/><c:varyColors val=\"0\"/><c:ser><c:idx val=\"0\"/><c:order val=\"0\"/><c:spPr><a:solidFill><a:srgbClr val=\"2F6DB5\"/></a:solidFill></c:spPr><c:invertIfNegative val=\"0\"/><c:cat><c:strRef><c:f>Organizada!$A$2:$A${last}</c:f><c:strCache><c:ptCount val=\"{count}\"/>{names}</c:strCache></c:strRef></c:cat><c:val><c:numRef><c:f>Organizada!${column}$2:${column}${last}</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val=\"{count}\"/>{values}</c:numCache></c:numRef></c:val></c:ser><c:gapWidth val=\"45\"/><c:axId val=\"1\"/><c:axId val=\"2\"/></c:barChart><c:catAx><c:axId val=\"1\"/><c:scaling><c:orientation val=\"maxMin\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"l\"/><c:numFmt formatCode=\"General\" sourceLinked=\"0\"/><c:majorTickMark val=\"none\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"low\"/><c:crossAx val=\"2\"/><c:crosses val=\"autoZero\"/></c:catAx><c:valAx><c:axId val=\"2\"/><c:scaling><c:orientation val=\"minMax\"/><c:min val=\"0\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"b\"/><c:numFmt formatCode=\"General\" sourceLinked=\"0\"/><c:majorTickMark val=\"none\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"nextTo\"/><c:crossAx val=\"1\"/><c:crosses val=\"max\"/></c:valAx></c:plotArea><c:plotVisOnly val=\"1\"/></c:chart></c:chartSpace>"
+    )
+}
+
+fn pack(files: &[(String, String)]) -> Result<Vec<u8>, String> {
     let (mut out, mut list) = (Vec::new(), Vec::new());
     for (name, text) in files {
         let mut packer = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
@@ -429,7 +589,7 @@ mod tests {
         std::fs::write(&file, LAND).unwrap();
         let (new, said) = organize(&file, "colunas=codigo|denominacao|titular|area total\\ndestacar=curral do mato:vermelho\nordenar=area").unwrap();
         assert_eq!((new.file_name().unwrap().to_str().unwrap(), said.as_str()), ("Imoveis organizada.xlsx", "3 linhas e 4 colunas, 2 destacadas"));
-        let back = rows(&new).unwrap();
+        let back = rows(&new, None).unwrap();
         assert_eq!(back[0], ["Código do Imóvel", "Denominação do Imóvel Rural", "Titular", "Área Total"]);
         assert_eq!(back[1], ["0012345678903", "FAZENDA CURRAL DO MATO; GLEBA 2", "JOÃO *** LIMA", "3"]);
         assert_eq!(back[3], ["0012345678902", "SITIO BOA VISTA", "JOÃO *** & FILHOS", "1234.56"]);
@@ -439,8 +599,27 @@ mod tests {
         assert_eq!((second.file_name().unwrap().to_str().unwrap(), said.as_str()), ("Imoveis organizada 2.xlsx", "1 linhas e 4 colunas"));
         // Without an order, the empty column goes away.
         let (third, _) = organize(&file, "").unwrap();
-        assert_eq!(rows(&third).unwrap()[0].len(), 5);
+        assert_eq!(rows(&third, None).unwrap()[0].len(), 5);
         assert!(organize(&file, "colunas=preço").unwrap_err().contains("Município"));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn groups_adds_and_draws() {
+        let folder = folder("grupos");
+        let file = folder.join("Terras.csv");
+        std::fs::write(&file, LAND).unwrap();
+        let (new, said) = organize(&file, "agrupar=titular\nsomar=area\ngrafico=sim\nfiltrar=mortugaba").unwrap();
+        assert_eq!((new.file_name().unwrap().to_str().unwrap(), said.as_str()), ("Terras resumo.xlsx", "3 grupos, com gráfico"));
+        let table = rows(&new, None).unwrap();
+        assert_eq!((table[0].join("|").as_str(), table[1].join("|").as_str()), ("Titular|Soma de Área Total|Quantidade", "JOÃO *** & FILHOS|1234.56|1"));
+        assert!(part(&std::fs::read(&new).unwrap(), "xl/charts/chart1.xml").unwrap().contains("1234.56"));
+        let (none, said) = organize(&file, "somar=area").unwrap();
+        assert_eq!((none.as_os_str().len(), said.as_str()), (0, "a soma de Área Total em 3 linhas é 1.250,06"));
+        let (made, said) = create(&folder, "Preços: sabão/2026", "Loja\\tPreço\\nA\\t12,90\\nB\\t=1+1", true).unwrap();
+        assert_eq!((made.file_name().unwrap().to_str().unwrap(), said.as_str(), names(&made)), ("Preços sabão2026.xlsx", "2 linhas e 2 colunas", vec!["Organizada".to_string()]));
+        assert_eq!(rows(&made, Some("organizada")).unwrap()[2], ["B", "=1+1"]);
+        assert!(rows(&made, Some("outra")).unwrap_err().contains("Organizada"));
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -452,10 +631,10 @@ mod tests {
         let folder = folder("ruim");
         for (name, data) in [("a.xlsx", &b"PK\x05\x06"[..]), ("b.xlsx", b"PK\x03\x04 nada"), ("c.csv", b"")] {
             std::fs::write(folder.join(name), data).unwrap();
-            assert!(rows(&folder.join(name)).is_err(), "{name}");
+            assert!(rows(&folder.join(name), None).is_err(), "{name}");
         }
         std::fs::write(folder.join("velho.csv"), b"Munic\xedpio;\xc1rea\nItu;2\n").unwrap();
-        assert_eq!(rows(&folder.join("velho.csv")).unwrap()[0], ["Município", "Área"]);
+        assert_eq!(rows(&folder.join("velho.csv"), None).unwrap()[0], ["Município", "Área"]);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

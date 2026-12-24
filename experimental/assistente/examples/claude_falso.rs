@@ -47,7 +47,7 @@ pub fn answer(prompt: &Value) -> Value {
             json!({"tipo": kind, "alvo": found.split(' ').next(), "texto": second})
         }
         "anotar" | "concluir" => json!({"tipo": kind, "texto": first}),
-        "buscar_planilha" | "organizar_planilha" => json!({"tipo": kind, "nome": first, "texto": second}),
+        "buscar_planilha" | "organizar_planilha" | "pdf" | "criar_planilha" => json!({"tipo": kind, "nome": first, "texto": second}),
         "tecla" => json!({"tipo": kind, "teclas": first}),
         "rolar" => json!({"tipo": kind, "direcao": first, "quantidade": 4}),
         "abrir_site" => json!({"tipo": kind, "endereco": first}),

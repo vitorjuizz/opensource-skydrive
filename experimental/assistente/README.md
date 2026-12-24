@@ -122,6 +122,27 @@ Se a fala para em "no", "da", "sobre" ou em um verbo sozinho ("copie"), o progra
 - Se o último clique não mudou nada na janela, a IA é avisada e tenta de novo antes de dizer que fez.
 - Item de lista de página (conversa do WhatsApp) que ignora a acessibilidade recebe o clique por mensagem à página.
 
+## Versão 1.0
+
+| Módulo | O que faz |
+|---|---|
+| `learn.rs` | Pedido que deu certo pela IA e só usou passos sem cartão roda sem IA na vez seguinte. Só é guardado depois que a pessoa continua sem reclamar; "não", "errado" ou "você não…" apaga. Passo que envia, escreve, paga ou exclui nunca é aprendido. |
+| `extras.rs` | Vocabulário por som, palavra de ativação, apelidos, dados para formulários e horários. Tudo em `meus.dat`, fechado pelo Windows. |
+| `sheet.rs` | Várias abas, `agrupar`, `somar`, gráfico e planilha nova a partir de uma tabela. |
+| `pages.rs` | Junta, divide e separa páginas de PDF, sempre em arquivo novo. |
+| `audio.rs` | Áudio do WhatsApp (ogg/opus) ou wav, transcrito pelo modelo de voz deste computador. |
+| `diary.rs` | Histórico de 7 dias com hora e imagem da janela. Sem imagem de banco, governo ou senhas. |
+| `phone.rs` | Pedidos pelo Telegram, com um bot da própria pessoa. Só o celular pareado por código é ouvido; não abre porta. |
+
+- **Dados da pessoa:** a IA recebe só o nome do dado e escreve `{{telefone}}`; o valor é posto aqui, e some também do texto dos campos que volta para ela. Senha, código e cartão não entram.
+- **Conversa certa:** se o campo da mensagem diz de quem é a conversa e o pedido fala de outra, nada é escrito.
+- **Mensagem:** `mensagem` passa o mouse sobre a mensagem, espera os botões e reage, responde, encaminha ou apaga.
+- **Desfazer:** arquivos movidos ou renomeados, aba fechada, janela mexida e texto trocado, até 20 passos.
+- **Atualização:** procura em Downloads um instalador mais novo e só abre depois do clique da pessoa.
+- **Horários:** valem só com o assistente aberto.
+
+Ficaram de fora: reconhecer só a voz do dono (sem um modelo próprio, erraria demais), editar o Excel aberto (sem Excel na bancada para testar), extensão do Chrome e assinatura digital.
+
 ## Permitir tudo
 
 Um botão nos Ajustes desliga todos os cartões, por decisão do dono. Ligar exige um clique ou tecla de verdade; desligar funciona também por voz ("pare de permitir tudo"). A barra mostra "tudo liberado" enquanto estiver ligado. Nesse modo (`judge_free`), por decisão do dono em 24 dez 2026:

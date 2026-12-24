@@ -99,6 +99,12 @@ pub enum Command {
     Item(String),
     /// A document of the person, by the name. Empty is the last one that was downloaded.
     Document(String),
+    /// A conversation of WhatsApp, by who is in it.
+    Chat(String),
+    /// Who wrote and was not read yet.
+    Unread,
+    /// The last voice message that was downloaded, as text.
+    Transcribe,
     /// Closes what the page opened on top of itself.
     Popup,
     /// Every tab with this name.
@@ -1475,8 +1481,59 @@ fn rolling(clean: &str) -> Option<Command> {
     Some(Command::Scroll { down, amount: if rest.contains(&"pouco") || rest.contains(&"pouquinho") { 3 } else { 6 } })
 }
 
+/// "Abra a conversa com a Marina", "vá na conversa do grupo da família".
+fn talks(clean: &str) -> Option<Command> {
+    match clean {
+        "quem me mandou mensagem" | "tem mensagem nova" | "tenho mensagem nova" | "quais mensagens nao li" | "quais mensagens eu nao li" | "mensagens nao lidas" | "quais conversas nao li" => {
+            return Some(Command::Unread);
+        }
+        "transcreva o audio" | "transcreve o audio" | "transcreva o audio que baixei" | "transcreva o audio que baixou" | "transcreva o ultimo audio" | "o que diz o audio que baixei" => {
+            return Some(Command::Transcribe);
+        }
+        _ => {}
+    }
+    let rest = ["abra ", "abre ", "abrir ", "va na ", "va para a ", "vai na ", "entre na "].iter().find_map(|start| clean.strip_prefix(start))?;
+    let rest = rest.strip_prefix("a ").unwrap_or(rest);
+    let name = ["conversa com ", "conversa do ", "conversa da ", "conversa de ", "conversa no ", "conversa ", "o grupo "].iter().find_map(|start| rest.strip_prefix(start))?;
+    let name = ["a ", "o ", "grupo "].iter().fold(name, |name, start| name.strip_prefix(start).unwrap_or(name));
+    let words: Vec<&str> = name.split(' ').collect();
+    let plain = !name.is_empty()
+        && words.len() <= 5
+        && !words.iter().any(|word| matches!(*word, "e" | "que" | "aqui" | "anterior" | "grupo" | "dela" | "dele" | "whatsapp" | "cole" | "envie" | "escreva" | "diga"));
+    plain.then(|| Command::Chat(name.into()))
+}
+
+/// Who a chat says that receives: "Digite uma mensagem para Marina".
+pub fn receiver(field: &str) -> Option<String> {
+    let clean = normalize(field);
+    let name = [" para ", " to "].iter().find_map(|mark| clean.split_once(mark)).map(|(_, name)| name)?;
+    let name = ["o grupo ", "a ", "o ", "group "].iter().fold(name, |name, start| name.strip_prefix(start).unwrap_or(name));
+    (!name.is_empty()).then(|| name.into())
+}
+
+/// Who the person said that receives.
+pub fn meant_for(text: &str) -> Option<String> {
+    let clean = format!("{} ", normalize(text.lines().last().unwrap_or(text)));
+    let marks = ["no grupo ", "do grupo ", "para o grupo ", "conversa com a ", "conversa com o ", "conversa com ", "conversa da ", "conversa do "];
+    let (at, mark) = marks.iter().filter_map(|mark| Some((clean.rfind(mark)?, *mark))).max_by_key(|(at, mark)| at + mark.len())?;
+    let stop = |word: &&str| !matches!(*word, "" | "e" | "que" | "dizendo" | "o" | "a" | "um" | "uma" | "cole" | "envie" | "escreva" | "no" | "na");
+    let name = clean[at + mark.len()..].split(' ').take_while(stop).take(4).collect::<Vec<_>>().join(" ");
+    (name.len() > 2 && !matches!(name.as_str(), "whatsapp" | "ela" | "ele")).then_some(name)
+}
+
+/// Needs the model that thinks more from the start.
+pub fn heavy(text: &str) -> bool {
+    const ROOTS: [&str; 12] = ["compar", "analis", "resum", "calcul", "extrai", "extrair", "relatorio", "contrato", "melhor preco", "mais barat", "planej", "reflexao"];
+    let clean = normalize(text);
+    let words = clean.split(' ').count();
+    words > 45 || (words > 4 && ROOTS.iter().any(|root| clean.contains(root)))
+}
+
 /// Documents, pop-ups and groups of tabs.
 fn paper(clean: &str) -> Option<Command> {
+    if let Some(command) = talks(clean) {
+        return Some(command);
+    }
     let words: Vec<&str> = clean.split(' ').collect();
     let (first, rest) = words.split_first()?;
     let has = |list: &[&str]| rest.iter().any(|word| list.contains(word));
@@ -1883,6 +1940,20 @@ mod tests {
     }
 
     #[test]
+    fn conversations_by_name() {
+        let is = |text: &str, command: Command| assert_eq!(request(text).map(|r| r.command), Some(command), "{text}");
+        is("Abra a conversa com a Marina", Command::Chat("marina".into()));
+        is("É... abra a conversa do grupo Vitrine Azul", Command::Chat("vitrine azul".into()));
+        is("Tem mensagem nova?", Command::Unread);
+        assert_eq!(request("abra a conversa com a Marina e cole o link"), None);
+        let who = ["Digite uma mensagem para Marina Alves", "Type a message to group Família", "Digite uma mensagem"].map(receiver);
+        assert_eq!(who, [Some("marina alves".into()), Some("familia".into()), None]);
+        let who = ["cole na conversa do grupo Rascunho o versículo", "mande oi", "escreva no grupo Rascunho e envie"].map(meant_for);
+        assert_eq!(who, [Some("rascunho".into()), None, Some("rascunho".into())]);
+        assert!(heavy("compare o preço desse perfume em três lojas") && !heavy("clique em salvar"));
+    }
+
+    #[test]
     fn half_a_sentence_waits_for_the_other_half() {
         for text in ["Entre no site da", "Abra o WhatsApp no", "reflexão sobre", "Abra a conversa no grupo", "e pesquise pela"] {
             assert!(unfinished(text), "{text}");
@@ -2145,7 +2216,7 @@ mod tests {
         for text in [
             "Digite a mensagem",
             "Digite a mensagem para o Renan",
-            "Digita a mensagem para a Thalita",
+            "Digita a mensagem para a Beatriz",
             "Digite a mensagem para ela.",
             "Responda esse áudio dele",
             "Dê play nesse",

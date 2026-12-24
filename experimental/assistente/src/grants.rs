@@ -74,6 +74,11 @@ pub fn scope(action: &Action, element: Option<&AccessibleElement>, window: Optio
         | Action::Sheet { .. }
         | Action::Document(_)
         | Action::Popup
+        | Action::Pages { .. }
+        | Action::Create { .. }
+        | Action::Transcribe(_)
+        | Action::Rename { .. }
+        | Action::Message { .. }
         | Action::Rule(_)
         | Action::Tick { .. }
         | Action::Repeat { .. }

@@ -43,6 +43,17 @@ pub fn click(page: HWND, x: i32, y: i32) -> bool {
     sent
 }
 
+/// The mouse passes, and what only shows up under it comes up.
+pub fn hover(page: HWND, x: i32, y: i32) -> bool {
+    let mut at = POINT { x, y };
+    // SAFETY: writes to a local value.
+    unsafe {
+        let _ = ScreenToClient(page, &raw mut at);
+    }
+    let place = |x: i32| ((at.y as u16 as isize) << 16) | x as u16 as isize;
+    post(page, WM_MOUSEMOVE, 0, place(at.x - 2)) && post(page, WM_MOUSEMOVE, 0, place(at.x))
+}
+
 pub fn text(page: HWND, text: &str) -> bool {
     text.encode_utf16().all(|unit| post(page, WM_CHAR, unit.into(), 1))
 }

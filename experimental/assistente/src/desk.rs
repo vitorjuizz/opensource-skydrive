@@ -259,6 +259,26 @@ pub fn minimize(window: &Window) {
     let _ = unsafe { ShowWindowAsync(hwnd(window), SW_SHOWMINNOACTIVE) };
 }
 
+/// Back to how it was, without giving the keyboard to the window.
+pub fn restore(before: &Window) -> Result<(), String> {
+    let target = hwnd(before);
+    // SAFETY: changes the place of a window that exists; it fails when it does not.
+    unsafe {
+        if before.minimized {
+            let _ = ShowWindowAsync(target, SW_SHOWMINNOACTIVE);
+            return Ok(());
+        }
+        let _ = ShowWindow(target, SW_SHOWNOACTIVATE);
+        std::thread::sleep(Duration::from_millis(250));
+        let r = &before.bounds;
+        SetWindowPos(target, None, r.x, r.y, r.width as i32, r.height as i32, SWP_NOZORDER | SWP_NOACTIVATE).map_err(|_| "a janela fechou")?;
+        if before.maximized {
+            let _ = ShowWindowAsync(target, SW_MAXIMIZE);
+        }
+    }
+    Ok(())
+}
+
 /// Changes the size without giving the keyboard to the window.
 pub fn resize(window: &Window, size: crate::local::Size) -> Result<(), String> {
     use crate::local::Size;

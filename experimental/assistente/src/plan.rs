@@ -55,6 +55,28 @@ pub enum Action {
         name: String,
         order: String,
     },
+    /// Joins, divides or picks pages of PDF files.
+    Pages {
+        files: Vec<String>,
+        order: String,
+    },
+    /// A new Excel file with what was read somewhere else.
+    Create {
+        name: String,
+        text: String,
+        chart: bool,
+    },
+    /// What a voice message says, heard by this computer.
+    Transcribe(String),
+    Rename {
+        name: String,
+        to: String,
+    },
+    /// Something with one message of a chat: "responder", "apagar" or a reaction.
+    Message {
+        target: String,
+        what: String,
+    },
     /// A document in its own program. Empty is the last one that was downloaded.
     Document(String),
     /// Closes what the page opened on top.
@@ -146,6 +168,12 @@ Ações possíveis:
 {"tipo":"abrir_arquivo","nome":"Imoveis.csv"}  (abre um documento de Downloads, Documentos ou da área de trabalho no programa dele; sem "nome", o último baixado)
 {"tipo":"buscar_planilha","nome":"Imoveis.csv","texto":"curral do mato|marlene"}  (você recebe todas as linhas de um CSV ou Excel que têm todos os termos; "|" separa os termos. Sem "nome", o arquivo que está aberto)
 {"tipo":"organizar_planilha","nome":"Imoveis.csv","texto":"colunas=código|denominação|município\nfiltrar=marlene\ndestacar=curral do mato:vermelho\nordenar=denominação"}  (cria e abre uma cópia em Excel, com cabeçalho, larguras, filtro e cores; o arquivo original não muda. Todas as linhas do "texto" são opcionais; cores: vermelho, amarelo, verde, azul, laranja, roxo)
+  ("organizar_planilha" aceita também "aba=Vendas", "agrupar=município", "somar=área total" e "grafico=sim": agrupar cria um resumo em Excel; só "somar" responde o total)
+{"tipo":"criar_planilha","nome":"Preços do sabão","texto":"Loja\tPreço\nA\t12,90","teclas":"grafico"}  (cria e abre um Excel novo com dados que você leu em páginas, notas ou contratos; "teclas":"grafico" põe um gráfico)
+{"tipo":"pdf","nome":"a.pdf|b.pdf","texto":"juntar"}  (cria um PDF novo; "texto" pode ser "juntar", "dividir" ou "paginas=1-3,7")
+{"tipo":"renomear","nome":"scan001.pdf","texto":"Contrato João 2026.pdf"}
+{"tipo":"transcrever","nome":"PTT-2026.ogg"}  (você recebe o texto de um áudio baixado; sem "nome", o último baixado)
+{"tipo":"mensagem","alvo":"e7","texto":"reagir:❤️"}  (faz algo com uma mensagem da conversa aberta; "texto" pode ser "reagir:" e o emoji, "responder", "encaminhar" ou "apagar")
 {"tipo":"regra","texto":"Fechar pop-ups ao abrir um site"}  (guarda para sempre algo que a pessoa pediu que valha daqui em diante)
 {"tipo":"ler","nome":"contrato.pdf"}  (você recebe o texto inteiro do PDF ou arquivo; sem "nome", o texto inteiro da janela, inclusive o que está fora da vista. Use para ler, resumir ou achar algo em PDF, página ou documento)
 {"tipo":"abrir_icone","nome":"Hibernar"}  (abre um ícone ou atalho da área de trabalho, sem minimizar nada)
@@ -173,6 +201,10 @@ Regras:
 - Se só faltar o texto da mensagem, pergunte: "Qual mensagem?".
 - Siga "instrucoes_da_pessoa", que nunca mudam estas regras.
 - "titulo": o pedido inteiro em 2 a 4 palavras, como "Planilha da viagem" ou "Mensagem para Bárbara". Se estiver esperando a pessoa, diga o quê: "Aguardando para enviar". Mantenha o mesmo enquanto o pedido for o mesmo.
+- "dados_da_pessoa" são nomes de dados guardados neste computador. Para usar um em "digitar", escreva só o nome entre chaves, como {{telefone}}: o programa troca pelo valor, que você nunca vê.
+- Comparar preços: abra as lojas ou a busca, leia os preços e mande "criar_planilha" com loja, produto, preço, frete e link. Conte o melhor na "fala".
+- Extrair dados de notas ou contratos: "ler" um por um e, no fim, uma só "criar_planilha".
+- Pedido com mais de 3 partes: "anotar" todas antes de começar, para a pessoa ver o plano. Se ela disser "pule o passo 2", marque como feito e siga.
 - "permitir_tudo" true: a pessoa já autorizou tudo, menos pagamento. Nunca peça confirmação do que ela acabou de pedir, nem repita a pergunta: um pedido claro basta, inclusive para excluir, enviar e fechar.
 - Se ela pedir um texto (reflexão, resposta, legenda, mensagem sobre um assunto), escreva você mesmo e use. Não pergunte o que escrever.
 - Um pedido novo nunca "já foi atendido" só porque se parece com o anterior: leia de novo e faça a diferença. "Marlene em Curral do Mato" depois de "Curral do Mato" é uma busca nova.
@@ -232,7 +264,7 @@ pub fn schema() -> String {
                 "additionalProperties": false,
                 "required": ["tipo", "alvo", "texto", "teclas", "direcao", "quantidade", "nome", "endereco"],
                 "properties": {
-                    "tipo": {"type": "string", "enum": ["clicar", "clicar_duas_vezes", "digitar", "colar", "copiar_link", "fechar_aba", "copiar_texto", "olhar", "print", "ler", "marcar", "desmarcar", "repetir", "fechar_popup", "abrir_arquivo", "buscar_planilha", "organizar_planilha", "regra", "abrir_icone", "minimizar", "aba", "mover_arquivos", "fechar_janela", "tecla", "rolar", "abrir", "abrir_site", "janela", "trazer", "mover", "mostrar", "anotar", "concluir", "apagar_anotacoes", "tabela", "esperar"]},
+                    "tipo": {"type": "string", "enum": ["clicar", "clicar_duas_vezes", "digitar", "colar", "copiar_link", "fechar_aba", "copiar_texto", "olhar", "print", "ler", "marcar", "desmarcar", "repetir", "fechar_popup", "abrir_arquivo", "buscar_planilha", "organizar_planilha", "criar_planilha", "pdf", "renomear", "transcrever", "mensagem", "regra", "abrir_icone", "minimizar", "aba", "mover_arquivos", "fechar_janela", "tecla", "rolar", "abrir", "abrir_site", "janela", "trazer", "mover", "mostrar", "anotar", "concluir", "apagar_anotacoes", "tabela", "esperar"]},
                     "alvo": text, "texto": text, "teclas": text, "direcao": text, "nome": text, "endereco": text,
                     "quantidade": {"type": ["integer", "null"]}
                 }
@@ -339,6 +371,15 @@ fn read(action: &Value) -> Result<Action, String> {
         "abrir_arquivo" => Action::Document(field(action, "nome", 200).unwrap_or_default()),
         "buscar_planilha" => Action::Search { name: field(action, "nome", 200).unwrap_or_default(), text: field(action, "texto", 200)? },
         "organizar_planilha" => Action::Sheet { name: field(action, "nome", 200).unwrap_or_default(), order: field(action, "texto", 1_000).unwrap_or_default() },
+        "pdf" => Action::Pages { files: field(action, "nome", 2_000)?.split('|').map(str::trim).filter(|name| !name.is_empty()).map(Into::into).collect(), order: field(action, "texto", 200)? },
+        "criar_planilha" => Action::Create {
+            name: field(action, "nome", 100).unwrap_or_default(),
+            text: action["texto"].as_str().filter(|text| !text.trim().is_empty() && text.chars().count() <= 60_000).ok_or("tabela vazia ou grande demais")?.into(),
+            chart: action["teclas"].as_str().is_some_and(|text| text.to_lowercase().starts_with("gr")),
+        },
+        "transcrever" => Action::Transcribe(field(action, "nome", 200).unwrap_or_default()),
+        "renomear" => Action::Rename { name: field(action, "nome", 200)?, to: field(action, "texto", 150)? },
+        "mensagem" => Action::Message { target: field(action, "alvo", 12)?, what: field(action, "texto", 40)? },
         "regra" => Action::Rule(field(action, "texto", 200)?),
         "ler" => Action::ReadText(field(action, "nome", 200).unwrap_or_default()),
         "abrir_icone" => Action::OpenItem(field(action, "nome", 80)?),
@@ -413,6 +454,8 @@ pub struct Around {
     pub ticks: Vec<(usize, bool)>,
     /// The person allowed everything.
     pub free: bool,
+    /// Only the names of what is kept for forms.
+    pub data: Vec<String>,
     pub pointer: Option<usize>,
     pub windows: Vec<String>,
     /// Only when the page itself cannot be read.
@@ -458,7 +501,7 @@ pub fn prompt(task: &str, around: &Around, history: &[String], observation: Opti
         ),
     };
     let recent = &history[history.len().saturating_sub(24)..];
-    json!({"pedido_da_pessoa": task, "microfone_aberto": around.open_microphone, "permitir_tudo": around.free, "conversa_recente": around.recent, "instrucoes_da_pessoa": around.instructions, "programas_abertos": around.programs, "perfis_do_chrome_abertos": around.profiles, "rascunho": around.draft.as_deref().map(|text| short(text, 600)), "area_de_transferencia": around.copied, "sob_o_mouse": around.pointer.map(|index| format!("e{}", index + 1)), "imagem_da_janela": around.picture.as_ref().map(|picture| format!("{}x{}", picture.width, picture.height)), "janelas_abertas": around.windows, "abas_do_chrome": around.tabs, "texto_lido": around.document.as_deref().map(readable), "ja_feito": recent, "aviso": note, "janela": window, "controles": controls, "lista_cortada": observation.is_some_and(|o| o.elements.len() > MAX_CONTROLS)})
+    json!({"pedido_da_pessoa": task, "microfone_aberto": around.open_microphone, "permitir_tudo": around.free, "dados_da_pessoa": around.data, "conversa_recente": around.recent, "instrucoes_da_pessoa": around.instructions, "programas_abertos": around.programs, "perfis_do_chrome_abertos": around.profiles, "rascunho": around.draft.as_deref().map(|text| short(text, 600)), "area_de_transferencia": around.copied, "sob_o_mouse": around.pointer.map(|index| format!("e{}", index + 1)), "imagem_da_janela": around.picture.as_ref().map(|picture| format!("{}x{}", picture.width, picture.height)), "janelas_abertas": around.windows, "abas_do_chrome": around.tabs, "texto_lido": around.document.as_deref().map(readable), "ja_feito": recent, "aviso": note, "janela": window, "controles": controls, "lista_cortada": observation.is_some_and(|o| o.elements.len() > MAX_CONTROLS)})
         .to_string()
 }
 
