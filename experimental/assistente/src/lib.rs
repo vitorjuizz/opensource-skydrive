@@ -9,6 +9,7 @@ pub mod desk;
 pub mod draw;
 #[cfg(windows)]
 pub mod eyes;
+pub mod files;
 pub mod grants;
 pub mod guard;
 #[cfg(windows)]

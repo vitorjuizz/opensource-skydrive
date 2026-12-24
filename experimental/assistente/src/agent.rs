@@ -91,6 +91,13 @@ pub trait Desktop {
     fn close_tab(&mut self, _: &Window, _: &str) -> Result<Option<String>, String> {
         Err("não consigo fechar abas aqui".into())
     }
+    /// Titles of the tabs of a browser, and the choice of one.
+    fn tabs(&mut self, _: &Window, _: Option<&str>) -> Result<Vec<String>, String> {
+        Err("não consigo ver as abas".into())
+    }
+    fn move_files(&mut self, _: &WindowRef, _: &[String], _: &str) -> Result<String, String> {
+        Err("não consigo mover arquivos aqui".into())
+    }
     /// A picture of the window, that is deleted after one question.
     fn picture(&mut self, _: &WindowRef) -> Option<Picture> {
         None
@@ -662,7 +669,13 @@ impl<'a> Task<'a> {
                 Ok(Local::Done(format!("\"{}\" está na tela {}, {state}.", guard::clean(&window.title), window.monitor)))
             }
             Command::CloseWindow(name) => {
-                let window = self.window(name, request)?;
+                let window = match self.window(name, request) {
+                    Ok(window) if places::is_program(name, &window) => window,
+                    // Not a program: something inside of one.
+                    Ok(_) | Err(Local::Refused(_)) if self.doubt.is_none() => return Ok(Local::Model),
+                    Ok(_) => return Ok(Local::Model),
+                    Err(other) => return Err(other),
+                };
                 let action = Action::CloseWindow { name: window.title.clone(), process: window.process.clone() };
                 self.closing = Some(window);
                 match self.step(&action, None) {
@@ -827,6 +840,34 @@ impl<'a> Task<'a> {
                 let field = local::paste_field(o).filter(|index| guard::is_chat(&o.elements[*index].name))?;
                 self.desktop.written(o, field)
             });
+            let mut open = Vec::new();
+            for window in windows.iter().take(20) {
+                let profile = profiles
+                    .iter()
+                    .find(|p| window.profile.as_ref().is_some_and(|folder| folder.replace(' ', "") == p.folder.replace(' ', "")))
+                    .map(|p| format!(", perfil {}", p.name))
+                    .unwrap_or_default();
+                let state = if window.minimized {
+                    "minimizada"
+                } else if window.covered {
+                    "atrás de outra"
+                } else {
+                    "à vista"
+                };
+                // The title goes only where the person already released the texts.
+                let known =
+                    self.released(Some(&grants::sending(&window.process))) && !guard::private_window(&WindowRef { id: String::new(), title: window.title.clone(), process: window.process.clone() });
+                let title = if known { format!(" \"{}\"", window.title.chars().take(80).collect::<String>()) } else { String::new() };
+                open.push(format!("{}{title}{profile}, tela {}, {state}", window.process, window.monitor));
+            }
+            self.around.windows = open;
+            self.around.tabs = Vec::new();
+            if observation.is_none() {
+                let here = self.target.clone().or_else(|| self.desktop.front().and_then(|front| windows.iter().find(|w| w.title == front.title).cloned()));
+                if let Some(here) = here.filter(|w| guard::BROWSERS.contains(&w.process.as_str())) {
+                    self.around.tabs = self.desktop.tabs(&here, None).unwrap_or_default();
+                }
+            }
             self.around.copied = match self.desktop.copied() {
                 Ok(Some(text)) if guard::is_link(&text) => "um link",
                 Ok(Some(_)) => "um texto",
@@ -974,7 +1015,7 @@ impl<'a> Task<'a> {
                         let free = match next {
                             Action::Paste { target, .. } => target.is_empty(),
                             Action::CopyLink(target) => target.is_none(),
-                            Action::SwitchWindow(_) | Action::Bring(_) | Action::MoveTo { .. } | Action::OpenSite(_) | Action::Minimize(_) | Action::CloseWindow { .. } => true,
+                            Action::SwitchWindow(_) | Action::Bring(_) | Action::MoveTo { .. } | Action::OpenSite(_) | Action::Minimize(_) | Action::CloseWindow { .. } | Action::Tab(_) => true,
                             _ => false,
                         };
                         if !free {
@@ -1302,6 +1343,23 @@ impl<'a> Task<'a> {
                 }
                 self.typed_in = None;
                 return Ok(seen.elements[index].role != "Edit");
+            }
+            Action::Tab(name) => {
+                let browsers: Vec<Window> = match &self.target {
+                    Some(target) if guard::BROWSERS.contains(&target.process.as_str()) => vec![target.clone()],
+                    _ => self.desktop.windows().into_iter().filter(|w| guard::BROWSERS.contains(&w.process.as_str())).collect(),
+                };
+                for window in browsers {
+                    if self.desktop.tabs(&window, Some(name)).is_ok() {
+                        self.target = self.desktop.windows().into_iter().find(|w| w.handle == window.handle).or(Some(window));
+                        return Ok(true);
+                    }
+                }
+                return Err("não achei essa aba no Chrome".into());
+            }
+            Action::MoveFiles { names, folder } => {
+                let said = self.desktop.move_files(&seen()?.window, names, folder)?;
+                self.person.say(&format!("{said}."));
             }
             Action::Minimize(name) => {
                 let ask = Request { command: Command::Minimize(name.clone()), target: None, behind: true };

@@ -29,6 +29,13 @@ pub enum Action {
     /// Puts a text of the screen, or of the memory, in the clipboard.
     CopyText(String),
     Minimize(String),
+    /// Chooses a tab of Chrome by its title.
+    Tab(String),
+    /// Files of the folder that the Explorer shows, to a folder inside it.
+    MoveFiles {
+        names: Vec<String>,
+        folder: String,
+    },
     /// The program is found on this computer; the model gives only the name.
     CloseWindow {
         name: String,
@@ -79,6 +86,8 @@ Ações possíveis:
 {"tipo":"colar","alvo":"e3"}  (cola no campo o que está copiado; você não vê o texto. Sem "alvo", cola no campo de mensagem da janela)
 {"tipo":"fechar_aba","nome":"Google Agenda"}  (fecha essa aba do Chrome; sem "nome", a aba que está à vista. Para fechar aba use sempre esta ação: o botão "Fechar" da janela fecha o navegador inteiro)
 {"tipo":"copiar_texto","texto":"202612012380847"}  (põe na área de transferência um texto que você leu na tela ou na conversa)
+{"tipo":"aba","nome":"Gmail"}  (vai para essa aba do Chrome; serve também quando a aba atual é de banco e está bloqueada)
+{"tipo":"mover_arquivos","texto":"nota 1|foto.png","nome":"Documentos"}  (move arquivos da pasta aberta no Explorador para uma subpasta dela; cria a subpasta se não existir; uma ação por subpasta)
 {"tipo":"minimizar","nome":"Foxit"}
 {"tipo":"fechar_janela","nome":"Explorador de Arquivos"}
 {"tipo":"olhar"}  (você recebe uma imagem da janela; use quando a pessoa falar de desenho, ícone, seta, cor ou posição, ou quando a lista não explicar a tela)
@@ -114,6 +123,9 @@ Regras:
 - "sob_o_mouse" é o controle onde está o mouse da pessoa: é o "aqui", "onde está meu mouse", "esse".
 - "(contém: ...)" é o que já está escrito no campo. "digitar" troca esse conteúdo pelo texto novo; em um texto longo, acrescenta no fim.
 - Depois de digitar em uma busca, ponha "fim":false e veja os resultados. Se não apareceram, olhe a lista principal: a conversa pode já estar à vista. Tente também só a primeira parte do nome.
+- "Organize a pasta": não pergunte como. Mova os arquivos soltos para as subpastas que já existem pelo assunto ou tipo (instaladores, imagens, documentos), com "mover_arquivos", e conte o que fez. Só pergunte se a pasta não está clara.
+- "Feche a pesquisa", "a conversa", "o post" ou "a imagem" é o X ou o Limpar dentro da página ou do programa. Só feche aba do Chrome se a pessoa disser "aba" e ficar claro qual é.
+- "janelas_abertas" diz o que está aberto e em que tela (monitor).
 - "módulo", "aba", "seção" e "tela" de um sistema são itens do menu dele. Um pedido sobre conversas, grupos ou contatos é no WhatsApp, e não no Google.
 - Quando terminar com "fim":true, a "fala" diz em uma frase curta o resultado. Nunca termine calado um pedido claro.
 - Use só alvos "eN" da lista mais recente. Nunca invente alvo.
@@ -139,7 +151,7 @@ pub fn schema() -> String {
                 "additionalProperties": false,
                 "required": ["tipo", "alvo", "texto", "teclas", "direcao", "quantidade", "nome", "endereco"],
                 "properties": {
-                    "tipo": {"type": "string", "enum": ["clicar", "clicar_duas_vezes", "digitar", "colar", "copiar_link", "fechar_aba", "copiar_texto", "olhar", "minimizar", "fechar_janela", "tecla", "rolar", "abrir", "abrir_site", "janela", "trazer", "mover", "mostrar", "esperar"]},
+                    "tipo": {"type": "string", "enum": ["clicar", "clicar_duas_vezes", "digitar", "colar", "copiar_link", "fechar_aba", "copiar_texto", "olhar", "minimizar", "aba", "mover_arquivos", "fechar_janela", "tecla", "rolar", "abrir", "abrir_site", "janela", "trazer", "mover", "mostrar", "esperar"]},
                     "alvo": text, "texto": text, "teclas": text, "direcao": text, "nome": text, "endereco": text,
                     "quantidade": {"type": ["integer", "null"]}
                 }
@@ -177,6 +189,10 @@ pub fn parse(answer: &str) -> Result<Plan, String> {
                 Action::CopyText(action["texto"].as_str().map(str::trim).filter(|text| !text.is_empty() && text.chars().count() <= MAX_TEXT).ok_or("texto ausente ou longo demais")?.into())
             }
             "olhar" => Action::Look,
+            "aba" => Action::Tab(field(action, "nome", 120)?),
+            "mover_arquivos" => {
+                Action::MoveFiles { names: field(action, "texto", 3_000)?.split('|').map(str::trim).filter(|name| !name.is_empty()).map(Into::into).collect(), folder: field(action, "nome", 100)? }
+            }
             "minimizar" => Action::Minimize(field(action, "nome", 120)?),
             "fechar_janela" => Action::CloseWindow { name: field(action, "nome", 120)?, process: String::new() },
             "tecla" => Action::Key(field(action, "teclas", 30)?.to_lowercase().replace(' ', "")),
@@ -224,6 +240,9 @@ pub struct Around {
     /// What fields already have, by position.
     pub fields: Vec<(usize, String)>,
     pub pointer: Option<usize>,
+    pub windows: Vec<String>,
+    /// Only when the page itself cannot be read.
+    pub tabs: Vec<String>,
     pub picture: Option<crate::agent::Picture>,
     pub instructions: String,
     /// Files of the programs that are open. No titles.
@@ -256,7 +275,7 @@ pub fn prompt(task: &str, around: &Around, history: &[String], observation: Opti
         ),
     };
     let recent = &history[history.len().saturating_sub(24)..];
-    json!({"pedido_da_pessoa": task, "microfone_aberto": around.open_microphone, "conversa_recente": around.recent, "instrucoes_da_pessoa": around.instructions, "programas_abertos": around.programs, "perfis_do_chrome_abertos": around.profiles, "rascunho": around.draft.as_deref().map(|text| short(text, 600)), "area_de_transferencia": around.copied, "sob_o_mouse": around.pointer.map(|index| format!("e{}", index + 1)), "imagem_da_janela": around.picture.as_ref().map(|picture| format!("{}x{}", picture.width, picture.height)), "ja_feito": recent, "aviso": note, "janela": window, "controles": controls, "lista_cortada": observation.is_some_and(|o| o.elements.len() > MAX_CONTROLS)})
+    json!({"pedido_da_pessoa": task, "microfone_aberto": around.open_microphone, "conversa_recente": around.recent, "instrucoes_da_pessoa": around.instructions, "programas_abertos": around.programs, "perfis_do_chrome_abertos": around.profiles, "rascunho": around.draft.as_deref().map(|text| short(text, 600)), "area_de_transferencia": around.copied, "sob_o_mouse": around.pointer.map(|index| format!("e{}", index + 1)), "imagem_da_janela": around.picture.as_ref().map(|picture| format!("{}x{}", picture.width, picture.height)), "janelas_abertas": around.windows, "abas_do_chrome": around.tabs, "ja_feito": recent, "aviso": note, "janela": window, "controles": controls, "lista_cortada": observation.is_some_and(|o| o.elements.len() > MAX_CONTROLS)})
         .to_string()
 }
 

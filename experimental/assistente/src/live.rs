@@ -75,6 +75,8 @@ impl Talk {
             (350, 200)
         } else if local::unfinished(&text) {
             (2_600, 900)
+        } else if local::hasty(&text) {
+            (1_500, 700)
         } else if ended {
             (650, 350)
         } else {

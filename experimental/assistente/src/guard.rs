@@ -26,6 +26,7 @@ const ENTER: &str = "Enter pode enviar ou confirmar";
 const PASTE_LINK: &str = "confira o link e o lugar. Colar não envia";
 const PASTE: &str = "confira o que está copiado e o lugar. Colar não envia";
 const NUMBERS: &str = "o texto tem número que parece documento ou código. Confira antes";
+const MOVES: &str = "muda arquivos de lugar, sem apagar nem substituir nenhum";
 const CLOSES: &str = "fecha a janela inteira, com todas as abas";
 pub const BROWSERS: [&str; 9] = ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "arc.exe", "chromium.exe", "msedgewebview2.exe"];
 const KEYS: &str = "pode gravar, reenviar ou apagar";
@@ -78,7 +79,9 @@ fn has(text: &str, words: &[&str]) -> bool {
 
 /// Windows the assistant does not read, so their text never reaches the model.
 pub fn private_window(window: &WindowRef) -> bool {
-    scope::is_excluded(&window.process) || has(&window.title, &BANKS)
+    // A search about a bank is not the bank.
+    let search = BROWSERS.contains(&window.process.to_lowercase().as_str()) && has(&window.title, &["pesquisa google", "google search", "pesquisar"]);
+    scope::is_excluded(&window.process) || (has(&window.title, &BANKS) && !search)
 }
 
 fn risky_program(process: &str) -> bool {
@@ -99,7 +102,9 @@ pub fn is_passage(role: &str, name: &str) -> bool {
 }
 
 fn words(name: &str) -> (bool, bool, bool) {
-    let groups = dictionary::groups(name);
+    // "Ver publicação" names a post. To publish is another word.
+    let clean = dictionary::normalize(name).split(' ').filter(|word| !matches!(*word, "publicacao" | "publicacoes")).collect::<Vec<_>>().join(" ");
+    let groups = dictionary::groups(if clean.len() < name.len() && dictionary::normalize(name) != clean { &clean } else { name });
     let money = groups.contains(&Group::Money);
     let login = groups.contains(&Group::Credential);
     (money, login, groups.iter().any(|group| !group.is_sensitive()))
@@ -108,7 +113,16 @@ fn words(name: &str) -> (bool, bool, bool) {
 /// `typed_in` is the name of the field that received the last text of this task.
 pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Option<&WindowRef>, typed_in: Option<&str>) -> Verdict {
     match action {
-        Action::Wait | Action::Look | Action::Minimize(_) | Action::CopyText(_) | Action::CloseTab(_) | Action::Arrange(_) | Action::Bring(_) | Action::MoveTo { .. } | Action::SwitchWindow(_) => {
+        Action::Wait
+        | Action::Look
+        | Action::Minimize(_)
+        | Action::Tab(_)
+        | Action::CopyText(_)
+        | Action::CloseTab(_)
+        | Action::Arrange(_)
+        | Action::Bring(_)
+        | Action::MoveTo { .. }
+        | Action::SwitchWindow(_) => {
             return Go;
         }
         Action::OpenApp(name) => {
@@ -122,6 +136,7 @@ pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Optio
         }
         // Another program asks by itself about what was not saved; Chrome closes every tab.
         Action::CloseWindow { process, .. } => return if BROWSERS.contains(&process.as_str()) || process.is_empty() { Ask(CLOSES) } else { Go },
+        Action::MoveFiles { .. } => return Ask(MOVES),
         Action::OpenSite(address) => return site(address),
         _ => {}
     }
@@ -310,6 +325,8 @@ pub fn describe(action: &Action, element: Option<&AccessibleElement>, window: Op
         Action::Type { text, .. } => format!("Escrever \"{}\" no campo {what}{place}", clean(text)),
         Action::Paste { text, .. } if text.is_empty() => format!("Colar no campo {what}{place} o que está copiado"),
         Action::Paste { text, .. } => format!("Colar \"{}\" no campo {what}{place}", clean(text)),
+        Action::Tab(name) => format!("Ir para a aba \"{}\"", clean(name)),
+        Action::MoveFiles { names, folder } => format!("Mover para a pasta \"{}\": {}", clean(folder), names.iter().map(|name| clean(name)).collect::<Vec<_>>().join(", ")),
         Action::Minimize(name) => format!("Minimizar \"{}\"", clean(name)),
         Action::CloseWindow { name, .. } => format!("Fechar a janela \"{}\"", clean(name)),
         Action::Look => "Olhar a janela".into(),
@@ -410,6 +427,14 @@ mod tests {
     #[test]
     fn content_about_money_can_be_opened_only_with_a_card() {
         assert!(matches!(click("ListItem", "Comprovante de pagamento"), Ask(_)));
+    }
+
+    #[test]
+    fn a_search_about_a_bank_is_not_the_bank() {
+        assert!(!private_window(&window("Banco Bradesco - Pesquisa Google - Google Chrome", "chrome.exe")));
+        assert!(private_window(&window("Banco Bradesco | Para Você - Google Chrome", "chrome.exe")));
+        assert!(private_window(&window("Bradesco Pesquisa Google", "bradesco.exe")));
+        assert_eq!((click("Hyperlink", "Publicações novas"), click("Button", "Publicar")), (Go, Ask(CONSEQUENCE)));
     }
 
     #[test]

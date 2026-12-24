@@ -388,6 +388,16 @@ impl Desktop for Computer {
         std::thread::sleep(Duration::from_millis(900));
     }
 
+    fn tabs(&mut self, window: &Window, choose: Option<&str>) -> Result<Vec<String>, String> {
+        self.quiet.as_ref().ok_or("sem acessibilidade")?.tabs(desk::hwnd(window), choose)
+    }
+
+    fn move_files(&mut self, window: &WindowRef, names: &[String], folder: &str) -> Result<String, String> {
+        let window = handle(&window.id).ok_or("janela desconhecida")?;
+        let here = crate::files::explorer_folder(window.0 as isize).ok_or("não consegui saber qual pasta está aberta")?;
+        crate::files::organize(&here, names, folder)
+    }
+
     fn close_tab(&mut self, window: &Window, name: &str) -> Result<Option<String>, String> {
         self.quiet.as_ref().ok_or("sem acessibilidade")?.close_tab(desk::hwnd(window), name)
     }

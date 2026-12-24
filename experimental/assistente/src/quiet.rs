@@ -180,6 +180,25 @@ impl Quiet {
         }
     }
 
+    /// Names of the tabs of the browser, and which one is seen. A name chooses it.
+    pub fn tabs(&self, window: HWND, choose: Option<&str>) -> Result<Vec<String>, String> {
+        let kind = variant(VT_I4.0, |inner| inner.lVal = UIA_TabItemControlTypeId.0);
+        // SAFETY: only reads; the press is the one of the tab itself.
+        unsafe {
+            let condition = self.client.CreatePropertyCondition(UIA_ControlTypePropertyId, &kind).map_err(|_| "a acessibilidade falhou")?;
+            let list = self.root(window)?.FindAll(TreeScope_Descendants, &condition).map_err(|_| "não achei as abas")?;
+            let text = |value: windows::core::Result<BSTR>| value.map(|value| String::from_utf16_lossy(&value)).unwrap_or_default();
+            let tabs: Vec<_> = (0..list.Length().unwrap_or(0)).filter_map(|index| list.GetElement(index).ok()).filter(|tab| text(tab.CurrentClassName()) == "Tab").collect();
+            let names: Vec<String> = tabs.iter().map(|tab| text(tab.CurrentName())).collect();
+            if let Some(wanted) = choose {
+                let fits: Vec<usize> = names.iter().enumerate().filter(|(_, name)| crate::places::resembles(wanted, name)).map(|(index, _)| index).collect();
+                let index = *fits.first().ok_or("não achei essa aba")?;
+                self.press(&tabs[index]).map_err(|_| "não consegui ir para essa aba")?;
+            }
+            Ok(names)
+        }
+    }
+
     /// Closes one tab of the strip of Chrome. `Ok(None)` when no tab has this name.
     pub fn close_tab(&self, window: HWND, name: &str) -> Result<Option<String>, String> {
         let kind = |id: i32| variant(VT_I4.0, |inner| inner.lVal = id);

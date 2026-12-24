@@ -151,6 +151,12 @@ fn to_screen(words: &[&str]) -> Option<(String, Screen)> {
 /// The name, without what only connects.
 /// "a tela do Foxit" is the window of the Foxit. A plain "essa tela" is for the model.
 fn window_name(words: &[&str]) -> Option<String> {
+    // What is inside a page or a program has its own way to close.
+    const INSIDE: [&str; 20] =
+        ["conversa", "pesquisa", "busca", "post", "publicacao", "mensagem", "imagem", "foto", "menu", "video", "aviso", "voce", "abriu", "pagina", "chat", "tudo", "isso", "esse", "aba", "arquivo"];
+    if words.iter().any(|word| INSIDE.contains(word)) {
+        return None;
+    }
     let rest = match words {
         ["a" | "essa" | "esta" | "minha", rest @ ..] => rest,
         all => all,
@@ -293,6 +299,10 @@ fn closing(words: &[&str]) -> Option<Command> {
     while let Some((_, others)) = name.split_last().filter(|(word, _)| FILL.contains(word)) {
         name = others;
     }
+    // "a aba que você abriu", "em branco" and "de pesquisa" need the memory or the eyes.
+    if name.iter().any(|word| matches!(*word, "voce" | "abriu" | "branco" | "pesquisa" | "busca" | "primeira" | "ultima" | "outra" | "e")) && name.len() < 5 {
+        return None;
+    }
     Some(Command::CloseTab(name.join(" ")))
 }
 
@@ -315,6 +325,11 @@ fn lacking(clean: &str) -> bool {
         }
     }
     true
+}
+
+/// It would close the tab that is seen: "do Chat" may still come.
+pub fn hasty(text: &str) -> bool {
+    matches!(parse(text), Some(Command::CloseTab(name)) if name.is_empty())
 }
 
 /// Speaks of something that only the eyes find.
@@ -462,7 +477,7 @@ pub fn unfinished(text: &str) -> bool {
             "sobre",
         ]
         .contains(&last)
-        || matches!(last, "modulo" | "programa" | "sistema" | "conversa" | "grupo" | "botao" | "clique" | "abra" | "digite" | "pesquise") && clean.split(' ').count() <= 6
+        || matches!(last, "modulo" | "programa" | "perfil" | "pasta" | "site" | "sistema" | "conversa" | "grupo" | "botao" | "clique" | "abra" | "digite" | "pesquise") && clean.split(' ').count() <= 6
         // A place, and nothing to do there yet.
         || (matches!(clean.split(' ').next(), Some("no" | "na" | "nesse" | "nessa")) && clean.split(' ').count() <= 4)
         || lacking(&clean)
@@ -556,7 +571,7 @@ pub fn parse(text: &str) -> Option<Command> {
             if rest.iter().any(|word| matches!(*word, "onde" | "como")) {
                 return None;
             }
-            short(named(&rest[..end]).map(Command::Show))
+            short(window_name(&rest[..end]).map(Command::Show))
         }
         "mova" | "move" | "mover" | "passe" | "passa" | "passar" | "leve" | "leva" | "levar" | "jogue" | "joga" | "jogar" | "coloque" | "coloca" | "colocar" | "manda" | "mande" | "bota" | "ponha" => {
             to_screen(rest).map(|(name, screen)| Command::Move(name, screen))
@@ -826,7 +841,19 @@ mod tests {
         assert_eq!(parse("Clique em minimizar a tela do Foxit"), Some(Command::Minimize("foxit".into())));
         assert_eq!(parse("Feche o Explorador de Arquivos"), Some(Command::CloseWindow("explorador de arquivos".into())));
         assert_eq!(parse("minimize a janela do Chrome"), Some(Command::Minimize("chrome".into())));
-        assert_eq!(parse("feche essa tela"), None);
+        for text in [
+            "feche essa tela",
+            "Feche a pesquisa",
+            "Feche a conversa com Domenico",
+            "Feche esse perfil que você abriu",
+            "fechar esse post do Francesco",
+            "Feche a aba de pesquisa",
+            "Feche a aba que você abriu",
+            "Traga a tela para cima",
+        ] {
+            assert_eq!(parse(text), None, "{text}");
+        }
+        assert!(unfinished("Abra a pasta") && unfinished("Abra o perfil") && hasty("Feche essa aba") && !hasty("feche a aba do UOL"));
         assert_eq!((ordinal("A tela um"), ordinal("Um"), ordinal("a segunda janela")), (Some(1), Some(1), Some(2)));
     }
 

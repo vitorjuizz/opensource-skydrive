@@ -177,7 +177,20 @@ fn best<T>(list: impl Iterator<Item = (u32, T)>) -> Found<T> {
 
 pub fn find_profile(name: &str, profiles: &[Profile]) -> Found<Profile> {
     let name = name.strip_prefix("perfil ").unwrap_or(name);
+    // "João Vitor" is the profile called VITOR, before another one of an account of João.
+    let words = sound(name);
+    let mut own = profiles.iter().filter(|p| fits(name, &p.name) > 0 || (p.name.len() >= 4 && words.split(' ').any(|word| word == sound(&p.name))));
+    if let (Some(profile), None) = (own.next(), own.next()) {
+        return Found::One(profile.clone());
+    }
     best(profiles.iter().map(|profile| (likeness(name, profile), profile.clone())))
+}
+
+/// Whether a spoken name is of the program of this window, and not of what it shows.
+pub fn is_program(name: &str, window: &Window) -> bool {
+    let known = PROGRAMS.iter().any(|(file, known)| *file == window.process && sound(known) == sound(name));
+    let last = parts(&window.title).pop().unwrap_or_default();
+    known || normalize(name).contains("perfil") || resembles(name, &last) || resembles(name, window.process.trim_end_matches(".exe")) || sound(&window.title) == sound(name)
 }
 
 /// The name of the profile is worth a little more than the others.
@@ -418,6 +431,16 @@ mod tests {
         assert!(resembles("Google Agenda", "Vértice - Agenda - Google Agenda"));
         assert!(resembles("sky", "Conheça o Skydive | OpenAI"));
         assert!(!resembles("agenda", "WhatsApp") && !resembles("", "WhatsApp"));
+    }
+
+    #[test]
+    fn the_own_name_of_a_profile_comes_before_the_account() {
+        let list = profiles(
+            r#"{"profile":{"info_cache":{"Default":{"name":"Vértice"},"Profile 1":{"name":"VITOR","gaia_name":"Vitor Juiz"},"Profile 2":{"name":"SENAI","gaia_name":"João Vitor Ferreira"}}}}"#,
+        );
+        for (name, folder) in [("joão vitor", "Profile 1"), ("vitor", "Profile 1"), ("senai", "Profile 2"), ("vértice", "Default")] {
+            assert!(matches!(find_profile(name, &list), Found::One(p) if p.folder == folder), "{name}");
+        }
     }
 
     #[test]

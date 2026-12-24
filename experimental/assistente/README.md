@@ -74,6 +74,10 @@ O programa manda ao plano a lista de botões e campos da janela. Quando a lista 
 
 O modelo rápido começa o pedido. O que pensa mais entra sozinho quando há imagem ou quando um passo falha.
 
+## Organizar uma pasta
+
+"Organize a pasta" move os arquivos soltos da pasta aberta no Explorador para subpastas dela, com um cartão que mostra a lista. Não apaga, não substitui e não sai da pasta. Não há "desfazer" automático: a resposta e a memória dizem o que foi movido.
+
 ## Memória
 
 O programa guarda os últimos 40 pedidos, o que foi feito em cada um e em que janela, por até 12 horas. Os 14 mais recentes vão com cada pedido que precisa da IA, para que "ela", "essa conversa" e "de novo" tenham sentido. O arquivo `memoria.dat` fica cifrado pelo Windows para a conta da pessoa. Pedidos que citam senha, código ou cartão não são guardados. "Esqueça a conversa" apaga tudo.

@@ -60,6 +60,8 @@ pub fn scope(action: &Action, element: Option<&AccessibleElement>, window: Optio
         Action::SwitchWindow(_) | Action::Bring(_) | Action::MoveTo { .. } | Action::Arrange(_) => return make(&["janela"], "Abrir, trazer, mover e minimizar janelas".into()),
         Action::CopyText(_) => return make(&["copiar_texto"], "Copiar textos da tela".into()),
         Action::CloseWindow { process, .. } => return if process.is_empty() { None } else { make(&["fechar", process], format!("Fechar janelas de {process}")) },
+        Action::MoveFiles { .. } => return make(&["mover_arquivos"], "Mover arquivos para subpastas da mesma pasta".into()),
+        Action::Tab(_) => return make(&["aba"], "Trocar de aba no Chrome".into()),
         Action::Minimize(_) => return make(&["minimizar"], "Minimizar janelas".into()),
         Action::CloseTab(_) => return make(&["fechar_aba"], "Fechar abas do Chrome".into()),
         Action::Wait | Action::Look | Action::Show { .. } => return None,
