@@ -49,7 +49,16 @@ fn follows_portuguese_in_real_time() {
     let mut stream = Stream::default();
     let mut ends = Vec::new();
     let mut clock = Instant::now();
+    let mut events: Vec<(Duration, Hear)> = Vec::new();
     for file in ["abrir.wav", "longo.wav", "clicar.wav", "", "parar.wav"] {
+        if file == "parar.wav" {
+            // The order to stop drops what was not delivered yet, on purpose.
+            while events.iter().filter(|(_, event)| matches!(event, Hear::Sentence(_))).count() < 3 {
+                let Ok(event) = heard.recv_timeout(Duration::from_secs(60)) else { break };
+                events.push(event);
+            }
+            clock = Instant::now();
+        }
         let sound = if file.is_empty() { vec![0; 12 * 16_000] } else { samples(file) };
         for block in sound.chunks_exact(1_600) {
             clock += Duration::from_millis(100);
@@ -62,7 +71,6 @@ fn follows_portuguese_in_real_time() {
         }
     }
     // A slow machine takes longer than the speech; the order is what matters.
-    let mut events = Vec::new();
     while let Ok(event) = heard.recv_timeout(Duration::from_secs(25)) {
         events.push(event);
     }

@@ -487,7 +487,7 @@ fn works_while_the_person_types() {
     report.check("fica no topo, no meio", seen() && r.top < 40 && ((r.left + r.right) / 2 - middle).abs() < 4, format!("{r:?}"));
     unsafe { SendMessageW(island, WM_CLOSE, None, None) };
     report.check("o X tira da tela", !seen(), app.text(LOG));
-    app.press(110);
+    unsafe { SendMessageW(app.panel, WM_COMMAND, Some(WPARAM(110)), None) };
     report.check("volta pelo ícone", seen(), "");
 
     println!("\nmedidas:\n{}", std::fs::read_to_string(local.join("OSSK Assistente").join("medidas.csv")).unwrap_or_default());
