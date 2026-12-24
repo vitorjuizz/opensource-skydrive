@@ -319,14 +319,35 @@ impl Desktop for Computer {
         let place = Quiet::bounds(&live).ok_or(needed("o campo não está à vista"))?;
         self.point(root, &place);
         let (x, y) = hands::center(&place);
-        if !mail::click(page, x, y) || !mail::text(page, text) {
-            return Err(needed("a página não recebeu"));
-        }
-        for _ in 0..20 {
-            std::thread::sleep(Duration::from_millis(25));
-            if read() == plain(text) {
+        // SAFETY: only reads which window is in front.
+        let front = || unsafe { GetForegroundWindow() }.0 as isize;
+        let before_front = front();
+        // First without the click, that makes Chrome come to the front.
+        for touch in [false, true] {
+            // SAFETY: asks the page to put its own cursor in the field.
+            let ready = if touch { mail::click(page, x, y) } else { unsafe { live.SetFocus() }.is_ok() };
+            std::thread::sleep(Duration::from_millis(40));
+            let sent = ready && mail::text(page, text);
+            let mut arrived = false;
+            for _ in 0..if sent { 16 } else { 0 } {
+                std::thread::sleep(Duration::from_millis(25));
+                arrived = read() == plain(text);
+                if arrived || (read() != before && touch) {
+                    break;
+                }
+            }
+            if front() != before_front && before_front != root.0 as isize {
+                if let Some(window) = desk::windows().into_iter().find(|w| w.handle == before_front && !w.minimized) {
+                    let _ = desk::bring(&window);
+                }
+            }
+            if arrived {
                 self.wrote = Some(root.0 as isize);
                 return Ok(());
+            }
+            // A part arrived: another try would write it twice.
+            if read() != before {
+                break;
             }
         }
         if read() == before { Err(needed("a página ignorou")) } else { Err(Hand::Failed("o campo ficou com outro texto".into())) }

@@ -506,9 +506,20 @@ fn works_while_the_person_types() {
     };
     let kept = || (desk::front() == typist.window.handle, cursor());
     rest();
+    let mine = typist.window.handle;
+    let watch = Arc::new(AtomicBool::new(true));
+    let (on, away) = (watch.clone(), Arc::new(AtomicUsize::new(0)));
+    let count = away.clone();
+    std::thread::spawn(move || {
+        while on.load(Ordering::Relaxed) {
+            count.fetch_add(usize::from(desk::front() != mine), Ordering::Relaxed);
+            wait(1);
+        }
+    });
     let started = Instant::now();
     let answer = app.ask("escreva bom dia, João no campo Digite uma mensagem no perfil Trabalho");
-    println!("  mensagem em {:?}; frente e mouse {:?}", started.elapsed(), kept());
+    watch.store(false, Ordering::Relaxed);
+    println!("  mensagem em {:?}; frente e mouse {:?}; janela da pessoa fora da frente por {} ms", started.elapsed(), kept(), away.load(Ordering::Relaxed));
     report.check("escreve na conversa sem o teclado da pessoa", open("RASCUNHO bom dia, João").is_some(), format!("{answer} {}", now(&office).title));
     report.check("sem tirar a janela nem o mouse da pessoa", kept() == (true, (190, 400)), format!("{:?}", kept()));
 

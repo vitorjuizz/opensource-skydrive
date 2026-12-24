@@ -208,7 +208,9 @@ impl Quiet {
             let list = self.root(window)?.FindAll(TreeScope_Descendants, &condition).map_err(|_| "não achei as abas")?;
             let text = |value: windows::core::Result<BSTR>| value.map(|value| String::from_utf16_lossy(&value)).unwrap_or_default();
             let tabs: Vec<_> = (0..list.Length().unwrap_or(0)).filter_map(|index| list.GetElement(index).ok()).filter(|tab| text(tab.CurrentClassName()) == "Tab").collect();
-            let names: Vec<String> = tabs.iter().map(|tab| text(tab.CurrentName())).collect();
+            // Chrome adds how much memory the tab uses.
+            let plain = |name: String| [" - Memory usage", " - Uso de memória", " - Uso da memória"].iter().find_map(|mark| name.split_once(mark).map(|(title, _)| title.to_string())).unwrap_or(name);
+            let names: Vec<String> = tabs.iter().map(|tab| plain(text(tab.CurrentName()))).collect();
             if let Some(wanted) = choose {
                 let fits: Vec<usize> = names.iter().enumerate().filter(|(_, name)| crate::places::resembles(wanted, name)).map(|(index, _)| index).collect();
                 let index = *fits.first().ok_or("não achei essa aba")?;
