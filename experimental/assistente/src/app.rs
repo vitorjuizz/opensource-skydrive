@@ -1,5 +1,6 @@
 use assistente::agent::{self, Answer, Mind, Person, Question, Task};
 use assistente::brain::{self, Kind, Relay};
+use assistente::bridge;
 use assistente::desk;
 use assistente::diary;
 use assistente::draw::{self, Canvas, area};
@@ -710,6 +711,8 @@ pub fn run() {
         let loader = apps.clone();
         let plan = KINDS[with(|state| state.plan).unwrap_or(0)];
         std::thread::spawn(move || eyes::load_apps(&loader));
+        bridge::register(&data_folder());
+        bridge::listen();
         std::thread::spawn(move || worker(receive, apps, folder, plan, Shared { window: send_event, grants, news, book, reader }));
         log("Olá! Diga ou escreva o que você quer fazer.");
         log("Exemplos: \"abrir o Bloco de Notas\", \"pesquise receitas de bolo\", \"onde fica o filtro da planilha?\".");
@@ -1303,6 +1306,7 @@ fn apply(extra: Extra) {
         }
         Extra::Update => update(),
         Extra::Phone => connect_phone(),
+        Extra::Extension => offer_extension(),
         Extra::NoPhone => {
             if let Some((_, on)) = with(|state| state.phone.take()).flatten() {
                 on.store(false, Ordering::Relaxed);
@@ -1328,8 +1332,9 @@ fn write_report() -> Option<String> {
     let last = lines[lines.len().saturating_sub(80)..].join("\r\n");
     let time = clock();
     let text = format!(
-        "Assistente OSSK {}\r\n\r\nPREFERÊNCIAS\r\n{}\r\nTEMPOS (ms_ate_agir;chamadas_ia;fim;ms_total;ms_lendo;ms_ia)\r\n{last}\r\n\r\nCONVERSA\r\n{}\r\n",
+        "Assistente OSSK {}, extensão em {} perfis\r\n\r\nPREFERÊNCIAS\r\n{}\r\nTEMPOS (ms_ate_agir;chamadas_ia;fim;ms_total;ms_lendo;ms_ia)\r\n{last}\r\n\r\nCONVERSA\r\n{}\r\n",
         env!("CARGO_PKG_VERSION"),
+        bridge::count(),
         read("preferencias.txt"),
         local::masked(&text_of(LOG).replace("\r\n", " \r\n "))
     );
@@ -1364,6 +1369,26 @@ fn update() {
     {
         say("O instalador não abriu.");
     }
+}
+
+/// Chrome only takes an extension of this kind by the hand of the person.
+fn offer_extension() {
+    let Some(folder) = bridge::folder() else { return say("Não achei a pasta da extensão. Instale o assistente de novo.") };
+    let count = bridge::count();
+    if count > 0 {
+        return say(&format!(
+            "A extensão está ativa em {count} {}. Para outro perfil, abra nele chrome://extensions e carregue a pasta {}.",
+            if count == 1 { "perfil" } else { "perfis" },
+            folder.display()
+        ));
+    }
+    let _ = assistente::clip::write(&folder.to_string_lossy());
+    if let Some(chrome) = desk::chrome() {
+        let _ = std::process::Command::new(chrome).arg("chrome://extensions/").spawn();
+    }
+    say(
+        "No Chrome, em chrome://extensions: ligue \"Modo do desenvolvedor\" (no alto, à direita), clique em \"Carregar sem compactação\", cole o endereço que já copiei e clique em Selecionar pasta. Depois diga \"a extensão está ligada?\".",
+    );
 }
 
 fn connect_phone() {

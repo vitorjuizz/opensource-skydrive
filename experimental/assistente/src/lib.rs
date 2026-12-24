@@ -2,6 +2,8 @@ pub mod agent;
 pub mod audio;
 pub mod brain;
 #[cfg(windows)]
+pub mod bridge;
+#[cfg(windows)]
 pub mod clip;
 pub mod codex;
 #[cfg(windows)]
@@ -42,3 +44,5 @@ pub mod sheet;
 #[cfg(windows)]
 pub mod sight;
 pub mod voice;
+#[cfg(windows)]
+pub mod web;

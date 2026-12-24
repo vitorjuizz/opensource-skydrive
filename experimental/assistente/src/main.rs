@@ -9,6 +9,10 @@ fn main() {
 
 #[cfg(windows)]
 fn main() {
+    // Chrome starts this program to talk with the extension.
+    if std::env::args().nth(1).is_some_and(|first| first == assistente::bridge::ORIGIN) {
+        return assistente::bridge::relay();
+    }
     app::run();
 }
 

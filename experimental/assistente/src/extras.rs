@@ -46,6 +46,8 @@ pub enum Extra {
     Update,
     Phone,
     NoPhone,
+    /// The extension of Chrome: how to turn it on, or whether it is.
+    Extension,
     /// Something that does not go in, and why.
     Refused(&'static str),
 }
@@ -243,6 +245,16 @@ pub fn parse(text: &str, clock: Clock) -> Option<Extra> {
         "atualize o assistente" | "tem versao nova" | "procure atualizacao" | "instale a atualizacao" => return Some(Extra::Update),
         "conecte o celular" | "conectar o celular" | "conecte meu celular" => return Some(Extra::Phone),
         "desconecte o celular" | "desconectar o celular" | "desligue o celular" => return Some(Extra::NoPhone),
+        "instale a extensao"
+        | "instale a extensao do chrome"
+        | "ligue a extensao"
+        | "ative a extensao"
+        | "ative a extensao do chrome"
+        | "a extensao esta ligada"
+        | "a extensao esta ativa"
+        | "extensao" => {
+            return Some(Extra::Extension);
+        }
         "desligue a palavra de ativacao" | "tire a palavra de ativacao" | "pode ouvir tudo" => return Some(Extra::Wake(String::new())),
         _ => {}
     }

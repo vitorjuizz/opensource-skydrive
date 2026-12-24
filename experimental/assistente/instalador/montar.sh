@@ -40,5 +40,6 @@ done
 $host-strip "$files"/voz/*
 python3 "$here/licencas.py" "$engine" > "$files/LICENCAS.txt"
 cp "$here/LEIA-ME.txt" "$files/"
+cp -r "$here/../extensao" "$files/"
 makensis -V2 -INPUTCHARSET UTF8 "-DFILES=$files" "-DOUT=$out/Assistente-OSSK-Instalador.exe" "$here/instalador.nsi"
 sha256sum "$out/Assistente-OSSK-Instalador.exe"

@@ -42,6 +42,12 @@ COMO USAR
 - WhatsApp: "abra a conversa com a Marina", "tem mensagem nova?", "transcreva o áudio que baixei".
 - "desfaça" volta a última ação: arquivo movido, aba fechada, janela mexida ou texto trocado.
 
+EXTENSÃO DO CHROME (deixa tudo mais rápido)
+1. Diga "instale a extensão". Ele abre chrome://extensions e copia o endereço da pasta.
+2. Ligue "Modo do desenvolvedor", no alto, à direita.
+3. Clique em "Carregar sem compactação", cole o endereço e clique em Selecionar pasta.
+4. Diga "a extensão está ligada?" para conferir. Repita em cada perfil do Chrome.
+
 AJUSTE DO SEU JEITO, FALANDO
 - Nomes: "adicione ao vocabulário Hélio e Yasmin". "Mostre o vocabulário".
 - Chamar pelo nome: "só obedeça quando eu disser Jarvis". Para voltar: "pode ouvir tudo".

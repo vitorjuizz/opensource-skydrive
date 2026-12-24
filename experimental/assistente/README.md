@@ -141,7 +141,19 @@ Se a fala para em "no", "da", "sobre" ou em um verbo sozinho ("copie"), o progra
 - **Atualização:** procura em Downloads um instalador mais novo e só abre depois do clique da pessoa.
 - **Horários:** valem só com o assistente aberto.
 
-Ficaram de fora: reconhecer só a voz do dono (sem um modelo próprio, erraria demais), editar o Excel aberto (sem Excel na bancada para testar), extensão do Chrome e assinatura digital.
+Ficaram de fora: reconhecer só a voz do dono (sem um modelo próprio, erraria demais), editar o Excel aberto (sem Excel na bancada para testar) e assinatura digital.
+
+## Extensão do Chrome
+
+A pasta `extensao/` liga cada perfil do Chrome ao programa. Com ela, a página é lida e movida direto, sem a acessibilidade do Windows, o mouse ou o teclado. No Chromium de teste: leitura de 48 controles em 7 ms, clique em 29 ms e escrita em 32 ms, contando ida e volta.
+
+- **Como ligar:** diga "instale a extensão". Em `chrome://extensions`, ligue o Modo do desenvolvedor, clique em "Carregar sem compactação" e cole o endereço copiado. Uma vez em cada perfil. O Chrome não deixa um programa fazer isso sozinho.
+- **O que melhora:** cliques, campos, listas suspensas, caixas desenhadas pela página, quadros internos, shadow DOM, X sem nome em pop-up, abas, voltar, recarregar e texto inteiro.
+- **Sem ela:** em página interna, PDF, outro perfil ou se ela demorar, vale o caminho anterior.
+- **Caminho dos dados:** o Chrome abre este mesmo programa como ponte (native messaging) e a ponte fala com o assistente por um pipe do Windows. Cada lado confere que o outro é o mesmo executável. Nenhuma porta de rede é aberta e a extensão não acessa a internet.
+- **O que não sai da página:** valor de senha, código e cartão. Quadros de "não sou um robô" não são lidos nem tocados.
+- **Permissões:** as mesmas regras e cartões; pagamento segue com o seu clique.
+- **Testes:** `testes/extensao.py` (Chromium no Linux) e `tests/extensao.rs` (Chrome for Testing no Windows).
 
 ## Permitir tudo
 

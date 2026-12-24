@@ -4,6 +4,7 @@ use crate::agent::{Desktop, Hand, POINT_ID, Picture};
 use crate::files::{self, Job};
 use crate::places::{Monitor, Profile, Window};
 use crate::quiet::Quiet;
+use crate::web::Web;
 use crate::{desk, guard, hands, local, mail, papers};
 use ossk_core_types::{AccessibleElement, Observation, Rect, WindowRef};
 use ossk_driver_api::{DesktopDriver, DriverError};
@@ -63,6 +64,9 @@ pub struct Computer {
     lent: Option<(isize, POINT, isize)>,
     /// The page where a text was written behind the person.
     wrote: Option<isize>,
+    web: Web,
+    /// The title in front before the last opening.
+    title: String,
 }
 
 fn handle(id: &str) -> Option<HWND> {
@@ -110,6 +114,8 @@ impl Computer {
             fresh: None,
             lent: None,
             wrote: None,
+            web: Web::default(),
+            title: String::new(),
         })
     }
 
@@ -135,7 +141,23 @@ impl Computer {
         popup_windows(main).into_iter().filter_map(|popup| read_popup(client, popup)).map(|(id, elements)| Observation { id, window: window.clone(), elements, capabilities: Vec::new() }).collect()
     }
 
+    /// A page of Chrome that the extension can move.
+    fn paged(window: &WindowRef) -> Option<HWND> {
+        handle(&window.id).filter(|root| BROWSERS.contains(&window.process.to_lowercase().as_str()) && Web::has(*root))
+    }
+
+    fn paged_window(window: &Window) -> Option<HWND> {
+        Some(desk::hwnd(window)).filter(|root| BROWSERS.contains(&window.process.to_lowercase().as_str()) && Web::has(*root))
+    }
+
+    /// The page opened in a window that was already there.
+    fn opened_in(&mut self, window: &Window) {
+        self.fresh = Some(window.clone());
+        self.web.settled = true;
+    }
+
     fn remember(&mut self) {
+        self.title = front_title();
         self.before = desk::windows().iter().map(|w| w.handle).collect();
         self.fresh = None;
     }
@@ -181,6 +203,11 @@ impl Desktop for Computer {
     }
 
     fn observe(&mut self, window: &WindowRef) -> Result<Observation, String> {
+        if BROWSERS.contains(&window.process.to_lowercase().as_str()) {
+            if let Some(seen) = handle(&window.id).and_then(|root| self.web.observe(root, window)) {
+                return Ok(seen);
+            }
+        }
         let mut result = self.driver.observe(&window.id);
         // Browsers and new apps start to answer after the first question.
         for turn in 0..6 {
@@ -227,9 +254,15 @@ impl Desktop for Computer {
 
     fn locate(&mut self, observation: &Observation, index: usize) -> Result<Rect, String> {
         let wanted = observation.elements.get(index).ok_or("alvo desconhecido")?;
+        if crate::web::mine(&wanted.id) {
+            self.web.place(&wanted.id).ok_or("a tela mudou")?;
+        }
         let (root, found) = if wanted.id == POINT_ID {
             // Only a place of the picture: there is no control to look for again.
             (handle(&observation.window.id).ok_or("janela desconhecida")?, vec![wanted.clone()])
+        } else if crate::web::mine(&wanted.id) {
+            let root = handle(&observation.window.id).ok_or("janela desconhecida")?;
+            (root, self.web.observe(root, &observation.window).ok_or("a tela mudou")?.elements)
         } else if wanted.id.starts_with("pop-") {
             let popup = handle(&wanted.id).ok_or("alvo desconhecido")?;
             let elements = self.client.as_ref().and_then(|client| read_popup(client, popup)).map(|(_, elements)| elements).ok_or("o menu fechou")?;
@@ -315,6 +348,12 @@ impl Desktop for Computer {
     fn write_behind(&mut self, observation: &Observation, index: usize, text: &str) -> Result<(), Hand> {
         let needed = |why: &str| Hand::Needed(why.into());
         let root = handle(&observation.window.id).ok_or(needed("janela desconhecida"))?;
+        if let Some(wanted) = observation.elements.get(index).filter(|e| crate::web::mine(&e.id)) {
+            self.point(root, &wanted.bounds);
+            self.web.write(&wanted.id, text, true)?;
+            self.wrote = Some(root.0 as isize);
+            return Ok(());
+        }
         let page = mail::page(root).ok_or(needed("não é uma página"))?;
         let quiet = self.quiet.as_ref().ok_or(needed("sem acessibilidade"))?;
         let wanted = observation.elements.get(index).ok_or(needed("alvo desconhecido"))?;
@@ -369,6 +408,9 @@ impl Desktop for Computer {
     fn enter_behind(&mut self, window: &WindowRef) -> Result<(), Hand> {
         let root = handle(&window.id).filter(|root| self.wrote.take() == Some(root.0 as isize)).ok_or(Hand::Needed("não escrevi aqui".into()))?;
         let page = mail::page(root).ok_or(Hand::Needed("não é uma página".into()))?;
+        if Self::paged(window).is_some() && self.web.enter() == Ok(true) {
+            return Ok(());
+        }
         if mail::key(page, 13) { Ok(()) } else { Err(Hand::Needed("a página não recebeu".into())) }
     }
 
@@ -497,8 +539,8 @@ impl Desktop for Computer {
         let wanted = observation.elements.get(index).ok_or("alvo desconhecido")?;
         let root = handle(&observation.window.id).ok_or("a janela fechou")?;
         let page = mail::page(root).ok_or("essa janela não é uma página")?;
-        let live = self.quiet.as_ref().ok_or("sem acessibilidade")?.find(root, &wanted.id)?;
-        let (x, y) = Quiet::bounds(&live).map(|place| hands::center(&place)).ok_or("a mensagem não está à vista")?;
+        let place = if crate::web::mine(&wanted.id) { Some(wanted.bounds.clone()) } else { Quiet::bounds(&self.quiet.as_ref().ok_or("sem acessibilidade")?.find(root, &wanted.id)?) };
+        let (x, y) = place.map(|place| hands::center(&place)).ok_or("a mensagem não está à vista")?;
         if mail::hover(page, x, y) { Ok(()) } else { Err("a página não recebeu o mouse".into()) }
     }
 
@@ -519,6 +561,9 @@ impl Desktop for Computer {
     }
 
     fn ticks(&mut self, observation: &Observation) -> Vec<(usize, bool)> {
+        if observation.elements.first().is_some_and(|e| crate::web::mine(&e.id)) {
+            return self.web.ticks(observation);
+        }
         if !observation.elements.iter().any(|e| matches!(e.role.as_str(), "CheckBox" | "RadioButton")) {
             return Vec::new();
         }
@@ -527,6 +572,18 @@ impl Desktop for Computer {
     }
 
     fn close_tabs(&mut self, window: &Window, name: &str) -> Result<usize, String> {
+        if let Some(root) = Self::paged_window(window) {
+            let tabs = self.web.tabs(root)?;
+            let list: Vec<i64> = tabs.iter().filter(|tab| crate::places::resembles(name, &tab.title) || crate::places::same_site(name, &tab.url)).map(|tab| tab.id).collect();
+            if list.len() == tabs.len() {
+                // Without a tab the window would close.
+                self.web.open(root, "https://www.google.com/")?;
+            }
+            if !list.is_empty() {
+                self.web.close(root, &list)?;
+            }
+            return Ok(list.len());
+        }
         let quiet = self.quiet.as_ref().ok_or("sem acessibilidade")?;
         let mut count = 0;
         while count < 60 && hands::STOP.now() == self.started {
@@ -546,6 +603,11 @@ impl Desktop for Computer {
         }
         let window = window.ok_or("nenhuma janela na frente")?;
         let root = handle(&window.id).ok_or("a janela fechou")?;
+        if let Some((url, text)) = Self::paged(window).and_then(|root| self.web.text(root).ok()) {
+            if !url.to_lowercase().ends_with(".pdf") && text.trim().len() > 20 {
+                return Ok(text);
+            }
+        }
         let quiet = self.quiet.as_ref().ok_or("sem acessibilidade")?;
         // A PDF of this computer, in Chrome or in its own program.
         let address = if BROWSERS.contains(&window.process.to_lowercase().as_str()) { quiet.page(root).and_then(|(_, address)| address) } else { None };
@@ -609,7 +671,29 @@ impl Desktop for Computer {
         Ok(app.0)
     }
 
+    fn key_behind(&mut self, window: &WindowRef, keys: &str) -> Result<(), Hand> {
+        let needed = || Hand::Needed(String::new());
+        let root = Self::paged(window).ok_or_else(needed)?;
+        let done = match keys {
+            "f5" | "ctrl+r" => self.web.go(root, "recarregar"),
+            "alt+esquerda" => self.web.go(root, "voltar"),
+            "alt+direita" => self.web.go(root, "avancar"),
+            "ctrl+shift+t" => self.web.go(root, "reabrir"),
+            "pagedown" | "pageup" => return self.web.scroll(root, keys == "pagedown", 7),
+            _ => return Err(needed()),
+        };
+        done.map_err(|_| needed())
+    }
+
     fn open_site(&mut self, address: &str) -> Result<(), String> {
+        // In the Chrome that is on top, the page opens at once.
+        let chrome = desk::windows().into_iter().find(|w| w.process == "chrome.exe" && !w.minimized);
+        if let Some((window, root)) = chrome.and_then(|window| Some((window.clone(), Self::paged_window(&window)?))) {
+            if self.web.open(root, address).is_ok() {
+                self.opened_in(&window);
+                return Ok(());
+            }
+        }
         self.remember();
         start(r"System32\rundll32.exe", &["url.dll,FileProtocolHandler", address])
     }
@@ -639,6 +723,29 @@ impl Desktop for Computer {
 
     fn quietly(&mut self, observation: &Observation, index: usize, text: Option<&str>) -> Result<(), Hand> {
         let needed = |why: &str| Hand::Needed(why.into());
+        if let Some(wanted) = observation.elements.get(index).filter(|e| crate::web::mine(&e.id)) {
+            let root = handle(&observation.window.id).ok_or(needed("janela desconhecida"))?;
+            self.point(root, &wanted.bounds);
+            if hands::STOP.now() != self.started {
+                return Err(Hand::Failed("parado".into()));
+            }
+            if let Some(text) = text {
+                let before = self.web.written(&wanted.id).unwrap_or_default();
+                self.web.write(&wanted.id, text, guard::replaces(&wanted.role, &wanted.name, &before))?;
+                self.wrote = Some(root.0 as isize);
+                return Ok(());
+            }
+            let changed = self.web.press(&wanted.id)?;
+            // A line that only obeys a real mouse. A button may have worked without a sign,
+            // and a second click would do it twice.
+            if !changed && matches!(wanted.role.as_str(), "ListItem" | "DataItem" | "TreeItem" | "Custom") && wanted.bounds.width > 0 {
+                let (x, y) = hands::center(&wanted.bounds);
+                if let Some(page) = mail::page(root) {
+                    mail::click(page, x, y);
+                }
+            }
+            return Ok(());
+        }
         let quiet = self.quiet.as_ref().ok_or(needed("sem acessibilidade"))?;
         let wanted = observation.elements.get(index).ok_or(needed("alvo desconhecido"))?;
         let root = handle(&observation.window.id).ok_or(needed("janela desconhecida"))?;
@@ -701,6 +808,9 @@ impl Desktop for Computer {
 
     fn quiet_scroll(&mut self, window: &WindowRef, down: bool, amount: u32) -> Result<(), Hand> {
         let root = handle(&window.id).ok_or(Hand::Needed("janela desconhecida".into()))?;
+        if Self::paged(window).is_some() && self.web.scroll(root, down, amount).is_ok() {
+            return Ok(());
+        }
         let scrollers = self.quiet.as_ref().and_then(|quiet| quiet.scrollers(root).ok()).unwrap_or_default();
         let (scroller, (from, _), hidden) = scrollers.iter().find_map(|s| Some((s, s.position()?, s.hidden()?))).ok_or(Hand::Needed("nada que role por trás".into()))?;
         self.point(root, &scroller.bounds);
@@ -769,6 +879,15 @@ impl Desktop for Computer {
     }
 
     fn tabs(&mut self, window: &Window, choose: Option<&str>) -> Result<Vec<String>, String> {
+        if let Some(root) = Self::paged_window(window) {
+            let tabs = self.web.tabs(root)?;
+            if let Some(name) = choose {
+                let fits = |tab: &&crate::web::Tab| crate::places::resembles(name, &tab.title) || crate::places::same_site(name, &tab.url);
+                let id = tabs.iter().find(fits).map(|tab| tab.id).ok_or("não achei essa aba")?;
+                self.web.choose(root, id)?;
+            }
+            return Ok(tabs.into_iter().map(|tab| tab.title).collect());
+        }
         self.quiet.as_ref().ok_or("sem acessibilidade")?.tabs(desk::hwnd(window), choose)
     }
 
@@ -805,6 +924,13 @@ impl Desktop for Computer {
     }
 
     fn step_tab(&mut self, window: &Window, forward: bool) -> Result<String, String> {
+        if let Some(root) = Self::paged_window(window) {
+            let tabs = self.web.tabs(root)?;
+            let at = tabs.iter().position(|tab| tab.active).ok_or("não achei a aba atual")?;
+            let next = &tabs[(at + if forward { 1 } else { tabs.len() - 1 }) % tabs.len()];
+            self.web.choose(root, next.id)?;
+            return Ok(next.title.clone());
+        }
         self.quiet.as_ref().ok_or("sem acessibilidade")?.step_tab(desk::hwnd(window), forward)
     }
 
@@ -819,12 +945,24 @@ impl Desktop for Computer {
     }
 
     fn close_tab(&mut self, window: &Window, name: &str) -> Result<Option<String>, String> {
+        if let Some(root) = Self::paged_window(window) {
+            let tabs = self.web.tabs(root)?;
+            let Some(id) = crate::web::pick(&tabs, name)? else { return Ok(None) };
+            if tabs.len() == 1 {
+                return Err("é a única aba, e fechá-la fecharia o navegador".into());
+            }
+            self.web.close(root, &[id])?;
+            return Ok(tabs.into_iter().find(|tab| tab.id == id).map(|tab| tab.title));
+        }
         self.quiet.as_ref().ok_or("sem acessibilidade")?.close_tab(desk::hwnd(window), name, false)
     }
 
     fn written(&mut self, observation: &Observation, index: usize) -> Option<String> {
         let quiet = self.quiet.as_ref()?;
         let wanted = observation.elements.get(index)?;
+        if crate::web::mine(&wanted.id) {
+            return self.web.written(&wanted.id).filter(|text| *text != wanted.name);
+        }
         let live = quiet.find(handle(&observation.window.id)?, &wanted.id).ok()?;
         quiet.value(&live).map(|text| text.trim().to_string()).filter(|text| *text != wanted.name)
     }
@@ -833,6 +971,9 @@ impl Desktop for Computer {
         let wanted = observation.elements.get(index).ok_or("alvo desconhecido")?;
         let written = wanted.name.split_whitespace().map(|word| word.trim_matches(['(', ')', '<', '>', '"', ',', '.'])).find(|word| guard::is_link(word)).map(Into::into);
         let inside = || {
+            if crate::web::mine(&wanted.id) {
+                return self.web.link(&wanted.id).filter(|address| guard::is_link(address));
+            }
             let quiet = self.quiet.as_ref()?;
             let live = quiet.find(handle(&observation.window.id)?, &wanted.id).ok()?;
             quiet.value(&live).filter(|address| guard::is_link(address))
@@ -841,6 +982,9 @@ impl Desktop for Computer {
     }
 
     fn copy_address(&mut self, window: &WindowRef) -> Result<(), String> {
+        if let Some(address) = Self::paged(window).and_then(|root| self.web.url(root)).filter(|address| guard::is_link(address)) {
+            return crate::clip::write(&address);
+        }
         let (root, quiet) = (handle(&window.id).ok_or("a janela fechou")?, self.quiet.as_ref().ok_or("sem acessibilidade")?);
         for _ in 0..8 {
             if let Some(address) = quiet.page(root).and_then(|(_, address)| address).filter(|address| guard::is_link(address)) {
@@ -873,6 +1017,13 @@ impl Desktop for Computer {
     }
 
     fn open_profile(&mut self, profile: &Profile, address: Option<&str>) -> Result<(), String> {
+        let same = |w: &Window| w.profile.as_ref().is_some_and(|folder| folder.replace(' ', "") == profile.folder.replace(' ', ""));
+        if let (Some(address), Some(window)) = (address, desk::windows().into_iter().find(|w| same(w) && !w.minimized)) {
+            if Self::paged_window(&window).is_some_and(|root| self.web.open(root, address).is_ok()) {
+                self.opened_in(&window);
+                return Ok(());
+            }
+        }
         self.remember();
         let chrome = desk::chrome().ok_or("não achei o Chrome instalado")?;
         let folder = format!("--profile-directory={}", profile.folder);
@@ -895,6 +1046,9 @@ impl Desktop for Computer {
     }
 
     fn settle(&mut self, opened: bool) {
+        if std::mem::take(&mut self.web.settled) {
+            return std::thread::sleep(Duration::from_millis(15));
+        }
         if !opened {
             return std::thread::sleep(Duration::from_millis(hands::pace(320)));
         }
@@ -908,7 +1062,8 @@ impl Desktop for Computer {
             }
             // It was already open, and came forward by itself.
             let now = FRONT.load(Ordering::Relaxed);
-            if now != front {
+            // The page may also open in the window that was in front.
+            if now != front || (!self.title.is_empty() && front_title() != self.title) {
                 self.fresh = windows.into_iter().find(|w| w.handle == now);
                 break;
             }
@@ -968,6 +1123,13 @@ pub fn load_apps(apps: &Apps) {
             .map(|(name, id)| (name.trim().to_string(), id.trim().to_string()))
             .collect();
     }
+}
+
+fn front_title() -> String {
+    let mut title = [0_u16; 300];
+    // SAFETY: writes to a local value.
+    let size = unsafe { GetWindowTextW(HWND(FRONT.load(Ordering::Relaxed) as *mut c_void), &mut title) }.max(0) as usize;
+    String::from_utf16_lossy(&title[..size])
 }
 
 fn popup_windows(main: HWND) -> Vec<HWND> {

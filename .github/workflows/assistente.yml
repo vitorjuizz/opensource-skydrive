@@ -26,14 +26,21 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mingw-w64 g++-mingw-w64-x86-64-posix cmake nsis
       - run: cargo fmt --check
       - run: cargo test --locked
+      - name: the extension and its page, in Chromium
+        run: |
+          python3 -m pip install -q --break-system-packages playwright
+          python3 -m playwright install --with-deps chromium
+          xvfb-run -a timeout 120 python3 testes/extensao.py "$(python3 -c 'from playwright.sync_api import sync_playwright as s
+          with s() as p: print(p.chromium.executable_path)')"
       - run: cargo clippy --locked --target x86_64-pc-windows-gnu --all-targets -- -D warnings
       - run: ./instalador/montar.sh "$RUNNER_TEMP/saida"
       - run: |
           cargo test --release --locked --target x86_64-pc-windows-gnu --test voz --no-run
           cp target/x86_64-pc-windows-gnu/release/deps/voz-*.exe "$RUNNER_TEMP/saida/testes/voz.exe"
-          cargo test --release --locked --target x86_64-pc-windows-gnu --test chamada --test cenarios --no-run
+          cargo test --release --locked --target x86_64-pc-windows-gnu --test chamada --test cenarios --test extensao --no-run
           cp target/x86_64-pc-windows-gnu/release/deps/chamada-*.exe "$RUNNER_TEMP/saida/testes/chamada.exe"
           cp target/x86_64-pc-windows-gnu/release/deps/cenarios-*.exe "$RUNNER_TEMP/saida/testes/cenarios.exe"
+          cp target/x86_64-pc-windows-gnu/release/deps/extensao-*.exe "$RUNNER_TEMP/saida/testes/extensao.exe"
           mkdir "$RUNNER_TEMP/entrega" && cp -r "$RUNNER_TEMP"/saida/{testes,Assistente-OSSK-Instalador.exe} "$RUNNER_TEMP/entrega/"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -67,6 +74,17 @@ jobs:
         run: |
           $env:OSSK_APP = "$env:LOCALAPPDATA/Programs/Assistente OSSK/assistente.exe"
           & "$env:RUNNER_TEMP/entrega/testes/cenarios.exe" --ignored --nocapture
+          exit $LASTEXITCODE
+      - name: the extension in the Chrome for tests
+        if: always()
+        shell: pwsh
+        run: |
+          npx --yes @puppeteer/browsers@2.10.5 install chrome@stable --path "$env:RUNNER_TEMP/cft"
+          $env:OSSK_CHROME = (Get-ChildItem "$env:RUNNER_TEMP/cft" -Recurse -Filter chrome.exe | Select-Object -First 1).FullName
+          $env:OSSK_EXTENSAO = "$env:LOCALAPPDATA/Programs/Assistente OSSK/extensao"
+          $env:OSSK_TESTE_EXTENSAO = "1"
+          $env:OSSK_APP = "$env:LOCALAPPDATA/Programs/Assistente OSSK/assistente.exe"
+          & "$env:RUNNER_TEMP/entrega/testes/extensao.exe" --ignored --nocapture
           exit $LASTEXITCODE
       - name: requests and voice call with the real Codex and a stand-in of ChatGPT
         if: always()

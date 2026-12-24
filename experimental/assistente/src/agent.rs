@@ -141,6 +141,10 @@ pub trait Desktop {
     fn sheet(&mut self, _: Option<&WindowRef>, _: &str, _: &str) -> Result<String, String> {
         Err("não gravo planilhas aqui".into())
     }
+    /// Keys that the browser itself can obey, such as "f5".
+    fn key_behind(&mut self, _: &WindowRef, _: &str) -> Result<(), Hand> {
+        Err(Hand::Needed(String::new()))
+    }
     /// New PDF files from the ones of the person.
     fn pages(&mut self, _: &[String], _: &str) -> Result<String, String> {
         Err("não mexo em PDF aqui".into())
@@ -2397,10 +2401,10 @@ impl<'a> Task<'a> {
                     // The button of the browser does the same without the keyboard.
                     "alt+esquerda" => match seen.elements.iter().position(|e| e.role == "Button" && matches!(e.name.as_str(), "Voltar" | "Back")) {
                         Some(back) => self.desktop.quietly(seen, back, None),
-                        None => Err(Hand::Needed(String::new())),
+                        None => self.desktop.key_behind(&seen.window, keys),
                     },
                     "enter" => self.desktop.enter_behind(&seen.window),
-                    _ => Err(Hand::Needed(String::new())),
+                    _ => self.desktop.key_behind(&seen.window, keys),
                 };
                 match quiet {
                     Ok(()) => {}
