@@ -156,7 +156,7 @@ impl Web {
         let act = if amount == u32::MAX { json!({"op": "rolar", "end": down}) } else { json!({"op": "rolar", "pixels": i64::from(amount) * if down { 100 } else { -100 }}) };
         let answer = line.ask("agir", json!({"window": window, "tab": tab.id, "frame": 0, "act": act}), 2_600);
         self.settled = true;
-        answer.map(|_| ()).map_err(needed)
+        answer.map(|_| ()).map_err(|why| if why == "nada para rolar" { Hand::Failed("essa página não tem mais nada para rolar".into()) } else { needed(why) })
     }
 
     pub fn tabs(&self, root: HWND) -> Result<Vec<Tab>, String> {

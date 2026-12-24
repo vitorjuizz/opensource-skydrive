@@ -808,8 +808,11 @@ impl Desktop for Computer {
 
     fn quiet_scroll(&mut self, window: &WindowRef, down: bool, amount: u32) -> Result<(), Hand> {
         let root = handle(&window.id).ok_or(Hand::Needed("janela desconhecida".into()))?;
-        if Self::paged(window).is_some() && self.web.scroll(root, down, amount).is_ok() {
-            return Ok(());
+        if Self::paged(window).is_some() {
+            match self.web.scroll(root, down, amount) {
+                Err(Hand::Needed(_)) => {}
+                done => return done,
+            }
         }
         let scrollers = self.quiet.as_ref().and_then(|quiet| quiet.scrollers(root).ok()).unwrap_or_default();
         let (scroller, (from, _), hidden) = scrollers.iter().find_map(|s| Some((s, s.position()?, s.hidden()?))).ok_or(Hand::Needed("nada que role por trás".into()))?;

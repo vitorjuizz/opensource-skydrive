@@ -164,16 +164,26 @@
     return { doc, url: location.href, title: document.title, w: innerWidth, h: innerHeight, dpr: devicePixelRatio, ready: document.readyState, list, ms: Math.round(performance.now() - start) }
   }
 
-  const wait = ms => new Promise(done => setTimeout(done, ms))
+  // Chrome holds the clock of a page that nobody sees: there, messages count the time.
+  const later = (act, ms) => {
+    if (!document.hidden) return void setTimeout(act, ms)
+    const end = performance.now() + ms, line = new MessageChannel()
+    line.port1.onmessage = () => {
+      if (performance.now() < end) return line.port2.postMessage(0)
+      line.port1.close()
+      act()
+    }
+    line.port2.postMessage(0)
+  }
+  const wait = ms => new Promise(done => later(done, ms))
   // Ends when the page changes, or when the time is over.
   const change = (act, most) => new Promise(done => {
-    let changed = false, over
+    let changed = false
     const eyes = new MutationObserver(() => {
       if (changed) return
       changed = true
-      clearTimeout(over)
       // What changes together arrives together.
-      setTimeout(end, 25)
+      later(end, 25)
     })
     const end = () => {
       eyes.disconnect()
@@ -181,7 +191,7 @@
     }
     eyes.observe(document, { subtree: true, childList: true, attributes: true, characterData: true })
     act()
-    over = setTimeout(end, most)
+    later(end, most)
   })
 
   const find = (message) => {

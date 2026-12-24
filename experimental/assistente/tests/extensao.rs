@@ -193,6 +193,7 @@ fn moves_the_page_by_the_extension() {
         ("clique em Abrir oferta", "OSSK Outra"),
         ("feche a aba", "OSSK Web"),
     ] {
+        app.put(STATUS, "");
         let started = Instant::now();
         app.say(ask);
         let good = title.is_empty() || until(6, || now(&page).title.contains(title).then_some(())).is_some();
