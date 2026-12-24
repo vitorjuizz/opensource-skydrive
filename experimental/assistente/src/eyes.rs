@@ -353,7 +353,7 @@ impl Desktop for Computer {
                 break;
             }
         }
-        if read() == before { Err(needed("a página ignorou")) } else { Err(Hand::Failed("o campo ficou com outro texto".into())) }
+        if read() == before { Err(needed("a página ignorou")) } else { Err(Hand::Failed(format!("o campo ficou com outro texto, de {} letras", read().chars().count()))) }
     }
 
     fn enter_behind(&mut self, window: &WindowRef) -> Result<(), Hand> {

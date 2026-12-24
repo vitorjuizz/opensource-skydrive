@@ -1605,7 +1605,8 @@ impl<'a> Task<'a> {
         }
         if !matches!(action, Action::Wait) {
             let end = if result.is_ok() { "feito" } else { "não deu certo" };
-            let done = format!("{end}: {}", guard::describe(action, element, window));
+            let why = result.as_ref().err().map(|why| format!(" ({why})")).unwrap_or_default();
+            let done = format!("{end}: {}{why}", guard::describe(action, element, window));
             self.did.push(done);
             if let Some(window) = window.filter(|_| result.is_ok()) {
                 self.worked = self.target.clone().or_else(|| self.desktop.windows().into_iter().find(|w| w.title == window.title && w.process.eq_ignore_ascii_case(&window.process)));
