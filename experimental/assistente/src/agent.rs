@@ -95,6 +95,19 @@ pub trait Desktop {
     fn tabs(&mut self, _: &Window, _: Option<&str>) -> Result<Vec<String>, String> {
         Err("não consigo ver as abas".into())
     }
+    /// Opens, moves, creates and undoes. `None` when no file has that name.
+    fn files(&mut self, _: &crate::files::Job) -> Result<Option<String>, String> {
+        Err("não consigo mexer em pastas aqui".into())
+    }
+    fn resize(&mut self, _: &Window, _: local::Size) -> Result<(), String> {
+        Err("não consigo mudar o tamanho".into())
+    }
+    fn step_tab(&mut self, _: &Window, _: bool) -> Result<String, String> {
+        Err("não consigo trocar de aba".into())
+    }
+    fn sound(&mut self, _: local::Sound) -> Result<(), String> {
+        Err("não consigo mexer no som".into())
+    }
     fn move_files(&mut self, _: &WindowRef, _: &[String], _: &str) -> Result<String, String> {
         Err("não consigo mover arquivos aqui".into())
     }
@@ -249,7 +262,7 @@ pub trait Mind {
     fn aid(&mut self, _hard: bool, _picture: Option<&std::path::Path>) {}
     fn ask(&mut self, prompt: &str, stopped: &dyn Fn() -> bool) -> Result<String, String>;
 }
-impl Mind for crate::brain::Brain {
+impl Mind for crate::brain::Relay {
     fn aid(&mut self, hard: bool, picture: Option<&std::path::Path>) {
         Self::aid(self, hard, picture);
     }
@@ -275,6 +288,8 @@ pub struct Task<'a> {
     pub doubt: Option<Doubt>,
     /// How many times the model was called.
     pub calls: u32,
+    /// Time reading windows, and waiting for the model.
+    pub spent: (Duration, Duration),
     /// When the first action began.
     pub acted: Option<Instant>,
     /// Where the task works. `None` is the window in front.
@@ -337,6 +352,7 @@ impl<'a> Task<'a> {
             consent: false,
             doubt: None,
             calls: 0,
+            spent: Default::default(),
             acted: None,
             target: None,
             behind: false,
@@ -545,6 +561,15 @@ impl<'a> Task<'a> {
         work(self.desktop).map_err(|error| if self.stopped() { Local::Refused("Parado.".into()) } else { Local::Refused(format!("Não deu certo: {error}.")) })
     }
 
+    /// Without a name, the window that the person sees in front.
+    fn window_or_front(&mut self, name: &str, request: &Request) -> Result<Window, Local> {
+        if !name.is_empty() {
+            return self.window(name, request);
+        }
+        let front = self.desktop.front().ok_or(Local::Refused("Não há janela na frente.".into()))?;
+        self.desktop.windows().into_iter().find(|w| w.title == front.title && w.process.eq_ignore_ascii_case(&front.process)).ok_or(Local::Model)
+    }
+
     /// The window that an opening made becomes the place of the task.
     fn settle_open(&mut self) -> bool {
         self.desktop.settle(true);
@@ -668,6 +693,85 @@ impl<'a> Task<'a> {
                 };
                 Ok(Local::Done(format!("\"{}\" está na tela {}, {state}.", guard::clean(&window.title), window.monitor)))
             }
+            Command::Files(job) => {
+                let what = match job {
+                    crate::files::Job::Open(name) => format!("Abrir a pasta \"{name}\""),
+                    crate::files::Job::Move { what, to } => format!("Mover {what} para a pasta \"{to}\""),
+                    crate::files::Job::Create(name) => format!("Criar a pasta \"{name}\""),
+                    crate::files::Job::Undo => "Desfazer a última mudança de arquivos".into(),
+                };
+                let mut said = None;
+                let result = self.arrange(what.clone(), |desktop| {
+                    said = desktop.files(job)?;
+                    Ok(())
+                });
+                match (result, said) {
+                    (Ok(()), Some(said)) => {
+                        self.did.push(format!("feito: {what}"));
+                        if matches!(job, crate::files::Job::Open(_)) {
+                            self.settle_open();
+                        }
+                        Ok(Local::Done(said))
+                    }
+                    // The model may know which file it is: "a nota trinta noventa e três".
+                    (Ok(()), None) => Ok(Local::Model),
+                    (Err(other), _) => Err(other),
+                }
+            }
+            Command::Sound(sound) => {
+                self.arrange("Mexer no som".into(), |desktop| desktop.sound(*sound))?;
+                Ok(Local::Quiet)
+            }
+            Command::Size(name, size) => {
+                let window = self.window_or_front(name, request)?;
+                self.arrange(format!("Mudar o tamanho de \"{}\"", guard::clean(&window.title)), |desktop| desktop.resize(&window, *size))?;
+                done("Pronto.")
+            }
+            Command::Beside(left, right) => {
+                let (one, two) = (self.window(left, request)?, self.window(right, request)?);
+                // Both in the monitor of the first.
+                let two = Window { monitor: one.monitor, ..two };
+                self.arrange("Colocar duas janelas lado a lado".into(), |desktop| {
+                    desktop.resize(&one, local::Size::Left)?;
+                    desktop.resize(&two, local::Size::Right)
+                })?;
+                done("Pronto.")
+            }
+            Command::MinimizeAll => {
+                let windows = self.desktop.windows();
+                self.arrange("Minimizar todas as janelas".into(), |desktop| {
+                    windows.iter().filter(|w| !w.minimized).for_each(|w| desktop.minimize(w));
+                    Ok(())
+                })?;
+                done("Pronto.")
+            }
+            Command::Tab(name) => match self.step(&Action::Tab(name.clone()), None) {
+                Outcome::Failed(_) if !self.stopped() => Ok(Local::Model),
+                Outcome::Done | Outcome::Changed => done("Pronto."),
+                other => Ok(self.local(other)),
+            },
+            Command::StepTab(forward) => {
+                let window = match self.target.clone() {
+                    Some(window) => window,
+                    None => self.window("chrome", &Request { command: Command::Use("chrome".into()), ..request.clone() })?,
+                };
+                let mut title = String::new();
+                self.arrange("Trocar de aba".into(), |desktop| {
+                    title = desktop.step_tab(&window, *forward)?;
+                    Ok(())
+                })?;
+                Ok(Local::Done(format!("Aba {}.", guard::clean(&title))))
+            }
+            Command::CloseWindow(name) if name.is_empty() => {
+                let window = self.window_or_front(name, request)?;
+                let action = Action::CloseWindow { name: window.title.clone(), process: window.process.clone() };
+                self.closing = Some(window);
+                match self.step(&action, None) {
+                    Outcome::Failed(why) if !self.stopped() => Ok(Local::Refused(format!("Não fechei: {why}."))),
+                    Outcome::Done | Outcome::Changed => done("Fechei."),
+                    other => Ok(self.local(other)),
+                }
+            }
             Command::CloseWindow(name) => {
                 let window = match self.window(name, request) {
                     Ok(window) if places::is_program(name, &window) => window,
@@ -693,7 +797,7 @@ impl<'a> Task<'a> {
                 Ok(Local::Model)
             }
             Command::Minimize(name) => {
-                let window = self.window(name, request)?;
+                let window = self.window_or_front(name, request)?;
                 self.arrange(format!("Minimizar \"{}\"", guard::clean(&window.title)), |desktop| {
                     desktop.minimize(&window);
                     Ok(())
@@ -821,6 +925,7 @@ impl<'a> Task<'a> {
             }
             self.hear(&mut text);
             self.person.status(if turn == 0 { "Lendo a janela…" } else { "Conferindo o resultado…" });
+            let reading = Instant::now();
             let (mut observation, mut note) = self.look();
             if let Some(o) = observation.as_ref().filter(|_| self.consent) {
                 if !self.may_send(&o.window.clone()) {
@@ -894,11 +999,13 @@ impl<'a> Task<'a> {
             if self.stopped() {
                 return self.person.say("Parado.");
             }
+            self.spent.0 += reading.elapsed();
             mind.aid(hard, self.around.picture.as_ref().map(|picture| picture.file.as_path()));
             self.person.status(if self.around.picture.is_some() { "Olhando a tela…" } else { "Pensando…" });
             self.calls += 1;
-            let (stop, started) = (self.stop, self.started);
+            let (stop, started, waiting) = (self.stop, self.started, Instant::now());
             let answer = mind.ask(&plan::prompt(&text, &self.around, &history, observation.as_ref(), &note), &|| stop.now() != started);
+            self.spent.1 += waiting.elapsed();
             if let Some(picture) = &self.around.picture {
                 let _ = std::fs::remove_file(&picture.file);
             }

@@ -1,6 +1,7 @@
 //! The real computer behind `agent::Desktop`. Reading is done by the read-only
 //! driver; menus, which Windows opens as windows without a title, are read here.
 use crate::agent::{Desktop, Hand, POINT_ID, Picture};
+use crate::files::{self, Job};
 use crate::places::{Monitor, Profile, Window};
 use crate::quiet::Quiet;
 use crate::{desk, guard, hands, local};
@@ -50,6 +51,8 @@ pub struct Computer {
     quiet: Option<Quiet>,
     /// Windows that already answered once.
     read: Vec<String>,
+    /// The last files that were moved, to undo.
+    moves: files::Moves,
     /// What was open before the last opening, and what came after it.
     before: Vec<isize>,
     fresh: Option<Window>,
@@ -87,7 +90,7 @@ impl Computer {
                 let _ = client.SetTransactionTimeout(1_000);
             }
         }
-        Ok(Self { driver: WindowsDriver::new().map_err(explain)?, client, apps, started: 0, stage, quiet: Quiet::new().ok(), read: Vec::new(), before: Vec::new(), fresh: None })
+        Ok(Self { driver: WindowsDriver::new().map_err(explain)?, client, apps, started: 0, stage, quiet: Quiet::new().ok(), read: Vec::new(), moves: Vec::new(), before: Vec::new(), fresh: None })
     }
 
     pub fn begin(&mut self, started: u64) {
@@ -390,6 +393,46 @@ impl Desktop for Computer {
 
     fn tabs(&mut self, window: &Window, choose: Option<&str>) -> Result<Vec<String>, String> {
         self.quiet.as_ref().ok_or("sem acessibilidade")?.tabs(desk::hwnd(window), choose)
+    }
+
+    fn files(&mut self, job: &Job) -> Result<Option<String>, String> {
+        let here = desk::windows().iter().filter(|w| w.process == "explorer.exe" && !w.minimized).find_map(|w| files::explorer_folder(w.handle));
+        let known = files::known();
+        let open = "abra primeiro, no Explorador, a pasta onde os arquivos estão";
+        match job {
+            Job::Open(name) => {
+                let path = files::find_folder(name, here.as_deref(), &known)?;
+                self.remember();
+                let system = std::env::var_os("SYSTEMROOT").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
+                Command::new(system.join("explorer.exe")).arg(&path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|_| "o Explorador não abriu")?;
+                Ok(Some(format!("Abri {}.", path.file_name().and_then(|name| name.to_str()).unwrap_or(name))))
+            }
+            Job::Move { what, to } => {
+                let here = here.ok_or(open)?;
+                let target = files::find_folder(to, Some(&here), &known)?;
+                let Some((moves, said)) = files::carry(&here, what, &target)? else { return Ok(None) };
+                self.moves = moves;
+                Ok(Some(said))
+            }
+            Job::Create(name) => {
+                let path = files::create(&here.ok_or(open)?, name)?;
+                Ok(Some(format!("Criei a pasta {}.", path.file_name().and_then(|name| name.to_str()).unwrap_or(name))))
+            }
+            Job::Undo if self.moves.is_empty() => Err("não há mudança de arquivos para desfazer".into()),
+            Job::Undo => Ok(Some(files::undo(std::mem::take(&mut self.moves)))),
+        }
+    }
+
+    fn resize(&mut self, window: &Window, size: local::Size) -> Result<(), String> {
+        desk::resize(window, size)
+    }
+
+    fn step_tab(&mut self, window: &Window, forward: bool) -> Result<String, String> {
+        self.quiet.as_ref().ok_or("sem acessibilidade")?.step_tab(desk::hwnd(window), forward)
+    }
+
+    fn sound(&mut self, sound: local::Sound) -> Result<(), String> {
+        hands::sound(sound)
     }
 
     fn move_files(&mut self, window: &WindowRef, names: &[String], folder: &str) -> Result<String, String> {

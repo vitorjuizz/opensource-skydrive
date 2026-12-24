@@ -162,6 +162,23 @@ pub fn nudge() {
     let _ = send(&[mouse_input(0, 0, 0, MOUSE_EVENT_FLAGS(0))]);
 }
 
+/// The keys of sound go to Windows, and not to the window in use.
+pub fn sound(sound: crate::local::Sound) -> Result<(), String> {
+    use crate::local::Sound;
+    let (key, times) = match sound {
+        Sound::Up => (VK_VOLUME_UP, 5),
+        Sound::Down => (VK_VOLUME_DOWN, 5),
+        Sound::Mute => (VK_VOLUME_MUTE, 1),
+        Sound::Pause => (VK_MEDIA_PLAY_PAUSE, 1),
+        Sound::Next => (VK_MEDIA_NEXT_TRACK, 1),
+        Sound::Back => (VK_MEDIA_PREV_TRACK, 1),
+    };
+    for _ in 0..times {
+        send(&[key_input(key, 0, false), key_input(key, 0, true)])?;
+    }
+    Ok(())
+}
+
 /// After a click in a card the hand still moves. Taking the mouse then would look
 /// like the person taking it back.
 pub fn rest() {

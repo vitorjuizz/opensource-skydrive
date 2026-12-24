@@ -438,6 +438,35 @@ fn works_while_the_person_types() {
     let closed = explorer.map(|window| desk::close(&window));
     report.check("fecha a janela do Explorador", closed == Some(Ok(())), format!("{closed:?}"));
 
+    println!("\n8c. Pastas, arquivos e abas sem IA");
+    let documents = assistente::files::known().into_iter().find(|(name, _)| *name == "documentos").unwrap().1;
+    let vault = documents.join("Cofre OSSK");
+    std::fs::create_dir_all(vault.join("Arquivo Morto")).unwrap();
+    std::fs::write(vault.join("recibo 0042.pdf"), "recibo").unwrap();
+    let answer = app.ask("abra a pasta Cofre OSSK");
+    let explorer = until(20, || open("Cofre OSSK"));
+    report.check("abre uma pasta pelo nome", explorer.is_some(), &answer);
+    wait(1_500);
+    let answer = app.ask("arraste o recibo para a pasta Arquivo Morto");
+    report.check("move um arquivo", vault.join("Arquivo Morto/recibo 0042.pdf").is_file(), &answer);
+    let answer = app.ask("desfaça");
+    report.check("desfaz", vault.join("recibo 0042.pdf").is_file(), &answer);
+    let answer = app.ask("crie uma pasta chamada Notas de Março");
+    report.check("cria uma pasta", vault.join("Notas de Março").is_dir(), &answer);
+    let answer = app.ask("feche a pasta Cofre OSSK");
+    report.check("fecha a pasta", until(5, || open("Cofre OSSK").is_none().then_some(())).is_some(), &answer);
+    let _ = std::fs::remove_dir_all(&vault);
+    let args = ["--profile-directory=Default", &link];
+    let _ = Command::new(desk::chrome().unwrap()).args(args).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    until(15, || open("OSSK Copia")).expect("two tabs");
+    wait(1_000);
+    let answer = app.ask("vá para a aba Trabalho no perfil Trabalho");
+    report.check("vai para uma aba pelo nome", until(5, || open("OSSK Copia").is_none().then_some(())).is_some(), &answer);
+    let answer = app.ask("próxima aba no perfil Trabalho");
+    report.check("próxima aba", until(5, || open("OSSK Copia")).is_some(), &answer);
+    app.ask("feche a aba Copia no perfil Trabalho");
+    report.check("zero chamadas ao modelo até aqui", !model.exists(), "");
+
     println!("\n9. Pedido que precisa do modelo");
     app.say("teste: clicar=Marcar");
     report.check("pede antes de enviar os textos da janela", App::card() && !model.exists(), app.text(LOG));

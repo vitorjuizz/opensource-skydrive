@@ -180,6 +180,25 @@ impl Quiet {
         }
     }
 
+    /// The next tab of the strip, or the one before.
+    pub fn step_tab(&self, window: HWND, forward: bool) -> Result<String, String> {
+        let kind = variant(VT_I4.0, |inner| inner.lVal = UIA_TabItemControlTypeId.0);
+        // SAFETY: as in `tabs`.
+        unsafe {
+            let condition = self.client.CreatePropertyCondition(UIA_ControlTypePropertyId, &kind).map_err(|_| "a acessibilidade falhou")?;
+            let list = self.root(window)?.FindAll(TreeScope_Descendants, &condition).map_err(|_| "não achei as abas")?;
+            let text = |value: windows::core::Result<BSTR>| value.map(|value| String::from_utf16_lossy(&value)).unwrap_or_default();
+            let tabs: Vec<_> = (0..list.Length().unwrap_or(0)).filter_map(|index| list.GetElement(index).ok()).filter(|tab| text(tab.CurrentClassName()) == "Tab").collect();
+            let seen = |tab: &IUIAutomationElement| {
+                tab.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).and_then(|pattern| pattern.CurrentIsSelected()).is_ok_and(|yes| yes.as_bool())
+            };
+            let at = tabs.iter().position(seen).ok_or("não achei a aba atual")?;
+            let next = &tabs[(at + if forward { 1 } else { tabs.len() - 1 }) % tabs.len()];
+            self.press(next).map_err(|_| "não consegui trocar de aba")?;
+            Ok(text(next.CurrentName()))
+        }
+    }
+
     /// Names of the tabs of the browser, and which one is seen. A name chooses it.
     pub fn tabs(&self, window: HWND, choose: Option<&str>) -> Result<Vec<String>, String> {
         let kind = variant(VT_I4.0, |inner| inner.lVal = UIA_TabItemControlTypeId.0);

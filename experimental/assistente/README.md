@@ -80,7 +80,21 @@ O modelo rápido começa o pedido. O que pensa mais entra sozinho quando há ima
 
 ## Memória
 
-O programa guarda os últimos 40 pedidos, o que foi feito em cada um e em que janela, por até 12 horas. Os 14 mais recentes vão com cada pedido que precisa da IA, para que "ela", "essa conversa" e "de novo" tenham sentido. O arquivo `memoria.dat` fica cifrado pelo Windows para a conta da pessoa. Pedidos que citam senha, código ou cartão não são guardados. "Esqueça a conversa" apaga tudo.
+O programa guarda os últimos 40 pedidos, o que foi feito em cada um e em que janela, por até 12 horas. Os 8 mais recentes vão com cada pedido que precisa da IA, para que "ela", "essa conversa" e "de novo" tenham sentido. O arquivo `memoria.dat` fica cifrado pelo Windows para a conta da pessoa. Pedidos que citam senha, código ou cartão não são guardados. "Esqueça a conversa" apaga tudo.
+
+## Permitir tudo
+
+Um botão nos Ajustes desliga todos os cartões, por decisão do dono. Ligar exige um clique ou tecla de verdade; desligar funciona também por voz ("pare de permitir tudo"). A barra mostra "tudo liberado" enquanto estiver ligado. Pagamento, senha, número de cartão e janelas de banco continuam recusados, porque não têm cartão.
+
+Com um cartão na tela, a voz aceita "permitir" e "permitir sempre", só como frase inteira. Quem estiver perto do microfone, ou um vídeo, também pode dizer isso.
+
+## Mais de uma IA
+
+ChatGPT, Claude e Gemini, uma conta de cada. A escolhida responde primeiro; se falhar ou o limite acabar, a próxima responde, por dez minutos. O Gemini usa a chave grátis da pessoa, guardada cifrada pelo Windows. No plano grátis, o Google usa o conteúdo para melhorar produtos, com revisão humana, e pede para não enviar dado pessoal ou confidencial. Não há rodízio de várias contas do mesmo serviço: os termos do Google e da xAI proíbem contornar limites.
+
+## Sem IA
+
+Rodam no PC, sem chamada nenhuma: abrir, fechar, minimizar, maximizar, restaurar, trazer para a frente, mover de tela e pôr janelas lado a lado; abrir, trocar e fechar abas; abrir pasta pelo nome, criar pasta, mover arquivos (por nome ou tipo) e "desfaça"; volume e música. Mover nunca substitui um arquivo. "Desfaça" vale para a última mudança, até o programa fechar.
 
 ## Permitir sempre
 

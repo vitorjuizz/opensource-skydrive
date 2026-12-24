@@ -58,6 +58,185 @@ pub fn organize(here: &Path, names: &[String], folder: &str) -> Result<String, S
     if moved == 0 { Err(format!("nada foi movido{rest}")) } else { Ok(format!("Movi {moved} para {}{rest}", target.file_name().and_then(|name| name.to_str()).unwrap_or(folder))) }
 }
 
+/// What is done with folders and files without any model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Job {
+    Open(String),
+    /// Files of the folder that is open, to another folder.
+    Move {
+        what: String,
+        to: String,
+    },
+    Create(String),
+    Undo,
+}
+
+const KINDS: [(&[&str], &[&str]); 8] = [
+    (&["pdf", "pdfs"], &["pdf"]),
+    (&["imagens", "imagem", "fotos", "foto", "prints"], &["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "svg"]),
+    (&["videos", "video"], &["mp4", "mov", "mkv", "avi", "webm", "wmv"]),
+    (&["musicas", "audios", "audio"], &["mp3", "wav", "ogg", "opus", "m4a", "flac"]),
+    (&["planilhas", "planilha", "excel"], &["xlsx", "xls", "xlsm", "csv", "ods"]),
+    (&["documentos", "textos", "word"], &["docx", "doc", "txt", "odt", "rtf", "md"]),
+    (&["instaladores", "instalador", "programas"], &["exe", "msi"]),
+    (&["compactados", "zips", "zip"], &["zip", "rar", "7z"]),
+];
+
+/// Every word that was said is in the name. "Nota fiscal" is written "NF" in many files.
+fn says(wanted: &str, name: &str) -> bool {
+    let wanted = format!(" {} ", normalize(wanted)).replace(" nota fiscal ", " nf ").replace(" notas fiscais ", " nf ");
+    let name = format!(" {} ", normalize(name)).replace(" nota fiscal ", " nf ").replace(" notas fiscais ", " nf ");
+    let words: Vec<&str> = wanted.split(' ').filter(|word| !matches!(*word, "" | "de" | "do" | "da" | "dos" | "das" | "e" | "o" | "a")).collect();
+    !words.is_empty() && words.iter().all(|word| crate::places::resembles(word, &name))
+}
+
+fn children(folder: &Path, folders: bool) -> Vec<String> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut names: Vec<String> = entries
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir() == folders))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| !name.starts_with(['.', '$', '~']) && normalize(name) != "desktop ini")
+        .collect();
+    names.sort();
+    names
+}
+
+/// The folder with this name: one of the person, inside the one that is open, or up to
+/// two levels below the ones of the person.
+pub fn find_folder(name: &str, here: Option<&Path>, known: &[(&str, PathBuf)]) -> Result<PathBuf, String> {
+    let clean = normalize(name);
+    if let Some((_, path)) = known.iter().find(|(known, _)| *known == clean) {
+        return Ok(path.clone());
+    }
+    let level = |folders: &[PathBuf]| -> Vec<PathBuf> { folders.iter().flat_map(|folder| children(folder, true).into_iter().map(|name| folder.join(name))).collect() };
+    let roots: Vec<PathBuf> = known.iter().map(|(_, path)| path.clone()).collect();
+    let title = |path: &PathBuf| path.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string();
+    let mut place = here.map(|here| level(&[here.into()])).unwrap_or_default();
+    for turn in 0..3 {
+        let mut fits: Vec<PathBuf> = place.iter().filter(|path| normalize(&title(path)) == clean).cloned().collect();
+        if fits.is_empty() {
+            fits = place.iter().filter(|path| says(name, &title(path))).cloned().collect();
+        }
+        fits.sort();
+        fits.dedup();
+        match &fits[..] {
+            [] => place = level(if turn == 0 { &roots } else { &place }),
+            [one] => return Ok(one.clone()),
+            many => return Err(format!("achei mais de uma pasta: {}. Diga o nome mais completo", many.iter().take(4).map(title).collect::<Vec<_>>().join(", "))),
+        }
+    }
+    Err(format!("não achei a pasta \"{name}\""))
+}
+
+/// `Ok(empty)` when nothing has this name.
+fn pick(here: &Path, what: &str) -> Result<Vec<String>, String> {
+    let files = children(here, false);
+    let clean = normalize(what);
+    let words: Vec<&str> = clean.split(' ').filter(|word| !matches!(*word, "o" | "a" | "os" | "as" | "arquivo" | "arquivos" | "todos" | "todas" | "esse" | "esses")).collect();
+    if words.is_empty() || matches!(words[..], ["tudo"] | ["soltos"]) {
+        return if clean.contains("todos") || clean.contains("tudo") || clean.contains("soltos") { Ok(files) } else { Ok(Vec::new()) };
+    }
+    if let [word] = words[..] {
+        if let Some((_, ends)) = KINDS.iter().find(|(names, _)| names.contains(&word)) {
+            let of = |name: &String| Path::new(name).extension().and_then(|end| end.to_str()).is_some_and(|end| ends.contains(&end.to_lowercase().as_str()));
+            return Ok(files.into_iter().filter(of).collect());
+        }
+    }
+    let what = words.join(" ");
+    let fits: Vec<String> = files.into_iter().filter(|name| says(&what, name)).collect();
+    if fits.len() > 1 {
+        let same: Vec<String> = fits.iter().filter(|name| normalize(Path::new(name).file_stem().and_then(|stem| stem.to_str()).unwrap_or(name)) == what).cloned().collect();
+        if same.len() == 1 {
+            return Ok(same);
+        }
+        return Err(format!("achei {} arquivos com esse nome: {}. Diga o nome mais completo", fits.len(), fits.iter().take(4).cloned().collect::<Vec<_>>().join(", ")));
+    }
+    Ok(fits)
+}
+
+/// From where, and to where.
+pub type Moves = Vec<(PathBuf, PathBuf)>;
+
+/// Moves and tells what moved, so that it can be undone. `None`: no file has this name.
+pub fn carry(here: &Path, what: &str, target: &Path) -> Result<Option<(Moves, String)>, String> {
+    if here == target {
+        return Err("os arquivos já estão nessa pasta".into());
+    }
+    let names = pick(here, what)?;
+    if names.is_empty() {
+        return Ok(None);
+    }
+    let (mut moved, mut left) = (Vec::new(), Vec::new());
+    for name in names {
+        let (from, to) = (here.join(&name), target.join(&name));
+        if to.exists() {
+            left.push(format!("{name} (já existe lá)"));
+        } else if std::fs::rename(&from, &to).is_err() {
+            left.push(format!("{name} (em uso, sem permissão ou em outro disco)"));
+        } else {
+            moved.push((from, to));
+        }
+    }
+    let rest = if left.is_empty() { String::new() } else { format!(" Ficaram: {}.", left.join(", ")) };
+    let to = target.file_name().and_then(|name| name.to_str()).unwrap_or("destino");
+    let said = match &moved[..] {
+        [] => return Err(format!("nada foi movido.{rest}")),
+        [(from, _)] => format!("Movi {} para {to}.{rest}", from.file_name().and_then(|name| name.to_str()).unwrap_or("o arquivo")),
+        many => format!("Movi {} arquivos para {to}.{rest}", many.len()),
+    };
+    Ok(Some((moved, format!("{said} Para voltar, diga \"desfaça\"."))))
+}
+
+pub fn undo(moves: Moves) -> String {
+    let total = moves.len();
+    let back = moves.into_iter().rev().filter(|(from, to)| !from.exists() && std::fs::rename(to, from).is_ok()).count();
+    if back == total { format!("Desfiz: {back} de volta no lugar.") } else { format!("Voltei {back} de {total}. Os outros mudaram de lugar ou estão em uso.") }
+}
+
+pub fn create(here: &Path, name: &str) -> Result<PathBuf, String> {
+    let name = name.trim().trim_matches(['"', '.', ' ']);
+    if !plain(name) {
+        return Err("esse nome de pasta não serve".into());
+    }
+    let path = here.join(name);
+    if path.exists() {
+        return Err(format!("já existe {name}"));
+    }
+    std::fs::create_dir(&path).map_err(|_| "não consegui criar a pasta")?;
+    Ok(path)
+}
+
+/// Folders that every person has, by the names people say.
+#[cfg(windows)]
+pub fn known() -> Vec<(&'static str, PathBuf)> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath};
+    let list = [
+        ("downloads", FOLDERID_Downloads),
+        ("download", FOLDERID_Downloads),
+        ("transferencias", FOLDERID_Downloads),
+        ("documentos", FOLDERID_Documents),
+        ("meus documentos", FOLDERID_Documents),
+        ("area de trabalho", FOLDERID_Desktop),
+        ("desktop", FOLDERID_Desktop),
+        ("imagens", FOLDERID_Pictures),
+        ("fotos", FOLDERID_Pictures),
+        ("musicas", FOLDERID_Music),
+        ("videos", FOLDERID_Videos),
+    ];
+    list.into_iter()
+        .filter_map(|(name, id)| {
+            // SAFETY: Windows gives the text, that is copied and freed once.
+            unsafe {
+                let text = SHGetKnownFolderPath(&id, KNOWN_FOLDER_FLAG(0), None).ok()?;
+                let path = text.to_string().ok();
+                CoTaskMemFree(Some(text.0.cast_const().cast()));
+                Some((name, PathBuf::from(path?)))
+            }
+        })
+        .collect()
+}
+
 #[cfg(windows)]
 pub fn explorer_folder(window: isize) -> Option<PathBuf> {
     use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
@@ -80,6 +259,35 @@ pub fn explorer_folder(window: isize) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_folders_and_carries_files_by_the_names_people_say() {
+        let home = std::env::temp_dir().join(format!("ossk-casa-{}", std::process::id()));
+        let (downloads, documents) = (home.join("Downloads"), home.join("Documents"));
+        for folder in ["Downloads/INSTALADORES", "Documents/01 - ARQUIVO UNICO - O/08 - NF DE TRANSFERENCIAS", "Documents/Clientes"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        for name in ["App-0.5.1.exe", "App-0.5.3.exe", "Recibo 0001-2026.pdf", "nota 3093.pdf", "foto.png", "desktop.ini"] {
+            std::fs::write(downloads.join(name), name).unwrap();
+        }
+        let known = [("downloads", downloads.clone()), ("documentos", documents.clone())];
+        let find = |name: &str| find_folder(name, Some(&downloads), &known).map(|path| path.file_name().unwrap().to_str().unwrap().to_string());
+        assert_eq!(find("Documentos").as_deref(), Ok("Documents"));
+        assert_eq!(find("arquivo único").as_deref(), Ok("01 - ARQUIVO UNICO - O"));
+        assert_eq!(find("nota fiscal de transferência").as_deref(), Ok("08 - NF DE TRANSFERENCIAS"));
+        assert!(find("fotos da praia").is_err());
+
+        let (moves, said) = carry(&downloads, "os instaladores", &downloads.join("INSTALADORES")).unwrap().unwrap();
+        assert!(moves.len() == 2 && said.starts_with("Movi 2 arquivos para INSTALADORES"), "{said}");
+        assert!(undo(moves).contains("2 de volta") && downloads.join("App-0.5.1.exe").exists());
+        let (moves, said) = carry(&downloads, "o recibo", &documents).unwrap().unwrap();
+        assert!(moves.len() == 1 && said.contains("Recibo 0001-2026.pdf") && documents.join("Recibo 0001-2026.pdf").exists());
+        assert!(carry(&downloads, "app", &documents).unwrap_err().contains("mais completo"));
+        assert_eq!(carry(&downloads, "contrato", &documents), Ok(None));
+        assert_eq!(pick(&downloads, "todos os arquivos").unwrap().len(), 4, "not the hidden file of Windows");
+        assert!(create(&downloads, "Notas 2027").is_ok() && create(&downloads, "Notas 2027").is_err() && create(&downloads, "../x").is_err());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
 
     #[test]
     fn moves_only_inside_and_never_over_another() {

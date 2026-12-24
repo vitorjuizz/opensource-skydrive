@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 pub enum Kind {
     Claude,
     ChatGpt,
+    Gemini,
 }
 
 impl Kind {
@@ -83,6 +84,12 @@ pub fn find(kind: Kind) -> Option<PathBuf> {
 
 /// Where the official installers put each program, then the PATH.
 pub fn find_all(kind: Kind) -> Vec<PathBuf> {
+    if kind == Kind::Gemini {
+        // Only for who gave a key.
+        let system = std::env::var_os("SYSTEMROOT").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
+        let ready = std::env::var_os("LOCALAPPDATA").is_some_and(|data| crate::gemini::has_key(&PathBuf::from(data).join("OSSK Assistente")));
+        return if ready { vec![system.join("System32").join("curl.exe")] } else { Vec::new() };
+    }
     let name = if kind.chatgpt() { "codex" } else { "claude" };
     let mut folders = Vec::new();
     if let Some(data) = std::env::var_os("LOCALAPPDATA").filter(|_| kind.chatgpt()) {
@@ -119,7 +126,7 @@ pub fn find_all(kind: Kind) -> Vec<PathBuf> {
 }
 
 /// Runs to the end, or kills it when the time is over or the person stops.
-fn run(mut command: Command, input: Option<&str>, limit: Duration, stopped: &dyn Fn() -> bool, mut line: impl FnMut(&str) -> Result<(), String>) -> Result<bool, String> {
+pub(crate) fn run(mut command: Command, input: Option<&str>, limit: Duration, stopped: &dyn Fn() -> bool, mut line: impl FnMut(&str) -> Result<(), String>) -> Result<bool, String> {
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|_| "não consegui iniciar o programa")?;
     let mut stdin = child.stdin.take().ok_or("sem entrada")?;
     if let Some(input) = input {
@@ -197,6 +204,64 @@ pub struct Brain {
     picture: Option<PathBuf>,
 }
 
+/// One account of each service, in the order of the person. When one fails, or its limit
+/// ends, the next one answers.
+pub struct Relay {
+    list: Vec<Brain>,
+    at: usize,
+    since: Instant,
+    aid: (bool, Option<PathBuf>),
+    /// Why the first one did not answer.
+    pub note: Option<String>,
+}
+
+impl Relay {
+    pub fn new(first: Kind, folder: &Path) -> Option<Self> {
+        let mut kinds = vec![Kind::ChatGpt, Kind::Claude, Kind::Gemini];
+        kinds.sort_by_key(|kind| *kind != first);
+        let list: Vec<Brain> = kinds.into_iter().filter_map(|kind| Some(Brain::new(kind, find(kind)?, folder.into()))).collect();
+        (!list.is_empty()).then(|| Self { list, at: 0, since: Instant::now(), aid: (false, None), note: None })
+    }
+
+    pub fn aid(&mut self, hard: bool, picture: Option<&Path>) {
+        self.aid = (hard, picture.map(Into::into));
+        self.list[self.at].aid(hard, picture);
+    }
+
+    pub fn ask(&mut self, prompt: &str, stopped: &dyn Fn() -> bool) -> Result<String, String> {
+        loop {
+            let error = match self.list[self.at].ask(prompt, stopped) {
+                Ok(answer) => return Ok(answer),
+                Err(error) => error,
+            };
+            if stopped() || self.at + 1 >= self.list.len() {
+                return Err(error);
+            }
+            let name = |kind| match kind {
+                Kind::ChatGpt => "ChatGPT",
+                Kind::Claude => "Claude",
+                Kind::Gemini => "Gemini",
+            };
+            self.note = Some(format!("{} não respondeu ({error}). Usei o {}.", name(self.list[self.at].kind), name(self.list[self.at + 1].kind)));
+            self.at += 1;
+            self.since = Instant::now();
+            let (hard, picture) = self.aid.clone();
+            self.list[self.at].aid(hard, picture.as_deref());
+        }
+    }
+
+    /// Ready for the next request. The first one gets another chance after some time.
+    pub fn rest(&mut self) {
+        if self.at > 0 && self.since.elapsed() > Duration::from_secs(600) {
+            self.at = 0;
+        }
+        let brain = &mut self.list[self.at];
+        brain.aid(false, None);
+        brain.reset();
+        brain.warm();
+    }
+}
+
 impl Drop for Brain {
     fn drop(&mut self) {
         self.reset();
@@ -247,7 +312,7 @@ impl Brain {
                 claude_plan(&status)?;
             }
             // Opening it already checks.
-            Kind::ChatGpt => {}
+            Kind::ChatGpt | Kind::Gemini => {}
         }
         self.checked = true;
         Ok(())
@@ -269,14 +334,21 @@ impl Brain {
             if self.chat.as_ref().is_none_or(|chat| !chat.alive()) {
                 self.chat = self.start_chat().ok();
             }
-        } else if self.checked && self.claude.is_none() {
+        } else if self.kind == Kind::Claude && self.checked && self.claude.is_none() {
             self.claude = self.start_claude().ok();
         }
     }
 
     pub fn ask(&mut self, prompt: &str, stopped: &dyn Fn() -> bool) -> Result<String, String> {
         self.check(stopped)?;
-        let answer = if self.kind.chatgpt() { self.ask_chat(prompt, stopped) } else { self.ask_claude(prompt, stopped) };
+        let answer = match self.kind {
+            Kind::ChatGpt => self.ask_chat(prompt, stopped),
+            Kind::Claude => self.ask_claude(prompt, stopped),
+            Kind::Gemini => {
+                let picture = self.picture.take();
+                crate::gemini::ask(&self.program, &self.folder, self.hard, picture.as_deref(), prompt, stopped)
+            }
+        };
         if answer.is_err() {
             self.reset();
         }

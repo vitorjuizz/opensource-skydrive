@@ -261,8 +261,12 @@ pub fn prompt(task: &str, around: &Around, history: &[String], observation: Opti
                 .iter()
                 .take(MAX_CONTROLS)
                 .enumerate()
+                // What has no name says nothing without a picture.
+                .filter(|(i, e)| {
+                    !e.name.trim().is_empty() || around.picture.is_some() || around.fields.iter().any(|(index, _)| index == i) || matches!(e.role.as_str(), "Edit" | "ComboBox" | "Button")
+                })
                 .map(|(i, e)| {
-                    let mut line = format!("e{} {} {}", i + 1, e.role, short(&e.name, 100));
+                    let mut line = format!("e{} {} {}", i + 1, e.role, short(&e.name, 90));
                     if let Some((_, text)) = around.fields.iter().find(|(index, _)| *index == i) {
                         line.push_str(&format!(" (contém: {})", short(text, 200)));
                     }

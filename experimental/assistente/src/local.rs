@@ -34,6 +34,24 @@ pub enum Screen {
     Main,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Size {
+    Full,
+    Normal,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sound {
+    Up,
+    Down,
+    Mute,
+    Pause,
+    Next,
+    Back,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Stop,
@@ -44,8 +62,19 @@ pub enum Command {
     /// Brings to the person.
     Show(String),
     Move(String, Screen),
+    /// Empty is the window in front, here and in the next ones.
     Minimize(String),
+    MinimizeAll,
     CloseWindow(String),
+    Size(String, Size),
+    /// Two windows, side by side.
+    Beside(String, String),
+    /// Goes to a tab of the browser by its title.
+    Tab(String),
+    /// The next tab, or the one before.
+    StepTab(bool),
+    Files(crate::files::Job),
+    Sound(Sound),
     Where(String),
     /// Works from now on in this window, without bringing it.
     Use(String),
@@ -422,6 +451,40 @@ pub fn orders(text: &str) -> bool {
     })
 }
 
+/// What is said to a card. Only whole phrases that nobody says by chance: `Some(true)`
+/// is for always.
+pub fn permits(text: &str) -> Option<bool> {
+    match normalize(text).as_str() {
+        "permitir sempre"
+        | "permita sempre"
+        | "permite sempre"
+        | "clique em permitir sempre"
+        | "clica em permitir sempre"
+        | "autorizar sempre"
+        | "autorizo sempre"
+        | "autorize sempre"
+        | "pode permitir sempre" => Some(true),
+        "permitir" | "permita" | "permite" | "permito" | "permitir uma vez" | "clique em permitir" | "autorizo" | "autorizado" | "autorizar" | "pode permitir" => Some(false),
+        _ => None,
+    }
+}
+
+/// "Pare de permitir tudo" works by voice. The other way needs a click.
+pub fn revokes(text: &str) -> bool {
+    matches!(
+        normalize(text).as_str(),
+        "pare de permitir tudo"
+            | "para de permitir tudo"
+            | "desligue o permitir tudo"
+            | "desliga o permitir tudo"
+            | "volte a perguntar"
+            | "volta a perguntar"
+            | "volte a pedir permissao"
+            | "revogue as permissoes"
+            | "revogar permissoes"
+    )
+}
+
 /// Speaks to another helper in the room.
 pub fn for_another(text: &str) -> bool {
     let clean = normalize(text);
@@ -525,6 +588,116 @@ fn polite(clean: &str) -> &str {
     clean.strip_suffix(" por favor").unwrap_or(clean)
 }
 
+/// Where the words of a folder begin: "para a pasta das notas" gives the ones before it
+/// and the name.
+fn folder<'a>(words: &'a [&'a str]) -> Option<(&'a [&'a str], String)> {
+    let at = words.iter().rposition(|word| *word == "pasta")?;
+    let mut name = &words[at + 1..];
+    while let Some((_, rest)) = name.split_first().filter(|(word, _)| matches!(**word, "de" | "do" | "da" | "dos" | "das" | "chamada")) {
+        name = rest;
+    }
+    let mut before = &words[..at];
+    while let Some((_, rest)) = before.split_last().filter(|(word, _)| matches!(**word, "a" | "o" | "para" | "pra" | "na" | "dentro" | "da" | "essa" | "minha")) {
+        before = rest;
+    }
+    (!name.is_empty()).then(|| (before, name.join(" ")))
+}
+
+/// Folders, files, tabs, windows and sound: nothing here needs a model.
+fn desk(words: &[&str], text: &str) -> Option<Command> {
+    use crate::files::Job;
+    let (first, rest) = words.split_first()?;
+    let clean = words.join(" ");
+    match clean.as_str() {
+        "desfaca" | "desfazer" | "desfaz" | "desfaca isso" | "desfaca a mudanca" | "volte os arquivos" | "devolva os arquivos" => return Some(Command::Files(Job::Undo)),
+        "minimize tudo" | "minimiza tudo" | "minimize todas as janelas" | "minimize todas" | "mostre a area de trabalho" | "mostra a area de trabalho" => return Some(Command::MinimizeAll),
+        "proxima aba" | "aba seguinte" | "va para a proxima aba" | "passe para a proxima aba" | "avance a aba" => return Some(Command::StepTab(true)),
+        "aba anterior" | "volte uma aba" | "va para a aba anterior" | "volte para a aba anterior" => return Some(Command::StepTab(false)),
+        "nova aba" | "abra uma aba" | "abra uma nova aba" | "abre uma nova aba" | "abre uma aba" | "abra uma aba nova" | "abrir nova aba" => {
+            return Some(Command::Site("https://www.google.com/".into()));
+        }
+        "aumente o volume" | "aumenta o volume" | "suba o volume" | "mais alto" | "aumente o som" => return Some(Command::Sound(Sound::Up)),
+        "abaixe o volume" | "abaixa o volume" | "diminua o volume" | "mais baixo" | "abaixe o som" => return Some(Command::Sound(Sound::Down)),
+        "tire o som" | "tira o som" | "mudo" | "silencie" | "volte o som" | "ligue o som" => return Some(Command::Sound(Sound::Mute)),
+        "pause a musica" | "pausa a musica" | "pause o video" | "continue a musica" | "continue o video" | "toque a musica" => return Some(Command::Sound(Sound::Pause)),
+        "proxima musica" | "pule a musica" | "passe a musica" => return Some(Command::Sound(Sound::Next)),
+        "musica anterior" | "volte a musica" => return Some(Command::Sound(Sound::Back)),
+        _ => {}
+    }
+    let front = |rest: &[&str]| matches!(rest, [] | ["essa" | "esta" | "a", "janela" | "tela"] | ["esse" | "este" | "o", "programa"] | ["isso" | "essa" | "esta"]);
+    let named_or_front = |rest: &[&str]| if front(rest) { Some(String::new()) } else { window_name(rest) };
+    match *first {
+        "abra" | "abre" | "abrir" | "entre" | "va" | "acesse" => {
+            if let Some((before, name)) = folder(rest).filter(|(before, _)| before.is_empty()) {
+                return before.is_empty().then_some(Command::Files(Job::Open(name)));
+            }
+            let at = rest.iter().position(|word| *word == "aba")?;
+            let plain = rest[..at].iter().all(|word| matches!(*word, "a" | "para" | "pra" | "na"));
+            let name: Vec<&str> = rest[at + 1..].iter().copied().skip_while(|word| matches!(*word, "do" | "da" | "de")).collect();
+            (plain && !name.is_empty()).then(|| Command::Tab(name.join(" ")))
+        }
+        "clique" | "clica" | "mude" | "muda" | "troque" | "selecione" => {
+            let at = rest.iter().position(|word| *word == "aba")?;
+            let plain = rest[..at].iter().all(|word| matches!(*word, "a" | "para" | "pra" | "na"));
+            let name: Vec<&str> = rest[at + 1..].iter().copied().skip_while(|word| matches!(*word, "do" | "da" | "de")).collect();
+            (plain && !name.is_empty() && !name.contains(&"primeira")).then(|| Command::Tab(name.join(" ")))
+        }
+        "crie" | "cria" | "criar" | "faca" => {
+            let (before, _) = folder(rest)?;
+            if !matches!(before, [] | ["uma"] | ["uma", "nova"] | ["nova"]) {
+                return None;
+            }
+            // The name as it was said, with its accents.
+            let lower = text.to_lowercase();
+            let mut name = text.get(lower.rfind("pasta")? + 5..)?.trim();
+            for start in ["chamada ", "com o nome ", "com nome ", "de nome "] {
+                name = name.strip_prefix(start).unwrap_or(name);
+            }
+            Some(Command::Files(Job::Create(name.trim_end_matches(['.', '!']).trim().into())))
+        }
+        "arraste" | "arrasta" | "arrastar" | "mova" | "move" | "mover" | "jogue" | "joga" | "coloque" | "coloca" | "passe" | "passa" | "leve" | "leva" | "mande" | "manda" | "bota" | "ponha"
+        | "guarde" | "guarda" => {
+            if let ["o" | "a", name @ .., "na" | "para" | "pra" | "em", "frente" | "cima"] = rest {
+                return (!name.is_empty() && name.len() <= 4).then(|| Command::Show(name.join(" ")));
+            }
+            if let Some(at) = rest.iter().position(|word| matches!(*word, "esquerda" | "direita")).filter(|at| at + 1 == rest.len()) {
+                let mut name = &rest[..at];
+                while let Some((_, before)) = name.split_last().filter(|(word, _)| matches!(**word, "na" | "a" | "para" | "pra" | "do" | "no" | "lado" | "metade" | "da" | "tela" | "canto")) {
+                    name = before;
+                }
+                // "para a tela da esquerda" is another monitor.
+                if !rest.contains(&"tela") && !rest.contains(&"monitor") {
+                    return named_or_front(name).map(|name| Command::Size(name, if rest[at] == "esquerda" { Size::Left } else { Size::Right }));
+                }
+            }
+            if let [names @ .., "lado", "a" | "ao", "lado"] = rest {
+                let and = names.iter().position(|word| *word == "e")?;
+                return Some(Command::Beside(named(&names[..and])?, named(&names[and + 1..])?));
+            }
+            const NOT_FILES: [&str; 6] = ["janela", "conversa", "whatsapp", "mensagem", "aba", "tela"];
+            if words.iter().any(|word| NOT_FILES.contains(word)) {
+                return None;
+            }
+            let (what, to) = folder(rest).or_else(|| {
+                // Without "pasta" only the folders that everyone has.
+                let at = rest.iter().rposition(|word| matches!(*word, "para" | "pra" | "em" | "nos" | "nas" | "na"))?;
+                let to = rest[at + 1..].iter().copied().skip_while(|word| matches!(*word, "o" | "a" | "os" | "as")).collect::<Vec<_>>().join(" ");
+                matches!(to.as_str(), "downloads" | "documentos" | "area de trabalho" | "imagens" | "videos" | "musicas").then_some((&rest[..at], to))
+            })?;
+            (!what.is_empty()).then(|| Command::Files(Job::Move { what: what.join(" "), to }))
+        }
+        "maximize" | "maximiza" | "maximizar" => named_or_front(rest).map(|name| Command::Size(name, Size::Full)),
+        "restaure" | "restaura" | "restaurar" => named_or_front(rest).map(|name| Command::Size(name, Size::Normal)),
+        "minimize" | "minimiza" | "minimizar" if front(rest) => Some(Command::Minimize(String::new())),
+        "feche" | "fecha" | "fechar" if !rest.is_empty() && front(rest) && !matches!(rest, ["isso" | "essa" | "esta"]) => Some(Command::CloseWindow(String::new())),
+        "feche" | "fecha" | "fechar" => {
+            let (before, name) = folder(rest)?;
+            before.is_empty().then_some(Command::CloseWindow(name))
+        }
+        _ => None,
+    }
+}
+
 /// Only whole and simple requests. Everything else goes to the model.
 pub fn parse(text: &str) -> Option<Command> {
     let clean = normalize(text);
@@ -546,6 +719,11 @@ pub fn parse(text: &str) -> Option<Command> {
     }
     let words: Vec<&str> = clean.split(' ').collect();
     let first = *words.first()?;
+    if words.len() <= 14 && !text.trim().trim_end_matches(',').contains(',') {
+        if let Some(command) = desk(&words, text) {
+            return Some(command);
+        }
+    }
     if words.len() > 12 || mixed(&words, text) {
         return None;
     }
@@ -621,6 +799,8 @@ pub fn request(text: &str) -> Option<Request> {
                                 | Command::Paste(_)
                                 | Command::CopyLink
                                 | Command::CloseTab(_)
+                                | Command::Tab(_)
+                                | Command::StepTab(_)
                                 | Command::Write { .. }
                                 | Command::Scroll { .. }
                                 | Command::Key(_)
@@ -837,12 +1017,60 @@ mod tests {
     }
 
     #[test]
+    fn folders_files_tabs_windows_and_sound_need_no_model() {
+        use crate::files::Job;
+        let files = |text: &str| match parse(text) {
+            Some(Command::Files(job)) => job,
+            other => panic!("{text}: {other:?}"),
+        };
+        let moves = |what: &str, to: &str| Job::Move { what: what.into(), to: to.into() };
+        assert_eq!(files("Abra a pasta Arquivo Único"), Job::Open("arquivo unico".into()));
+        assert_eq!(files("entre na pasta de Notas Fiscais"), Job::Open("notas fiscais".into()));
+        assert_eq!(files("Arraste o recibo para a pasta Documentos"), moves("o recibo", "documentos"));
+        assert_eq!(files("mova os instaladores para a pasta Instaladores"), moves("os instaladores", "instaladores"));
+        assert_eq!(files("jogue as imagens na pasta Mídia"), moves("as imagens", "midia"));
+        assert_eq!(files("mova os PDFs para Documentos"), moves("os pdfs", "documentos"));
+        assert_eq!(files("Crie uma pasta chamada Notas de Março"), Job::Create("Notas de Março".into()));
+        assert_eq!(files("desfaça"), Job::Undo);
+        for (text, command) in [
+            ("Vá para a aba do Gmail", Command::Tab("gmail".into())),
+            ("clique na aba do Bradesco", Command::Tab("bradesco".into())),
+            ("próxima aba", Command::StepTab(true)),
+            ("minimize tudo", Command::MinimizeAll),
+            ("minimize essa tela", Command::Minimize(String::new())),
+            ("maximize o Chrome", Command::Size("chrome".into(), Size::Full)),
+            ("maximize essa janela", Command::Size(String::new(), Size::Full)),
+            ("coloque o Chrome na esquerda", Command::Size("chrome".into(), Size::Left)),
+            ("coloque o Chrome e o WhatsApp lado a lado", Command::Beside("chrome".into(), "whatsapp".into())),
+            ("coloque o Foxit na frente", Command::Show("foxit".into())),
+            ("mova o Chrome para a tela 2", Command::Move("chrome".into(), Screen::Number(2))),
+            ("feche a pasta Downloads", Command::CloseWindow("downloads".into())),
+            ("aumente o volume", Command::Sound(Sound::Up)),
+        ] {
+            assert_eq!(parse(text), Some(command), "{text}");
+        }
+        assert!(matches!(parse("abra uma nova aba"), Some(Command::Site(_))));
+        for text in ["Pegue a imagem que você baixou e jogue na conversa Rascunho", "mande a mensagem para a pasta do Renan", "clique na primeira aba", "organize a pasta Downloads"] {
+            assert!(!matches!(parse(text), Some(Command::Files(_) | Command::Tab(_))), "{text}");
+        }
+    }
+
+    #[test]
+    fn only_whole_phrases_answer_a_card() {
+        assert_eq!((permits("Permitir sempre."), permits("Permitir"), permits("autorizo")), (Some(true), Some(false), Some(false)));
+        for text in ["sim", "ok", "pode", "sempre", "não permitir", "ele vai permitir sempre que eu quiser"] {
+            assert_eq!(permits(text), None, "{text}");
+        }
+        assert!(revokes("Pare de permitir tudo.") && !revokes("permitir tudo"));
+    }
+
+    #[test]
     fn closes_and_minimizes_a_window() {
+        assert_eq!(parse("feche essa tela"), Some(Command::CloseWindow(String::new())));
         assert_eq!(parse("Clique em minimizar a tela do Foxit"), Some(Command::Minimize("foxit".into())));
         assert_eq!(parse("Feche o Explorador de Arquivos"), Some(Command::CloseWindow("explorador de arquivos".into())));
         assert_eq!(parse("minimize a janela do Chrome"), Some(Command::Minimize("chrome".into())));
         for text in [
-            "feche essa tela",
             "Feche a pesquisa",
             "Feche a conversa com Domenico",
             "Feche esse perfil que você abriu",

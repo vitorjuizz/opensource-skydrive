@@ -20,6 +20,9 @@ COMO USAR
   "clique em Salvar no perfil João Vitor"
   "escreva Ana no campo Nome"           "pesquise bolo de fubá no perfil João Vitor"
   "feche a aba do Google Agenda"        "esqueça a conversa" (apaga a memória)
+  "abra a pasta Notas"                  "arraste o recibo para a pasta Clientes"
+  "desfaça"                             "coloque o Chrome na esquerda"
+  "vá para a aba do Gmail"              "minimize tudo"
   "copie o link da página"              "cole o link no WhatsApp" (cola, não envia)
   "use o perfil João Vitor" (trabalha lá por 10 minutos; "use a janela da frente" volta)
 - O que precisar de raciocínio vai para o seu plano: "resuma esta página",

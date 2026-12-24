@@ -1,8 +1,9 @@
 use assistente::agent::{self, Answer, Mind, Person, Question, Task};
-use assistente::brain::{self, Brain, Kind};
+use assistente::brain::{self, Kind, Relay};
 use assistente::desk;
 use assistente::draw::{self, Canvas, area};
 use assistente::eyes::{self, Apps, Computer, FRONT, Stage};
+use assistente::gemini;
 use assistente::grants::Store;
 use assistente::hands::{self, STOP};
 use assistente::local::{self, Command, Reading};
@@ -64,8 +65,11 @@ const ROUTINE_SAVE: i32 = 178;
 const ROUTINE_RUN: i32 = 179;
 const ROUTINE_REMOVE: i32 = 180;
 const ROUTINE_TEACH: i32 = 181;
-const PLANS: [i32; 2] = [130, 131];
-const KINDS: [Kind; 2] = [Kind::ChatGpt, Kind::Claude];
+const PLANS: [i32; 3] = [130, 131, 132];
+const ALL: i32 = 136;
+/// No cards, by the choice of the person. What has no card is still refused.
+static ALLOW_ALL: AtomicBool = AtomicBool::new(false);
+const KINDS: [Kind; 3] = [Kind::ChatGpt, Kind::Claude, Kind::Gemini];
 const PLAN_TITLE: i32 = 133;
 const PRIVACY: i32 = 134;
 const SPEEDS: [i32; 3] = [160, 161, 162];
@@ -247,6 +251,9 @@ impl Person for Someone {
         let _ = self.window.send(ToWindow::Say(text.into()));
     }
     fn allows(&mut self, question: &Question) -> Answer {
+        if ALLOW_ALL.load(Ordering::Relaxed) {
+            return if STOP.now() == self.started { Answer::Once } else { Answer::No };
+        }
         let (answer, wait) = channel();
         let _ = self.window.send(ToWindow::Card(Request { what: question.what.into(), why: question.why.into(), always: question.always.map(Into::into), place: question.place.clone(), answer }));
         // The window closes the card by itself; this limit is a second one.
@@ -299,16 +306,15 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
         Ok(computer) => computer,
         Err(error) => return tell(ToWindow::Say(format!("Não consegui iniciar: {error}."))),
     };
-    let mut mind: Option<Brain> = None;
+    let mut mind: Option<Relay> = None;
     let mut chosen = None;
     let mut memory = Memory::open(&folder.join("memoria.dat"));
     let mut earlier: Option<(Window, Instant)> = None;
     let mut front_then = None;
     let mut doubt = None;
     let mut place: Option<(Window, Instant)> = None;
-    if let Some(program) = brain::find(first) {
-        let mut ready = Brain::new(first, program, folder.clone());
-        ready.warm();
+    if let Some(mut ready) = Relay::new(first, &folder) {
+        ready.rest();
         (mind, chosen) = (Some(ready), Some(first));
     }
     for errand in errands {
@@ -322,9 +328,7 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
             }
             if chosen != Some(errand.kind) || mind.is_none() {
                 chosen = Some(errand.kind);
-                // Without the chosen plan, the other one that is installed.
-                let other = if errand.kind.chatgpt() { Kind::Claude } else { Kind::ChatGpt };
-                mind = [errand.kind, other].into_iter().find_map(|kind| Some(Brain::new(kind, brain::find(kind)?, folder.clone())));
+                mind = Relay::new(errand.kind, &folder);
             }
             let mut person = Someone { window: window.clone(), started: errand.started, news: news.clone(), said: String::new(), reader: reader.clone() };
             computer.begin(errand.started);
@@ -344,14 +348,15 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
             }
             front_then = Some(FRONT.load(Ordering::Relaxed));
             let did = std::mem::take(&mut task.did);
-            let (calls, acted, stopped) = (task.calls, task.acted, STOP.now() != errand.started);
+            let (calls, acted, stopped, spent) = (task.calls, task.acted, STOP.now() != errand.started, task.spent);
             doubt = task.doubt.take();
-            measure(&folder, errand.asked, acted, calls, stopped, &tell);
+            measure(&folder, errand.asked, acted, calls, spent, stopped, &tell);
             if let Some(mind) = mind.as_mut().filter(|_| calls > 0) {
                 // A new conversation for the next request, already open.
-                mind.aid(false, None);
-                mind.reset();
-                mind.warm();
+                if let Some(note) = mind.note.take() {
+                    tell(ToWindow::Say(note));
+                }
+                mind.rest();
             }
             memory.add(&text, &did, &person.said);
             // Said when the task was already ending.
@@ -366,16 +371,16 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: Kind, s
 
 /// How long until the first action and how many calls to the model. No words of the
 /// request are kept.
-fn measure(folder: &Path, asked: Instant, acted: Option<Instant>, calls: u32, stopped: bool, tell: &impl Fn(ToWindow)) {
+fn measure(folder: &Path, asked: Instant, acted: Option<Instant>, calls: u32, spent: (Duration, Duration), stopped: bool, tell: &impl Fn(ToWindow)) {
     let time = acted.map(|acted| acted.saturating_duration_since(asked).as_millis());
     let file = folder.join("medidas.csv");
     let old = std::fs::read_to_string(&file).unwrap_or_default();
     let mut lines: Vec<&str> = old.lines().skip(1).collect();
     let total = asked.elapsed().as_millis();
-    let line = format!("{};{calls};{};{total}", time.map_or(String::new(), |ms| ms.to_string()), if stopped { "parado" } else { "terminou" });
+    let line = format!("{};{calls};{};{total};{};{}", time.map_or(String::new(), |ms| ms.to_string()), if stopped { "parado" } else { "terminou" }, spent.0.as_millis(), spent.1.as_millis());
     lines.push(&line);
     let kept = &lines[lines.len().saturating_sub(500)..];
-    let _ = std::fs::write(file, format!("ms_ate_agir;chamadas_ia;fim;ms_total\n{}\n", kept.join("\n")));
+    let _ = std::fs::write(file, format!("ms_ate_agir;chamadas_ia;fim;ms_total;ms_lendo;ms_ia\n{}\n", kept.join("\n")));
     if let Some(ms) = time {
         let model = match calls {
             0 => "sem IA".into(),
@@ -548,6 +553,7 @@ pub fn run() {
             last: String::new(),
             folder: folder.clone(),
         };
+        ALLOW_ALL.store(setting(&folder, "tudo").as_deref() == Some("1"), Ordering::Relaxed);
         STATE.with(|cell| *cell.borrow_mut() = Some(state));
         build(panel, entry, scale);
         hands::SPEED.store(with(|state| state.speed as i32).unwrap_or(1), Ordering::Relaxed);
@@ -665,7 +671,7 @@ unsafe fn control(parent: HWND, class: PCWSTR, text: &str, style: u32, id: i32, 
 }
 
 const FIELD: [f32; 4] = [20.0, 442.0, 314.0, 46.0];
-const RULES_FIELD: [f32; 4] = [20.0, 408.0, 420.0, 44.0];
+const RULES_FIELD: [f32; 4] = [20.0, 417.0, 420.0, 42.0];
 
 unsafe fn build(panel: HWND, entry: HWND, scale: f32) {
     let tab = WS_TABSTOP.0;
@@ -686,18 +692,19 @@ unsafe fn build(panel: HWND, entry: HWND, scale: f32) {
         button("Microfone (Ctrl+Alt+V)", TALK, [20.0, 500.0, 206.0, 50.0]);
         button("Parar (Esc Esc)", STOP_BUTTON, [234.0, 500.0, 206.0, 50.0]);
 
-        control(panel, w!("STATIC"), "Plano usado (ele pensa mais quando precisa)", 0, PLAN_TITLE, [20.0, 72.0, 420.0, 22.0], bold);
-        for (i, name) in ["ChatGPT", "Claude"].into_iter().enumerate() {
-            control(panel, w!("BUTTON"), name, press, PLANS[i], [17.0 + 213.0 * i as f32, 94.0, 213.0, 46.0], normal);
+        control(panel, w!("STATIC"), "IA usada primeiro (se falhar, tenta as outras)", 0, PLAN_TITLE, [20.0, 72.0, 420.0, 22.0], bold);
+        for (i, name) in ["ChatGPT", "Claude", "Gemini"].into_iter().enumerate() {
+            control(panel, w!("BUTTON"), name, press, PLANS[i], [17.0 + 142.0 * i as f32, 94.0, 142.0, 44.0], normal);
         }
-        button("Voz pelo ChatGPT", CALL, [20.0, 146.0, 420.0, 50.0]);
-        button("Modo cuidadoso", CAREFUL, [20.0, 198.0, 420.0, 50.0]);
-        button("Responder com voz", SPEAK, [20.0, 250.0, 420.0, 50.0]);
-        control(panel, w!("STATIC"), "Velocidade das ações", 0, SPEED_TITLE, [20.0, 310.0, 420.0, 22.0], bold);
+        button("Voz pelo ChatGPT", CALL, [20.0, 142.0, 420.0, 46.0]);
+        button("Permitir tudo", ALL, [20.0, 188.0, 420.0, 46.0]);
+        button("Modo cuidadoso", CAREFUL, [20.0, 234.0, 420.0, 46.0]);
+        button("Responder com voz", SPEAK, [20.0, 280.0, 420.0, 46.0]);
+        control(panel, w!("STATIC"), "Velocidade das ações", 0, SPEED_TITLE, [20.0, 330.0, 420.0, 22.0], bold);
         for (i, name) in ["Devagar", "Normal", "Rápido"].into_iter().enumerate() {
-            button(name, SPEEDS[i], [17.0 + 142.0 * i as f32, 332.0, 142.0, 46.0]);
+            button(name, SPEEDS[i], [17.0 + 142.0 * i as f32, 350.0, 142.0, 42.0]);
         }
-        control(panel, w!("STATIC"), "Instruções próprias", 0, RULES_TITLE, [20.0, 386.0, 420.0, 22.0], bold);
+        control(panel, w!("STATIC"), "Instruções próprias", 0, RULES_TITLE, [20.0, 396.0, 420.0, 22.0], bold);
         let rules = control(
             panel,
             w!("EDIT"),
@@ -709,7 +716,7 @@ unsafe fn build(panel: HWND, entry: HWND, scale: f32) {
         );
         SendMessageW(rules, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(w!("Ex.: use sempre o Chrome").as_ptr() as isize)));
         SendMessageW(rules, windows::Win32::UI::Controls::EM_LIMITTEXT, Some(WPARAM(500)), None);
-        control(panel, w!("STATIC"), "O que você pede e os textos da janela da frente vão para o plano escolhido. Não use com banco aberto.", 0, PRIVACY, [20.0, 460.0, 420.0, 38.0], small);
+        control(panel, w!("STATIC"), "O que você pede e os textos da janela da frente vão para a IA que responder. Não use com banco aberto.", 0, PRIVACY, [20.0, 462.0, 420.0, 38.0], small);
         button("Fechar o assistente", QUIT, [20.0, 500.0, 420.0, 50.0]);
 
         control(panel, w!("LISTBOX"), "", tab | WS_VSCROLL.0 | WS_BORDER.0 | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32, ROUTINES, [20.0, 74.0, 420.0, 92.0], normal);
@@ -777,7 +784,7 @@ fn show_tab(tab: usize) {
     with(|state| state.tab = tab);
     let groups: [&[i32]; 4] = [
         &[LOG, INPUT, SEND, TALK, STOP_BUTTON],
-        &[PLAN_TITLE, PLANS[0], PLANS[1], CALL, CAREFUL, SPEAK, SPEED_TITLE, SPEEDS[0], SPEEDS[1], SPEEDS[2], RULES_TITLE, RULES, PRIVACY, QUIT],
+        &[PLAN_TITLE, PLANS[0], PLANS[1], PLANS[2], CALL, ALL, CAREFUL, SPEAK, SPEED_TITLE, SPEEDS[0], SPEEDS[1], SPEEDS[2], RULES_TITLE, RULES, PRIVACY, QUIT],
         &[ROUTINES, ROUTINE_NOTES[0], ROUTINE_NOTES[1], ROUTINE_NOTES[2], ROUTINE_NAME, ROUTINE_ALIASES, ROUTINE_STEPS, ROUTINE_NEW, ROUTINE_SAVE, ROUTINE_REMOVE, ROUTINE_TEACH, ROUTINE_RUN],
         &[GRANTS_NOTE, GRANTS, REMOVE, CLEAR],
     ];
@@ -881,6 +888,7 @@ fn draw_button(info: &DRAWITEMSTRUCT) {
     } else {
         match id {
             CALL => (Face::Switch, "Entende melhor. Desligado, o som fica neste PC", Some(call)),
+            ALL => (Face::Switch, "Sem cartões. Pagamento, senha e banco seguem fora", Some(ALLOW_ALL.load(Ordering::Relaxed))),
             CAREFUL => (Face::Switch, "Pede permissão antes de cada passo", Some(careful)),
             SPEAK => (Face::Switch, "Lê a resposta em voz alta", Some(speak)),
             SEND | TALK | ROUTINE_SAVE => (Face::Strong, "", None),
@@ -922,8 +930,9 @@ fn save() {
     let Some((folder, text)) = with(|s| {
         let flag = u8::from;
         let mut text = format!(
-            "aceito=1\nmodelo={}\ncuidadoso={}\nvoz={}\nmicrofone={}\nvoz_chatgpt={}\nvelocidade={}\nbarra={},{}\n",
+            "aceito=1\nmodelo={}\ntudo={}\ncuidadoso={}\nvoz={}\nmicrofone={}\nvoz_chatgpt={}\nvelocidade={}\nbarra={},{}\n",
             s.plan,
+            flag(ALLOW_ALL.load(Ordering::Relaxed)),
             flag(s.careful),
             flag(s.speak),
             flag(s.want_mic),
@@ -1263,13 +1272,18 @@ fn hear(event: Hear) {
         Hear::Open => {
             with(|state| {
                 if state.mode == Mode::Idle {
-                    state.words = "Pode falar".into();
+                    state.words = idle_words(state);
                 }
             });
         }
         Hear::Words(text, true) if card && refuses(&text) => {
             with(|state| state.obeyed = true);
             close_card(Answer::No);
+        }
+        // "Permitir" may still become "permitir sempre".
+        Hear::Words(text, true) if card && local::permits(&text) == Some(true) => {
+            with(|state| state.early = Some(normalize(&text)));
+            permit(true);
         }
         Hear::Words(text, true) if active && !teaching && stops(&text) => {
             with(|state| state.obeyed = true);
@@ -1285,7 +1299,17 @@ fn hear(event: Hear) {
             let request = local::request(&text).filter(local::early);
             let hold = matches!(request.as_ref().map(|r| &r.command), Some(Command::Read(Reading::Pause))) && active;
             let new = with(|state| state.early.as_deref() != Some(normalize(&text).as_str())) == Some(true);
-            if new && request.is_some() && (paused || hold) && !stops(&text) {
+            // A whole sentence goes to the model at once; it does not act before the person
+            // is silent, and what is said later joins it.
+            let whole = !busy
+                && paused
+                && text.ends_with(['.', '!', '?'])
+                && local::request(&text).is_none()
+                && local::orders(&text)
+                && !local::unfinished(&text)
+                && !local::for_another(&text)
+                && normalize(&text).split(' ').count() >= 4;
+            if new && (request.is_some() || whole) && (paused || hold) && !stops(&text) {
                 with(|state| state.early = Some(normalize(&text)));
                 log(&format!("Você (voz): {text}"));
                 begin(&text, busy);
@@ -1304,8 +1328,11 @@ fn hear(event: Hear) {
             if card && refuses(&text) {
                 return close_card(Answer::No);
             }
-            if card && matches!(normalize(&text).as_str(), "sim" | "pode" | "pode sim" | "permitir" | "permito" | "ok" | "permitir sempre" | "autorizo" | "pode fazer") {
-                return say("Para permitir, clique no cartão. Por voz eu só aceito \"não\".");
+            if let Some(always) = local::permits(&text).filter(|_| card) {
+                return permit(always);
+            }
+            if local::revokes(&text) {
+                return allow_all(false);
             }
             let known = teaching || with(|state| state.book.lock().is_ok_and(|book| book.find(&text).is_some())) == Some(true) || with(|state| state.asking) == Some(true);
             if local::for_another(&text) {
@@ -1630,6 +1657,15 @@ fn redraw_card() {
     drawing.canvas.present(window, corner.0, corner.1);
 }
 
+/// By voice. The card has to have been seen for a moment, as for a click.
+fn permit(always: bool) {
+    let Some((shown, kept)) = with(|state| state.card.as_ref().map(|card| (card.shown, card.request.always.is_some()))).flatten() else { return };
+    if shown.elapsed() > Duration::from_millis(700) {
+        log(if always { "Você (voz): permitir sempre" } else { "Você (voz): permitir" });
+        close_card(if always && kept { Answer::Always } else { Answer::Once });
+    }
+}
+
 fn close_card(answer: Answer) {
     if let Some(card) = with(|state| state.card.take()).flatten() {
         let _ = card.request.answer.send(answer);
@@ -1767,7 +1803,8 @@ fn idle_words(state: &State) -> String {
     if !state.reading.is_empty() {
         return state.reading.clone();
     }
-    if state.mic.is_some() { "Pode falar" } else { "Fale ou escreva" }.into()
+    let words = if state.mic.is_some() { "Pode falar" } else { "Fale ou escreva" };
+    if ALLOW_ALL.load(Ordering::Relaxed) { format!("{words} · tudo liberado") } else { words.into() }
 }
 
 fn tick() {
@@ -1935,11 +1972,23 @@ fn command(id: i32, note: u32) {
             }
         }
         STOP_BUTTON => stop(),
+        ALL => {
+            let on = !ALLOW_ALL.load(Ordering::Relaxed);
+            // To turn on takes a hand on the mouse or on the keyboard, as a card does.
+            let hand = hands::last_click().is_some_and(|(age, _, _)| age < Duration::from_millis(1_000)) || hands::press_age().is_some_and(|age| age < Duration::from_millis(1_000));
+            if !on || hand {
+                allow_all(on);
+            }
+        }
         CAREFUL | SPEAK => {
             with(|state| {
                 let option = if id == CAREFUL { &mut state.careful } else { &mut state.speak };
                 *option = !*option;
+                if state.careful {
+                    ALLOW_ALL.store(false, Ordering::Relaxed);
+                }
             });
+            repaint(ALL);
             name_switches();
             repaint(id);
             save();
@@ -1973,6 +2022,9 @@ fn command(id: i32, note: u32) {
             if let Some(tab) = TABS.iter().position(|other| *other == id) {
                 show_tab(tab);
             } else if let Some(plan) = PLANS.iter().position(|other| *other == id) {
+                if KINDS[plan] == Kind::Gemini && !take_key() {
+                    return;
+                }
                 with(|state| state.plan = plan);
                 PLANS.into_iter().for_each(repaint);
                 save();
@@ -2126,10 +2178,48 @@ fn end_lesson() {
     }
 }
 
+fn allow_all(on: bool) {
+    ALLOW_ALL.store(on, Ordering::Relaxed);
+    with(|state| {
+        state.careful &= !on;
+        state.words = idle_words(state);
+    });
+    name_switches();
+    [ALL, CAREFUL].into_iter().for_each(repaint);
+    save();
+    if on {
+        close_card(Answer::Once);
+    }
+    say(if on {
+        "Permitir tudo ligado: não pergunto mais nada, nem para apagar ou enviar. Pagamento, senha e banco continuam fora. Para voltar, desligue aqui ou diga \"pare de permitir tudo\"."
+    } else {
+        "Permitir tudo desligado. Volto a perguntar, menos o que está na aba Permissões."
+    });
+}
+
+/// The key of Gemini comes from the clipboard, by the hand of the person.
+fn take_key() -> bool {
+    let folder = data_folder();
+    if let Ok(Some(text)) = assistente::clip::read() {
+        if gemini::keep_key(&folder, &text) {
+            let _ = assistente::clip::write("");
+            say(
+                "Chave do Gemini guardada neste PC, cifrada, e apagada da área de transferência. No plano grátis o Google pode usar os textos e as imagens da tela para melhorar os produtos dele, com leitura por pessoas. Evite usar com dados de clientes.",
+            );
+            return true;
+        }
+    }
+    if gemini::has_key(&folder) {
+        return true;
+    }
+    say("Para usar o Gemini grátis: abra aistudio.google.com/apikey, crie uma chave sem cadastrar cartão, copie a chave e clique em Gemini de novo.");
+    false
+}
+
 /// The names carry the state, for who listens to the screen.
 fn name_switches() {
     let Some((careful, speak, call)) = with(|state| (state.careful, state.speak, state.by_call)) else { return };
-    for (id, name, on) in [(CALL, "Voz pelo ChatGPT", call), (CAREFUL, "Modo cuidadoso", careful), (SPEAK, "Responder com voz", speak)] {
+    for (id, name, on) in [(CALL, "Voz pelo ChatGPT", call), (ALL, "Permitir tudo", ALLOW_ALL.load(Ordering::Relaxed)), (CAREFUL, "Modo cuidadoso", careful), (SPEAK, "Responder com voz", speak)] {
         if let Some(control) = item(id) {
             // SAFETY: our own control.
             let _ = unsafe { SetWindowTextW(control, &HSTRING::from(format!("{name}: {}", if on { "ligado" } else { "desligado" }))) };

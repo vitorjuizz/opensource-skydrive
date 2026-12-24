@@ -259,6 +259,28 @@ pub fn minimize(window: &Window) {
     let _ = unsafe { ShowWindowAsync(hwnd(window), SW_SHOWMINNOACTIVE) };
 }
 
+/// Changes the size without giving the keyboard to the window.
+pub fn resize(window: &Window, size: crate::local::Size) -> Result<(), String> {
+    use crate::local::Size;
+    let target = hwnd(window);
+    let work = monitors().into_iter().find(|m| m.number == window.monitor).map(|m| m.work).ok_or("não achei a tela dessa janela")?;
+    // SAFETY: changes the place of a window that exists; it fails when it does not.
+    unsafe {
+        if size == Size::Full {
+            let _ = ShowWindowAsync(target, SW_MAXIMIZE);
+            return Ok(());
+        }
+        let _ = ShowWindowAsync(target, SW_SHOWNOACTIVATE);
+        if size == Size::Normal {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let half = work.width as i32 / 2;
+        let x = if size == Size::Left { work.x } else { work.x + half };
+        SetWindowPos(target, Some(HWND_TOP), x, work.y, half, work.height as i32, SWP_NOACTIVATE).map_err(|_| "o programa não deixou mudar o tamanho".into())
+    }
+}
+
 /// Moves without giving the keyboard to the window. A maximized one stays maximized.
 pub fn move_to(window: &Window, target: &Monitor) -> Result<(), String> {
     let monitors = monitors();

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const KEPT: usize = 40;
-const SHOWN: usize = 14;
+const SHOWN: usize = 8;
 const HOURS: u64 = 12;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
