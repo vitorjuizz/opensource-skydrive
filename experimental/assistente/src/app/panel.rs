@@ -358,7 +358,7 @@ pub fn dress_accounts() {
         if tab == MINDS {
             show(MAIN + index, !main.is_empty());
             show(DROP + index, !second.is_empty());
-            show(USES + index, second != "");
+            show(USES + index, !second.is_empty());
         }
     }
     if tab == MINDS {
@@ -981,7 +981,7 @@ fn paint_minds(c: &Canvas, accounts: &[Account; 7], off: &[Kind], theme: Theme) 
         let w = c.measure(tag, 200.0, style(10.5, true)).0 + 14.0;
         let place = area(a.x + a.w - w - 14.0, a.y + 11.0, w, 19.0);
         let ink = if plan(kind) { BLUE } else { GREEN };
-        c.round(place, 9.5, 0x26_00_0000 | (ink & 0x00FF_FFFF));
+        c.round(place, 9.5, 0x2600_0000 | (ink & 0x00FF_FFFF));
         c.text(tag, place, style(10.5, true).center(), if theme == look::DARK { ink } else { theme.text });
         c.text(&words, area(a.x + 34.0, a.y + 32.0, a.w - 48.0, 34.0), style(12.0, false).wrap(), theme.soft);
         if let Some(bar) = used.bar().filter(|_| ready) {
