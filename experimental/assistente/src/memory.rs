@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const KEPT: usize = 40;
-const SHOWN: usize = 8;
+const SHOWN: usize = 6;
 const HOURS: u64 = 12;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -87,11 +87,16 @@ impl Memory {
     /// The oldest first.
     pub fn lines(&self) -> Vec<Value> {
         let list = &self.list[self.list.len().saturating_sub(SHOWN)..];
+        let last = list.len().saturating_sub(1);
         list.iter()
-            .filter(|turn| now().saturating_sub(turn.at) < HOURS * 3_600)
-            .map(|turn| {
+            .enumerate()
+            .filter(|(_, turn)| now().saturating_sub(turn.at) < HOURS * 3_600)
+            .map(|(index, turn)| {
                 let minutes = now().saturating_sub(turn.at) / 60;
-                json!({"ha_minutos": minutes, "pedido": turn.asked, "voce_fez": if turn.did.is_empty() { json!("nada") } else { json!(turn.did) }, "voce_disse": turn.said})
+                // The last one may be corrected; of the others it is enough to know what they were.
+                let (most, size) = if index == last { (8, 200) } else { (3, 110) };
+                let did: Vec<String> = turn.did.iter().skip(turn.did.len().saturating_sub(most)).map(|step| cut(step, size)).collect();
+                json!({"ha_minutos": minutes, "pedido": turn.asked, "voce_fez": if did.is_empty() { json!("nada") } else { json!(did) }, "voce_disse": turn.said})
             })
             .collect()
     }

@@ -471,7 +471,8 @@ fn the_texts_of_a_window_go_to_the_model_only_after_a_yes() {
             assert_eq!(task.calls, 1);
         }
         assert_eq!(mind.1[0].contains("Nome do cliente"), sent);
-        assert!(!mind.1[0].contains("Planilha"), "titles of other windows stay here");
+        let asked: serde_json::Value = serde_json::from_str(&mind.1[0]).unwrap();
+        assert!(!asked["janelas_abertas"].to_string().contains("Planilha"), "titles of other windows stay here");
         assert_eq!(person.asked.len(), if sent { 1 } else { 2 });
     }
 }

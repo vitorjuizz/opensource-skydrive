@@ -663,6 +663,8 @@ pub fn run() {
             let near = work_area(Some((*x, *y)));
             *x > near.left && *x < near.right && *y >= near.top && *y < near.bottom - 40
         });
+        let off: Vec<Kind> = setting(&folder, "fora").map(|text| usage::KINDS.into_iter().filter(|kind| text.split(',').any(|name| name == kind.name())).collect()).unwrap_or_default();
+        let off = offer_free(&folder, off);
         let state = State {
             panel,
             bar,
@@ -683,7 +685,8 @@ pub fn run() {
             news: news.clone(),
             mic: None,
             want_mic: on("microfone"),
-            by_call: chatgpt && on("voz_chatgpt"),
+            // The voice by the plan spends its limit: only for who asked for it, or has no other.
+            by_call: chatgpt && on("voz_chatgpt") && (setting(&folder, "economia").is_some() || !cloud_voice(&folder, &off)),
             call_works: true,
             caption: None,
             obeyed: false,
@@ -713,7 +716,7 @@ pub fn run() {
             careful: on("cuidadoso"),
             alone: setting(&folder, "sem_ia").as_deref() == Some("1"),
             tone,
-            off: setting(&folder, "fora").map(|text| usage::KINDS.into_iter().filter(|kind| text.split(',').any(|name| name == kind.name())).collect()).unwrap_or_default(),
+            off,
             accounts: std::array::from_fn(|_| connect::State::Looking),
             signing: None,
             seen_accounts: Instant::now(),
@@ -811,6 +814,7 @@ pub fn run() {
         // Owned by its shadow, the bar is always above it.
         SetWindowLongPtrW(bar, GWLP_HWNDPARENT, shade.0 as isize);
         raise(bar);
+        save();
         if with(|state| state.want_mic) == Some(true) {
             set_mic(true);
         }
@@ -839,6 +843,34 @@ pub fn run() {
         STOP.raise();
         assistente::codex::close();
     }
+}
+
+fn cloud_voice(folder: &Path, off: &[Kind]) -> bool {
+    !assistente::cloud::ready(folder, off).is_empty()
+}
+
+/// Once: the free ones that are paused, but have a key, may take the place of the plans.
+fn offer_free(folder: &Path, mut off: Vec<Kind>) -> Vec<Kind> {
+    let paused: Vec<Kind> = off.iter().copied().filter(|kind| kind.costs_nothing() && assistente::brain::find(*kind).is_some()).collect();
+    if setting(folder, "economia").is_some() || paused.is_empty() {
+        return off;
+    }
+    let names = paused.iter().map(|kind| kind.name()).collect::<Vec<_>>().join(", ");
+    let text = format!(
+        "Suas IAs grátis estão pausadas: {names}.\n\n\
+        Nesta versão elas podem responder primeiro e entender a sua voz. O ChatGPT e o Claude ficam para quando elas não derem conta, e gastam bem menos.\n\n\
+        • O som do microfone vai para o Groq e, se o limite dele acabar, para o Gemini (Google).\n\
+        • Os textos da tela e os seus pedidos vão para a IA que responder. Serviço grátis pode guardar o que recebe. Página de banco ou do governo não vai.\n\
+        • Nada disso é cobrado.\n\n\
+        Ligar as IAs grátis?"
+    );
+    if message(None, &text, MB_YESNO | MB_ICONQUESTION) == IDYES {
+        off.retain(|kind| !paused.contains(kind));
+        let file = folder.join("preferencias.txt");
+        let before = std::fs::read_to_string(&file).unwrap_or_default();
+        let _ = std::fs::write(file, format!("{before}\naviso_voz_gratis=1\n"));
+    }
+    off
 }
 
 fn welcome() -> bool {
@@ -930,7 +962,7 @@ fn save() {
     let Some((folder, text)) = with(|s| {
         let flag = u8::from;
         let mut text = format!(
-            "aceito=1\nmodelo={}\ntudo={}\ncuidadoso={}\nvoz={}\nmicrofone={}\nvoz_chatgpt={}\nritmo={}\nilha={},{}\n",
+            "aceito=1\neconomia=1\nmodelo={}\ntudo={}\ncuidadoso={}\nvoz={}\nmicrofone={}\nvoz_chatgpt={}\nritmo={}\nilha={},{}\n",
             s.plan,
             flag(ALLOW_ALL.load(Ordering::Relaxed)),
             flag(s.careful),
@@ -945,7 +977,7 @@ fn save() {
             text.push_str("sem_ia=1\n");
         }
         text.push_str(&format!("tema={}\nfora={}\n", s.tone, s.off.iter().map(|kind| kind.name()).collect::<Vec<_>>().join(",")));
-        for notice in ["prontas", "aviso_microfone", "aviso_voz_chatgpt"] {
+        for notice in ["prontas", "aviso_microfone", "aviso_voz_chatgpt", "aviso_voz_gratis"] {
             if setting(&s.folder, notice).as_deref() == Some("1") {
                 text.push_str(&format!("{notice}=1\n"));
             }
@@ -1569,17 +1601,40 @@ fn set_mic(on: bool) {
 }
 
 /// `false` when it will not open.
+/// The keys changed, and with them who understands the voice.
+fn hear_again() {
+    if with(|state| state.mic.is_some() && !state.by_call) == Some(true) {
+        set_mic(true);
+    }
+}
+
 fn start_mic(owner: Option<HWND>, folder: &Path) -> bool {
     let by_call = with(|state| state.by_call && state.call_works) == Some(true);
     let (program, models) = voice_files(folder);
-    if !by_call && !program.is_file() {
+    let cloud = with(|state| {
+        let names =
+            [state.kept.wake.clone(), state.kept.name.clone()].into_iter().chain(state.kept.words.iter().cloned()).chain(state.kept.aliases.iter().map(|(name, _)| name.clone())).collect::<Vec<_>>();
+        assistente::cloud::Cloud::new(folder, &state.off, &names)
+    })
+    .flatten()
+    .filter(|_| !by_call);
+    let here = !by_call && cloud.is_none();
+    if here && !program.is_file() {
         say("O reconhecimento de voz não foi instalado. Instale o programa de novo.");
         return false;
     }
-    let notice = if by_call { "aviso_voz_chatgpt" } else { "aviso_microfone" };
+    let notice = if by_call {
+        "aviso_voz_chatgpt"
+    } else if here {
+        "aviso_microfone"
+    } else {
+        "aviso_voz_gratis"
+    };
     if setting(folder, notice).as_deref() != Some("1") {
         let sound = if by_call {
             "• Para entender melhor, o som do microfone vai para a OpenAI, pelo Codex, com o login do seu plano do ChatGPT, e gasta o limite de voz dele. Para o som ficar neste computador, desligue \"Voz pelo ChatGPT\" nos Ajustes."
+        } else if !here {
+            "• Para entender melhor sem gastar o seu plano, o som de cada frase vai para o Groq grátis e, se o limite dele acabar, para o Gemini grátis (Google), que pode guardar o que recebe. Para o som ficar neste computador, pause os dois em IAs e chaves."
         } else {
             "• O som é entendido neste computador e não é gravado."
         };
@@ -1597,7 +1652,7 @@ fn start_mic(owner: Option<HWND>, folder: &Path) -> bool {
         let before = std::fs::read_to_string(&file).unwrap_or_default();
         let _ = std::fs::write(file, format!("{before}\n{notice}=1\n"));
     }
-    if !by_call && !voice::missing(&models).is_empty() {
+    if here && !voice::missing(&models).is_empty() {
         return download(owner, models);
     }
     let on = Arc::new(AtomicBool::new(true));
@@ -1617,7 +1672,7 @@ fn start_mic(owner: Option<HWND>, folder: &Path) -> bool {
     if by_call {
         voice::open_call(folder.to_path_buf(), on, tell);
     } else {
-        voice::open_microphone(program, models, on, tell);
+        voice::open_microphone(program, models, cloud, on, tell);
     }
     true
 }
@@ -1790,7 +1845,9 @@ fn hear(event: Hear) {
         }
         Hear::NoCall(error) => {
             with(|state| state.call_works = false);
-            say(&format!("A voz do ChatGPT não abriu: {error}. Por enquanto uso a voz deste computador, que entende pior. Para tentar de novo, desligue e ligue \"Voz pelo ChatGPT\" nos Ajustes."));
+            let other = with(|state| cloud_voice(&state.folder, &state.off)) == Some(true);
+            let other = if other { "Passei para a voz grátis" } else { "Por enquanto uso a voz deste computador, que entende pior" };
+            say(&format!("A voz do ChatGPT não abriu: {error}. {other}. Para tentar de novo, desligue e ligue \"Voz pelo ChatGPT\" nos Ajustes."));
             set_mic(true);
         }
         Hear::Failed(error) => {
@@ -2707,6 +2764,7 @@ fn handle(event: ToWindow) {
             if ready == Some(true) {
                 with(|state| state.signing = None);
                 NEW_KEY.store(true, Ordering::Relaxed);
+                hear_again();
                 say(&format!("{} conectado. Já posso usar.", kind.name()));
             }
             panel::dress_accounts();

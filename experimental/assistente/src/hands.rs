@@ -150,7 +150,7 @@ impl Drop for Acting {
 pub fn pace(ms: u64) -> u64 {
     match SPEED.load(Ordering::Relaxed) {
         0 => ms * 5 / 2,
-        2 => ms / 4,
+        2 => ms / 10,
         _ => ms / 2,
     }
 }

@@ -929,7 +929,21 @@ fn desk(words: &[&str], text: &str) -> Option<Command> {
         "minimize tudo" | "minimiza tudo" | "minimize todas as janelas" | "minimize todas" | "mostre a area de trabalho" | "mostra a area de trabalho" => return Some(Command::MinimizeAll),
         "proxima aba" | "aba seguinte" | "va para a proxima aba" | "passe para a proxima aba" | "avance a aba" => return Some(Command::StepTab(true)),
         "aba anterior" | "volte uma aba" | "va para a aba anterior" | "volte para a aba anterior" => return Some(Command::StepTab(false)),
-        "nova aba" | "abra uma aba" | "abra uma nova aba" | "abre uma nova aba" | "abre uma aba" | "abra uma aba nova" | "abrir nova aba" => {
+        "nova aba"
+        | "abra uma aba no chrome"
+        | "abre uma aba no chrome"
+        | "abra uma aba nova no chrome"
+        | "abre uma aba nova no chrome"
+        | "abra uma nova aba no chrome"
+        | "abre uma nova aba no chrome"
+        | "abra outra aba"
+        | "abre outra aba"
+        | "abra uma aba"
+        | "abra uma nova aba"
+        | "abre uma nova aba"
+        | "abre uma aba"
+        | "abra uma aba nova"
+        | "abrir nova aba" => {
             return Some(Command::Site("https://www.google.com/".into()));
         }
         "aumente o volume" | "aumenta o volume" | "suba o volume" | "mais alto" | "aumente o som" => return Some(Command::Sound(Sound::Up)),
@@ -1598,6 +1612,11 @@ fn paper(clean: &str) -> Option<Command> {
 }
 
 /// Only whole and simple requests. Everything else goes to the model.
+/// "Abra o site": which one is still to come.
+fn vague(name: &str) -> bool {
+    matches!(name, "site" | "sistema" | "programa" | "aplicativo" | "pagina" | "grupo" | "conversa" | "mensagem" | "novamente" | "de novo" | "perfil" | "modulo")
+}
+
 pub fn parse(text: &str) -> Option<Command> {
     let clean = normalize(text);
     let clean = polite(&clean);
@@ -1647,7 +1666,7 @@ pub fn parse(text: &str) -> Option<Command> {
         "abrir" | "abra" | "abre" | "abri" => {
             let name = named(rest)?;
             // "Abra o arquivo que eu preciso" speaks of something that only the model finds.
-            if name.starts_with("arquivo") || name.split(' ').any(|word| word == "que") {
+            if vague(&name) || name.starts_with("arquivo") || name.split(' ').any(|word| word == "que") {
                 return None;
             }
             profile(&name).map(Command::OpenProfile).or_else(|| short(Some(Command::Open(name))))
@@ -1655,13 +1674,17 @@ pub fn parse(text: &str) -> Option<Command> {
         "clicar" | "clique" | "clica" if matches!(rest, ["em", "minimizar", ..]) => window_name(&rest[2..]).map(Command::Minimize),
         "clicar" | "clique" | "clica" if matches!(rest, ["em", "fechar", _, ..]) => window_name(&rest[2..]).map(Command::CloseWindow),
         "feche" | "fecha" | "fechar" => short(window_name(rest).map(Command::CloseWindow)),
-        "clicar" | "clique" | "clica" | "clic" | "clico" | "cliquei" | "clickei" => short(named(rest).map(Command::Click)),
+        "clicar" | "clique" | "clica" | "clic" | "clico" | "cliquei" | "clickei" => {
+            // The place where it is says nothing more: the window is the one that is seen.
+            let places = [" nesse pop up", " neste pop up", " nessa tela", " nesta tela", " nessa pagina", " nesta pagina", " nessa janela", " ai", " aqui"];
+            short(named(rest).map(|name| Command::Click(places.iter().find_map(|place| name.strip_suffix(place)).unwrap_or(&name).into())))
+        }
         "mostre" | "mostra" | "mostrar" | "traga" | "traz" | "trazer" => {
             let end = rest.iter().position(|word| matches!(*word, "para" | "pra" | "aqui")).unwrap_or(rest.len());
             if rest.iter().any(|word| matches!(*word, "onde" | "como")) {
                 return None;
             }
-            short(window_name(&rest[..end]).map(Command::Show))
+            short(window_name(&rest[..end]).filter(|name| !vague(name)).map(Command::Show))
         }
         "mova" | "move" | "mover" | "passe" | "passa" | "passar" | "leve" | "leva" | "levar" | "jogue" | "joga" | "jogar" | "coloque" | "coloca" | "colocar" | "manda" | "mande" | "bota" | "ponha" => {
             to_screen(rest).map(|(name, screen)| Command::Move(name, screen))
@@ -1775,6 +1798,9 @@ pub fn early(request: &Request) -> bool {
             | Command::MinimizeAll
             | Command::Open(_)
             | Command::Show(_)
+            | Command::Site(_)
+            | Command::Tab(_)
+            | Command::Panel(_)
             | Command::StepTab(_)
             | Command::Sound(_)
             | Command::Print
@@ -1827,10 +1853,19 @@ pub fn find(observation: &Observation, name: &str) -> Option<usize> {
     }
     let close = |text: &str| text.replace(' ', "");
     let wanted = close(name);
+    // "Caixa de entrada 12 não lidas": the only one that begins so. And "imagem" is "Imagens".
+    let begins = || list(&|e| acts(&e.role) && seen(e) && normalize(&e.name).strip_prefix(name).is_some_and(|rest| rest.starts_with(' ')));
+    let stem = |text: &str| {
+        let word = |word: &str| word.strip_suffix("ns").or(word.strip_suffix('m')).or(word.strip_suffix('s')).unwrap_or(word).to_string();
+        text.split(' ').map(word).collect::<Vec<_>>().join(" ")
+    };
+    let alike = || list(&|e| acts(&e.role) && seen(e) && stem(&normalize(&e.name)) == stem(name));
     one(list(&|e| {
         let clean = normalize(&e.name);
         acts(&e.role) && (format!(" {clean} ").contains(&format!(" {name} ")) || (close(&clean).contains(&wanted) && close(&clean).len() <= wanted.len() + 6))
     }))
+    .or_else(|| one(begins()))
+    .or_else(|| one(alike()))
 }
 
 /// The field that the person names: the whole name, or the only one that has it.

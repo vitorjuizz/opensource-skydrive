@@ -30,7 +30,7 @@ pub fn keep_key(folder: &Path, key: &str) -> bool {
     looks_like_key(key) && seal::close(key.trim()).is_some_and(|data| std::fs::write(file(folder), data).is_ok())
 }
 
-fn base64(data: &[u8]) -> String {
+pub(crate) fn base64(data: &[u8]) -> String {
     const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for part in data.chunks(3) {
@@ -42,16 +42,19 @@ fn base64(data: &[u8]) -> String {
     out
 }
 
-fn body(system: &str, prompt: &str, schema: &Value, picture: Option<&Path>) -> Value {
+fn body(system: &str, prompt: &str, schema: Option<&Value>, picture: Option<&Path>) -> Value {
     let mut parts = vec![json!({"text": prompt})];
     if let Some(data) = picture.and_then(|picture| std::fs::read(picture).ok()) {
         parts.push(json!({"inlineData": {"mimeType": "image/jpeg", "data": base64(&data)}}));
     }
-    json!({
+    let mut body = json!({
         "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": parts}],
-        "generationConfig": {"responseFormat": {"text": {"mimeType": "application/json", "schema": schema}}},
-    })
+    });
+    if let Some(schema) = schema {
+        body["generationConfig"] = json!({"responseFormat": {"text": {"mimeType": "application/json", "schema": schema}}});
+    }
+    body
 }
 
 /// What curl reads: quotes and bars have to be escaped.
@@ -65,7 +68,8 @@ fn answer(text: &str) -> Result<String, String> {
     if let Some(code) = value["error"]["code"].as_u64() {
         return Err(match code {
             429 => "o limite grátis do Gemini acabou por enquanto".into(),
-            400 | 401 | 403 => format!("o Gemini recusou o pedido ou a chave ({code})"),
+            400 if !value["error"].to_string().to_lowercase().contains("api key") => format!("o Gemini recusou o formato ({code})"),
+            400 | 401 | 403 => format!("o Gemini recusou a chave ({code})"),
             _ => format!("o Gemini está com problema ({code})"),
         });
     }
@@ -77,13 +81,13 @@ pub fn ask(curl: &Path, folder: &Path, hard: bool, picture: Option<&Path>, promp
     let schema = serde_json::from_str(&plan::schema()).map_err(|_| "formato inválido")?;
     let key = std::fs::read(file(folder)).ok().and_then(|data| seal::open(&data)).ok_or("não achei a chave do Gemini")?;
     let address = std::env::var("OSSK_GEMINI_TESTE").ok().filter(|address| cfg!(debug_assertions) && address.starts_with("http://127.0.0.1:")).unwrap_or(ADDRESS.into());
-    let body = body(plan::SYSTEM, prompt, &schema, picture);
+    let mut asked = body(plan::SYSTEM, prompt, Some(&schema), picture);
     let mut last = String::new();
     for model in if hard { HARD } else { FAST } {
         let mut command = brain::command(curl, folder);
         command.args(["-K", "-"]);
         let (mut text, mut said) = (String::new(), String::new());
-        brain::run(command, Some(&config(&format!("{address}/{model}:streamGenerateContent?alt=sse"), &format!("x-goog-api-key: {key}"), &body)), LIMIT, stopped, |line| {
+        brain::run(command, Some(&config(&format!("{address}/{model}:streamGenerateContent?alt=sse"), &format!("x-goog-api-key: {key}"), &asked)), LIMIT, stopped, |line| {
             match line.strip_prefix("data:") {
                 Some(piece) => {
                     if let Ok(more) = answer(piece) {
@@ -105,7 +109,13 @@ pub fn ask(curl: &Path, folder: &Path, hard: bool, picture: Option<&Path>, promp
         }
         match answer(&text) {
             Ok(said) => return Ok(said),
-            Err(error) => last = error,
+            Err(error) => {
+                if error.contains("formato") {
+                    // The instructions already tell the format.
+                    asked = body(plan::SYSTEM, prompt, None, picture);
+                }
+                last = error;
+            }
         }
     }
     Err(last)

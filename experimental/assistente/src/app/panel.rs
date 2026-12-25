@@ -431,6 +431,7 @@ pub fn end_key(kind: Kind, key: &str, result: Result<(), String>) {
                 state.off.retain(|other| *other != kind);
             });
             save();
+            hear_again();
             show_tab(MINDS);
             set_status(&format!("Chave do {} testada e guardada, cifrada, só neste PC.", kind.name()));
         }
@@ -475,6 +476,7 @@ pub fn press(id: i32) -> bool {
     }
     if let Some(kind) = index(USES).map(|index| usage::KINDS[index]) {
         with(|state| if state.off.contains(&kind) { state.off.retain(|other| *other != kind) } else { state.off.push(kind) });
+        hear_again();
         save();
         dress_accounts();
         return true;
@@ -571,6 +573,7 @@ fn drop_account(kind: Kind) {
         }
     }
     NEW_KEY.store(true, Ordering::Relaxed);
+    hear_again();
     look_at_accounts();
 }
 

@@ -742,6 +742,33 @@ pub fn plain(text: &str) -> Option<String> {
         let name = normalize(&name);
         return Some(format!("abra a pasta {}", ["de ", "do ", "da "].iter().find_map(|start| name.strip_prefix(start)).unwrap_or(&name)));
     }
+    let same = match joined.as_str() {
+        "atualize essa aba"
+        | "atualiza essa aba"
+        | "atualize esta aba"
+        | "atualize a aba"
+        | "atualiza a aba"
+        | "atualize esse site"
+        | "atualize o site"
+        | "recarregue essa aba"
+        | "recarregue a aba"
+        | "recarregue o site"
+        | "atualize"
+        | "atualiza" => Some("recarregue"),
+        "role" | "role a tela" | "rola a tela" | "role um pouco" | "rola um pouco" | "role mais" | "role mais um pouco" | "desca a tela" | "desce a tela" | "desca mais" | "desce mais"
+        | "desca um pouco" | "desce um pouco" | "mais para baixo" => Some("role para baixo"),
+        "suba a tela" | "sobe a tela" | "suba mais" | "sobe mais" | "suba um pouco" | "sobe um pouco" | "mais para cima" => Some("role para cima"),
+        "modo de rolagem" | "modo rolagem" => Some("modo de leitura"),
+        text if now.len() <= 7 && now.last().is_some_and(|word| matches!(word.as_str(), "cookies" | "cookie")) => ["aceite", "aceita", "aceitar"]
+            .iter()
+            .any(|verb| text.starts_with(verb))
+            .then_some("aceite os cookies")
+            .or_else(|| ["recuse", "recusa", "recusar", "rejeite"].iter().any(|verb| text.starts_with(verb)).then_some("recuse os cookies")),
+        _ => None,
+    };
+    if let Some(same) = same {
+        return Some(same.into());
+    }
     if matches!(joined.as_str(), "cole a noticia" | "cola a noticia" | "cole o link da noticia" | "cole a materia" | "cole a url" | "cole o que copiei" | "cola o que eu copiei") {
         return Some("cole o link".into());
     }
@@ -964,5 +991,24 @@ mod tests {
             assert_eq!(book.keep(None, routine), Ok(()), "{name}");
         }
         assert!(book.find("rode a rotina ver as notícias").is_some() && book.find("começar o trabalho").is_some());
+    }
+
+    #[test]
+    fn what_was_said_in_real_use_needs_no_model() {
+        let command = |text: &str| local::request(text).map(|request| request.command);
+        for (said, plain) in [
+            ("Abre uma aba no Chrome", "nova aba"),
+            ("Atualize essa aba", "recarregue"),
+            ("Role a tela", "role para baixo"),
+            ("Aceite esse gerenciamento de cookies", "aceite os cookies"),
+            ("Clique em Salvar nessa tela", "clique em Salvar"),
+            ("Modo de rolagem", "modo de leitura"),
+        ] {
+            assert!(command(said).is_some() && command(said) == command(plain), "{said}");
+        }
+        for half in ["Abra o site", "Traga o sistema", "Abra o grupo"] {
+            assert!(command(half).is_none() && local::waits(half).is_some(), "{half}");
+        }
+        assert_eq!(command("Não, clique em Enviar"), None);
     }
 }

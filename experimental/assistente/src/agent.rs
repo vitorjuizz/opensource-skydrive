@@ -1666,7 +1666,7 @@ impl<'a> Task<'a> {
                 self.desktop.written(o, field)
             });
             let mut open = Vec::new();
-            for window in windows.iter().take(20) {
+            for window in windows.iter().take(14) {
                 let profile = profiles
                     .iter()
                     .find(|p| window.profile.as_ref().is_some_and(|folder| folder.replace(' ', "") == p.folder.replace(' ', "")))
@@ -1730,6 +1730,8 @@ impl<'a> Task<'a> {
             self.person.status(if self.around.picture.is_some() { "Olhando a tela…" } else { "Pensando…" });
             self.calls += 1;
             let (stop, started, waiting) = (self.stop, self.started, Instant::now());
+            // More goes when the first try did not work.
+            self.around.wide = run.hard || errors > 0;
             let prompt = plan::prompt(&text, &self.around, &run.history, observation.as_ref(), &note);
             let elements = format!("{:?}", observation.as_ref().map(|o| &o.elements));
             run.observation = observation;

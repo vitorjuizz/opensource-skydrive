@@ -1098,7 +1098,7 @@ impl Desktop for Computer {
             return std::thread::sleep(Duration::from_millis(15));
         }
         if !opened {
-            return std::thread::sleep(Duration::from_millis(hands::pace(320)));
+            return std::thread::sleep(Duration::from_millis(hands::pace(320).max(50)));
         }
         let front = FRONT.load(Ordering::Relaxed);
         let deadline = Instant::now() + Duration::from_secs(7);
@@ -1115,9 +1115,9 @@ impl Desktop for Computer {
                 self.fresh = windows.into_iter().find(|w| w.handle == now);
                 break;
             }
-            std::thread::sleep(Duration::from_millis(60));
+            std::thread::sleep(Duration::from_millis(20));
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(hands::pace(200)));
     }
 }
 

@@ -218,6 +218,7 @@ struct Claude {
     input: ChildStdin,
     lines: Receiver<String>,
     limits: Vec<usage::Window>,
+    turns: u32,
 }
 
 pub struct Brain {
@@ -227,6 +228,9 @@ pub struct Brain {
     checked: bool,
     claude: Option<Claude>,
     chat: Option<codex::Conversation>,
+    /// Being opened for the next question: each one carries all it needs, and a
+    /// conversation that grows pays for every screen again.
+    next: Option<std::thread::JoinHandle<Result<codex::Conversation, String>>>,
     /// The model that thinks more.
     hard: bool,
     picture: Option<PathBuf>,
@@ -304,7 +308,7 @@ impl Relay {
                 usage::failed(kind, &error);
                 if error.contains("limite") || error.contains("limit") {
                     // The free ones count by the minute, the plans by the hour.
-                    self.asleep[self.at] = Some(Instant::now() + Duration::from_secs(if kind.costs_nothing() { 70 } else { 600 }));
+                    self.asleep[self.at] = Some(Instant::now() + Duration::from_secs(if kind.costs_nothing() { 70 } else { 3_600 }));
                 }
             }
             // The ones that rest have their turn only when nobody else is left.
@@ -315,7 +319,8 @@ impl Relay {
                 self.at = (0..self.list.len()).find(|index| self.awake(*index)).unwrap_or(0);
                 return Err(error);
             };
-            self.note = Some(format!("{} não respondeu ({error}). Usei o {}.", kind.name(), self.list[next].kind.name()));
+            // The free ones take turns all the time: only the end of a plan is news.
+            self.note = (!kind.costs_nothing()).then(|| format!("{} não respondeu ({error}). Usei o {}.", kind.name(), self.list[next].kind.name()));
             self.at = next;
             let (hard, picture) = self.aid.clone();
             self.list[self.at].aid(hard, picture.as_deref());
@@ -373,7 +378,7 @@ impl Drop for Brain {
 impl Brain {
     /// `folder` is private to this app: its files hold only our own instructions.
     pub fn new(kind: Kind, program: PathBuf, folder: PathBuf) -> Self {
-        Self { kind, program, folder, checked: false, claude: None, chat: None, hard: false, picture: None }
+        Self { kind, program, folder, checked: false, claude: None, chat: None, next: None, hard: false, picture: None }
     }
 
     pub fn kind(&self) -> Kind {
@@ -385,7 +390,7 @@ impl Brain {
         if let Some(mut claude) = self.claude.take() {
             kill(&mut claude.child);
         }
-        self.chat = None;
+        (self.chat, self.next) = (None, None);
     }
 
     fn empty_folder(&self) -> Result<PathBuf, String> {
@@ -475,12 +480,17 @@ impl Brain {
     }
 
     fn ask_chat(&mut self, prompt: &str, stopped: &dyn Fn() -> bool, partial: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
-        if self.chat.as_ref().is_none_or(|chat| !chat.alive()) {
-            self.chat = Some(self.start_chat()?);
-        }
+        let ready = self.chat.take().or_else(|| self.next.take()?.join().ok()?.ok()).filter(codex::Conversation::alive);
+        let chat = match ready {
+            Some(chat) => chat,
+            None => self.start_chat()?,
+        };
         let picture = self.picture.take();
         let schema = serde_json::from_str(&plan::schema()).map_err(|_| "formato inválido")?;
-        self.chat.as_ref().ok_or("sem conversa")?.ask(prompt, picture.as_deref(), &schema, ANSWER, stopped, partial)
+        let answer = chat.ask(prompt, picture.as_deref(), &schema, ANSWER, stopped, partial);
+        let (folder, hard) = (self.folder.clone(), self.hard);
+        self.next = Some(std::thread::spawn(move || codex::shared(&folder)?.conversation(plan::SYSTEM, hard)));
+        answer
     }
 
     fn start_claude(&self) -> Result<Claude, String> {
@@ -511,10 +521,23 @@ impl Brain {
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|_| "não consegui iniciar o Claude Code")?;
         let input = child.stdin.take().ok_or("sem entrada")?;
         let lines = reader(&mut child)?;
-        Ok(Claude { child, input, lines, limits: usage::of(Kind::Claude).windows })
+        Ok(Claude { turns: 0, child, input, lines, limits: usage::of(Kind::Claude).windows })
     }
 
     fn ask_claude(&mut self, prompt: &str, stopped: &dyn Fn() -> bool, partial: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
+        let answer = self.ask_claude_here(prompt, stopped, partial)?;
+        if self.claude.as_mut().is_some_and(|claude| {
+            claude.turns += 1;
+            claude.turns >= 3
+        }) {
+            // Opens while the actions run.
+            self.reset();
+            self.claude = self.start_claude().ok();
+        }
+        Ok(answer)
+    }
+
+    fn ask_claude_here(&mut self, prompt: &str, stopped: &dyn Fn() -> bool, partial: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
         if self.claude.is_none() {
             self.claude = Some(self.start_claude()?);
         }

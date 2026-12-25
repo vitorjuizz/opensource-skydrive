@@ -5,6 +5,7 @@ pub mod brain;
 pub mod bridge;
 #[cfg(windows)]
 pub mod clip;
+pub mod cloud;
 pub mod codex;
 pub mod connect;
 #[cfg(windows)]

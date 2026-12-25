@@ -104,6 +104,12 @@ const END: u32 = 8;
 const LONGEST: usize = 20 * RATE as usize;
 
 impl Stream {
+    /// What was heard is already delivered.
+    pub fn cut(&mut self) {
+        self.samples.clear();
+        (self.speech, self.silence, self.since_text) = (0, 0, 0);
+    }
+
     pub fn talking(&self) -> bool {
         self.speech >= 2
     }
@@ -121,8 +127,7 @@ impl Stream {
     /// One block of 100 ms.
     pub fn push(&mut self, block: &[i16]) -> Step {
         if self.talking() && self.silence >= END || self.samples.len() >= LONGEST {
-            self.samples.clear();
-            (self.speech, self.silence, self.since_text) = (0, 0, 0);
+            self.cut();
         }
         let power = block.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / block.len().max(1) as f64;
         let level = power.sqrt() as f32;
@@ -336,6 +341,46 @@ fn next(line: &Line) -> Option<Piece> {
     }
 }
 
+/// Who understands the sentence that counts.
+pub enum Better {
+    Here(Ears),
+    /// The free services, and the model of this computer, opened only if they fail.
+    Away {
+        cloud: crate::cloud::Cloud,
+        program: PathBuf,
+        folder: PathBuf,
+        ears: Option<Ears>,
+    },
+}
+
+impl Better {
+    fn transcribe(&mut self, samples: &[i16]) -> Result<String, String> {
+        match self {
+            Self::Here(ears) => ears.transcribe(samples),
+            Self::Away { cloud, program, folder, ears } => cloud.transcribe(samples).or_else(|why| {
+                if ears.is_none() {
+                    let model = [CAREFUL, QUICK].into_iter().find(|model| folder.join(model.name).is_file()).ok_or(why)?;
+                    *ears = Some(Ears::open(program, folder, &model)?);
+                }
+                ears.as_mut().map_or(Ok(String::new()), |ears| ears.transcribe(samples))
+            }),
+        }
+    }
+}
+
+/// How many blocks of silence end a text that is already whole. A command is one from
+/// the first word to the last; a sentence for the model has to be ended.
+fn whole(text: &str) -> Option<u32> {
+    use crate::local;
+    if local::waits(text).is_some() || local::unfinished(text) || local::hasty(text) {
+        return None;
+    }
+    match local::request(text) {
+        Some(_) => Some(4),
+        None => text.ends_with(['.', '!', '?']).then_some(6),
+    }
+}
+
 /// What both listeners know about the sentences.
 #[derive(Default)]
 struct Shared {
@@ -347,6 +392,8 @@ struct Shared {
     waiting: Vec<u64>,
     /// What the light model understood of each whole speech not delivered yet.
     light: std::collections::BTreeMap<u64, (u32, String)>,
+    /// A text that is whole, the speech it covers and the silence that it still needs.
+    ready: Option<(u64, u32, u32, String)>,
 }
 
 impl Shared {
@@ -384,29 +431,55 @@ pub struct Recognizer {
     lines: [Line; 2],
     shared: Arc<Mutex<Shared>>,
     sentence: u64,
+    /// Without the light model there are no words before the pause.
+    light: bool,
+    tell: Box<dyn Fn(Hear) + Send>,
 }
 
 impl Recognizer {
-    pub fn start(quick: Ears, careful: Ears, tell: impl Fn(Hear) + Send + Clone + 'static) -> Self {
+    pub fn start(quick: Option<Ears>, careful: Better, tell: impl Fn(Hear) + Send + Clone + 'static) -> Self {
         let lines = [Line::default(), Line::default()];
         let shared = Arc::new(Mutex::new(Shared::default()));
-        let (line, state, say) = (lines[0].clone(), shared.clone(), tell.clone());
-        std::thread::spawn(move || {
-            if let Err(error) = show(quick, &line, &state, &say) {
-                say(Hear::Failed(error));
-            }
-        });
+        let light = quick.is_some();
+        if let Some(quick) = quick {
+            let (line, state, say) = (lines[0].clone(), shared.clone(), tell.clone());
+            std::thread::spawn(move || {
+                if let Err(error) = show(quick, &line, &state, &say) {
+                    say(Hear::Failed(error));
+                }
+            });
+        }
+        let say = Box::new(tell.clone());
         let (line, state) = (lines[1].clone(), shared.clone());
         std::thread::spawn(move || {
             if let Err(error) = deliver(careful, &line, &state, &tell) {
                 tell(Hear::Failed(error));
             }
         });
-        Self { lines, shared, sentence: 0 }
+        Self { lines, shared, sentence: 0, light, tell: say }
+    }
+
+    /// The sentence is whole before the long silence: true when it was delivered, and
+    /// the next block begins another.
+    fn soon(&self, stream: &Stream) -> bool {
+        let text = {
+            let Ok(mut state) = self.shared.lock() else { return false };
+            let now = state.ready.as_ref().is_some_and(|(sentence, speech, silence, _)| (*sentence, *speech) == (self.sentence, stream.speech()) && stream.silence >= *silence);
+            let Some((sentence, _, _, text)) = state.ready.take_if(|_| now) else { return false };
+            if !state.passes(sentence, false) {
+                return false;
+            }
+            text
+        };
+        (self.tell)(Hear::Sentence(text));
+        true
     }
 
     /// Called after each block, by who reads the microphone. Never waits.
-    pub fn follow(&mut self, step: Step, stream: &Stream) {
+    pub fn follow(&mut self, step: Step, stream: &mut Stream) {
+        if stream.talking() && self.soon(stream) {
+            return stream.cut();
+        }
         if step == Step::Started {
             self.sentence += 1;
         }
@@ -420,7 +493,7 @@ impl Recognizer {
         }
         for (careful, line) in self.lines.iter().enumerate() {
             let careful = careful == 1;
-            if careful && step == Step::Due {
+            if careful && step == Step::Due || !careful && !self.light {
                 continue;
             }
             let (lock, bell) = &**line;
@@ -474,7 +547,7 @@ fn show(mut ears: Ears, line: &Line, shared: &Mutex<Shared>, tell: &impl Fn(Hear
 }
 
 /// The better model.
-fn deliver(mut ears: Ears, line: &Line, shared: &Mutex<Shared>, tell: &impl Fn(Hear)) -> Result<(), String> {
+fn deliver(mut ears: Better, line: &Line, shared: &Mutex<Shared>, tell: &impl Fn(Hear)) -> Result<(), String> {
     let mut known: Option<(u64, u32, String)> = None;
     while let Some(piece) = next(line) {
         let done = |state: &Shared| state.done >= piece.sentence;
@@ -495,7 +568,10 @@ fn deliver(mut ears: Ears, line: &Line, shared: &Mutex<Shared>, tell: &impl Fn(H
         let text = state.whole(piece.sentence, piece.speech, text);
         if piece.step == Step::Ended {
             state.finish(piece.sentence);
+        } else {
+            state.ready = whole(&text).map(|silence| (piece.sentence, piece.speech, silence, text.clone()));
         }
+        drop(state);
         match (piece.step == Step::Ended, text.is_empty()) {
             (true, true) => tell(Hear::Nothing),
             (true, false) => tell(Hear::Sentence(text)),
@@ -644,13 +720,17 @@ pub fn open_call(folder: PathBuf, on: Arc<AtomicBool>, tell: impl Fn(Hear) + Sen
     });
 }
 
-/// The open microphone, on its own thread, until `on` is false.
+/// The open microphone, on its own thread, until `on` is false. With the free services,
+/// no model stays in the memory of this computer.
 #[cfg(windows)]
-pub fn open_microphone(program: PathBuf, folder: PathBuf, on: Arc<AtomicBool>, tell: impl Fn(Hear) + Send + Clone + 'static) {
+pub fn open_microphone(program: PathBuf, folder: PathBuf, cloud: Option<crate::cloud::Cloud>, on: Arc<AtomicBool>, tell: impl Fn(Hear) + Send + Clone + 'static) {
     std::thread::spawn(move || {
-        let (quick, careful) = match Ears::open(&program, &folder, &QUICK).and_then(|quick| Ok((quick, Ears::open(&program, &folder, &CAREFUL)?))) {
-            Ok(ears) => ears,
-            Err(error) => return tell(Hear::Failed(error)),
+        let (quick, careful) = match cloud {
+            Some(cloud) => (None, Better::Away { cloud, program, folder, ears: None }),
+            None => match Ears::open(&program, &folder, &QUICK).and_then(|quick| Ok((quick, Ears::open(&program, &folder, &CAREFUL)?))) {
+                Ok((quick, careful)) => (Some(quick), Better::Here(careful)),
+                Err(error) => return tell(Hear::Failed(error)),
+            },
         };
         let mut recognizer = Recognizer::start(quick, careful, tell.clone());
         let mut stream = Stream::default();
@@ -661,7 +741,7 @@ pub fn open_microphone(program: PathBuf, folder: PathBuf, on: Arc<AtomicBool>, t
                 tell(Hear::Snap);
             }
             let step = stream.push(block);
-            recognizer.follow(step, &stream);
+            recognizer.follow(step, &mut stream);
         });
         if let Err(error) = result {
             tell(Hear::Failed(error));
@@ -822,6 +902,38 @@ mod tests {
         assert_eq!(clean(" [Música] Abrir o\n bloco de notas. (risos)"), "Abrir o bloco de notas.");
         for text in ["[BLANK_AUDIO]", "Legendas pela comunidade Amara.org", "...", "*suspiro*", "♪"] {
             assert_eq!(clean(text), "", "{text}");
+        }
+    }
+
+    #[test]
+    fn a_whole_command_does_not_wait_for_the_long_silence() {
+        let (send, heard) = std::sync::mpsc::channel();
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let mut recognizer = Recognizer { lines: Default::default(), shared: shared.clone(), sentence: 0, light: false, tell: Box::new(move |event| drop(send.send(event))) };
+        let mut stream = Stream::default();
+        let mut hear = |level: i16, blocks: usize, stream: &mut Stream| {
+            for _ in 0..blocks {
+                let block: Vec<i16> = (0..BLOCK).map(|i| if i % 2 == 0 { level } else { -level }).collect();
+                let step = stream.push(&block);
+                recognizer.follow(step, stream);
+            }
+        };
+        hear(20, 10, &mut stream);
+        hear(4_000, 8, &mut stream);
+        hear(20, 3, &mut stream);
+        // The answer came during the silence.
+        shared.lock().unwrap().ready = whole("Abra o YouTube.").map(|silence| (1, stream.speech(), silence, "Abra o YouTube.".into()));
+        hear(20, 1, &mut stream);
+        assert_eq!(heard.try_recv(), Ok(Hear::Sentence("Abra o YouTube.".into())));
+        assert!(!stream.talking());
+        // The person went on: what was whole is not anymore.
+        hear(4_000, 8, &mut stream);
+        shared.lock().unwrap().ready = Some((2, stream.speech(), 4, "Abra o YouTube.".into()));
+        hear(4_000, 4, &mut stream);
+        hear(20, 7, &mut stream);
+        assert!(heard.try_recv().is_err());
+        for (text, silence) in [("Abra o", None), ("Feche a aba", None), ("Role para baixo", Some(4)), ("Escreva uma resposta para a Ana.", Some(6)), ("Escreva uma resposta", None)] {
+            assert_eq!(whole(text), silence, "{text}");
         }
     }
 }

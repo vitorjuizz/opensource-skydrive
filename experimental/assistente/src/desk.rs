@@ -198,14 +198,21 @@ pub fn bring(window: &Window) -> Result<(), String> {
     unsafe {
         if IsIconic(target).as_bool() {
             let _ = ShowWindowAsync(target, SW_RESTORE);
-            std::thread::sleep(Duration::from_millis(250));
+            for _ in 0..25 {
+                if !IsIconic(target).as_bool() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
         for _ in 0..4 {
             crate::hands::nudge();
             let _ = SetForegroundWindow(target);
-            std::thread::sleep(Duration::from_millis(80));
-            if front() == window.handle {
-                return Ok(());
+            for _ in 0..8 {
+                std::thread::sleep(Duration::from_millis(10));
+                if front() == window.handle {
+                    return Ok(());
+                }
             }
         }
         // At least visible, above the others.

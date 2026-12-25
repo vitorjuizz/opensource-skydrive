@@ -16,6 +16,8 @@ struct Service {
     /// An address that only says whether the key is good.
     check: &'static str,
     model: &'static str,
+    /// Has a free limit of its own in the same account.
+    second: Option<&'static str>,
     /// The largest question that fits the free minute, in letters.
     most: usize,
 }
@@ -29,6 +31,7 @@ const SERVICES: [Service; 3] = [
         address: "https://api.groq.com/openai/v1/chat/completions",
         check: "https://api.groq.com/openai/v1/models",
         model: "openai/gpt-oss-120b",
+        second: Some("openai/gpt-oss-20b"),
         most: 24_000,
     },
     Service {
@@ -39,6 +42,7 @@ const SERVICES: [Service; 3] = [
         address: "https://api.mistral.ai/v1/chat/completions",
         check: "https://api.mistral.ai/v1/models",
         model: "mistral-small-latest",
+        second: None,
         most: 200_000,
     },
     Service {
@@ -49,6 +53,7 @@ const SERVICES: [Service; 3] = [
         address: "https://openrouter.ai/api/v1/chat/completions",
         check: "https://openrouter.ai/api/v1/key",
         model: "openrouter/free",
+        second: None,
         most: 200_000,
     },
 ];
@@ -128,6 +133,16 @@ fn piece(line: &str) -> Option<Value> {
 }
 
 pub fn ask(kind: Kind, curl: &Path, folder: &Path, picture: bool, prompt: &str, stopped: &dyn Fn() -> bool, partial: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
+    let models = service(kind).ok_or("serviço desconhecido")?;
+    let first = with_model(kind, models.model, curl, folder, picture, prompt, stopped, partial);
+    match models.second {
+        Some(second) if first.as_ref().is_err_and(|error| error.contains("limite")) => with_model(kind, second, curl, folder, picture, prompt, stopped, partial),
+        _ => first,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn with_model(kind: Kind, model: &str, curl: &Path, folder: &Path, picture: bool, prompt: &str, stopped: &dyn Fn() -> bool, partial: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
     let service = service(kind).ok_or("serviço desconhecido")?;
     let name = service.name;
     if picture {
@@ -138,13 +153,17 @@ pub fn ask(kind: Kind, curl: &Path, folder: &Path, picture: bool, prompt: &str, 
     }
     let key = std::fs::read(folder.join(service.file)).ok().and_then(|data| seal::open(&data)).ok_or(format!("não achei a chave do {name}"))?;
     let address = std::env::var("OSSK_GRATIS_TESTE").ok().filter(|address| cfg!(debug_assertions) && address.starts_with("http://127.0.0.1:")).unwrap_or(service.address.into());
-    let body = json!({
-        "model": service.model,
+    let mut body = json!({
+        "model": model,
         "stream": true,
         "temperature": 0.2,
         "response_format": {"type": "json_object"},
         "messages": [{"role": "system", "content": plan::SYSTEM}, {"role": "user", "content": prompt}],
     });
+    if model.contains("gpt-oss") {
+        // Thinks little before the first word, and spends less of the minute.
+        body["reasoning_effort"] = "low".into();
+    }
     let mut command = brain::command(curl, folder);
     command.args(["-K", "-"]);
     let config = crate::gemini::config(&address, &format!("Authorization: Bearer {key}"), &body);
@@ -229,7 +248,7 @@ mod tests {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
         std::thread::spawn(move || {
-            for turn in 0..2 {
+            for turn in 0..3 {
                 let (stream, _) = server.accept().unwrap();
                 let mut input = BufReader::new(stream);
                 let mut size = 0;

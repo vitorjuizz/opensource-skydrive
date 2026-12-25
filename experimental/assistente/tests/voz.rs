@@ -2,7 +2,7 @@
 //! the open microphone. Needs OSSK_VOZ, the folder of ouvido.exe, and
 //! OSSK_AMOSTRAS, "testes".
 #![cfg(windows)]
-use assistente::voice::{self, CAREFUL, Ears, Hear, QUICK, Recognizer, Step, Stream};
+use assistente::voice::{self, Better, CAREFUL, Ears, Hear, QUICK, Recognizer, Step, Stream};
 use std::path::PathBuf;
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
@@ -43,7 +43,7 @@ fn follows_portuguese_in_real_time() {
 
     let (tell, heard) = channel();
     let begin = Instant::now();
-    let mut recognizer = Recognizer::start(quick, careful, move |event| {
+    let mut recognizer = Recognizer::start(Some(quick), Better::Here(careful), move |event| {
         let _ = tell.send((begin.elapsed(), event));
     });
     let mut stream = Stream::default();
@@ -64,7 +64,7 @@ fn follows_portuguese_in_real_time() {
             clock += Duration::from_millis(100);
             std::thread::sleep(clock.saturating_duration_since(Instant::now()));
             let step = stream.push(block);
-            recognizer.follow(step, &stream);
+            recognizer.follow(step, &mut stream);
             if step == Step::Ended {
                 ends.push(begin.elapsed());
             }
