@@ -26,7 +26,8 @@ fn main() {
 pub fn answer(prompt: &Value) -> Value {
     let task = prompt["pedido_da_pessoa"].as_str().unwrap();
     let steps: Vec<&str> = task.split_once(':').map_or("", |(_, steps)| steps).split(';').map(str::trim).collect();
-    let past = prompt["ja_feito"].as_array().unwrap();
+    let none = Vec::new();
+    let past = prompt["ja_feito"].as_array().unwrap_or(&none);
     let end = |say: String| json!({"fala": say, "acoes": [], "fim": true});
     if let Some(failure) = past.iter().filter_map(Value::as_str).find(|line| !line.starts_with("feito")) {
         return end(format!("FALHA {failure}"));
@@ -40,7 +41,7 @@ pub fn answer(prompt: &Value) -> Value {
     let (kind, first, second) = (parts.next().unwrap(), parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
     let action = match kind {
         "clicar" | "digitar" | "mostrar" | "marcar" | "desmarcar" | "repetir" => {
-            let found = prompt["controles"].as_array().unwrap().iter().filter_map(Value::as_str).find(|line| {
+            let found = prompt["controles"].as_array().unwrap_or(&none).iter().filter_map(Value::as_str).find(|line| {
                 line.splitn(3, ' ').nth(2).is_some_and(|name| name.trim_end_matches(" (marcado)").trim_end_matches(" (desmarcado)") == first) && (kind != "digitar" || line.contains(" Edit "))
             });
             let Some(found) = found else { return end(format!("FALHA sem o controle {first}")) };

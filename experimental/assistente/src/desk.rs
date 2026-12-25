@@ -211,7 +211,11 @@ pub fn bring(window: &Window) -> Result<(), String> {
             for _ in 0..8 {
                 std::thread::sleep(Duration::from_millis(10));
                 if front() == window.handle {
-                    return Ok(());
+                    // Another program may still take the front back.
+                    std::thread::sleep(Duration::from_millis(50));
+                    if front() == window.handle {
+                        return Ok(());
+                    }
                 }
             }
         }
