@@ -222,6 +222,12 @@ pub fn clean(text: &str) -> String {
     let out = once(&out.split_whitespace().collect::<Vec<_>>());
     // The rest of the sentence before.
     let out = out.trim_start_matches(['.', ',', '…', ';', ':', '!', '?', '-', ' ']).to_string();
+    // The name as it is written, and not as it is heard.
+    let named = |word: &str| {
+        let core = word.trim_matches(|c: char| !c.is_alphanumeric());
+        if matches!(core.to_lowercase().as_str(), "crom" | "crome" | "cromo" | "chrom" | "chromo" | "kromo") { word.replacen(core, "Chrome", 1) } else { word.into() }
+    };
+    let out = out.split(' ').map(named).collect::<Vec<_>>().join(" ");
     let lower = out.to_lowercase();
     let invented = ["amara.org", "legendas pela comunidade", "obrigado por assistir", "inscreva-se no canal", "legendas em português"];
     if invented.iter().any(|phrase| lower.contains(phrase)) || !out.chars().any(char::is_alphanumeric) { String::new() } else { out }
@@ -935,5 +941,11 @@ mod tests {
         for (text, silence) in [("Abra o", None), ("Feche a aba", None), ("Role para baixo", Some(4)), ("Escreva uma resposta para a Ana.", Some(6)), ("Escreva uma resposta", None)] {
             assert_eq!(whole(text), silence, "{text}");
         }
+    }
+
+    #[test]
+    fn the_browser_is_written_by_its_name() {
+        assert_eq!(clean("Abra uma aba no Crom."), "Abra uma aba no Chrome.");
+        assert_eq!(clean("Abra a cromoterapia"), "Abra a cromoterapia");
     }
 }

@@ -865,9 +865,25 @@ fn literal(text: &str) -> Option<Command> {
         let rest = rest.strip_suffix(" no Google").or(rest.strip_suffix(" no google")).unwrap_or(rest);
         return (rest.len() <= 200).then(|| Command::Site(format!("https://www.google.com/search?q={}", encoded(&quoted(rest)))));
     }
-    if let Some(name) =
-        after(text, &["abra o site", "abrir o site", "abre o site", "abrir site", "va para o site", "entre no site", "acesse o site", "acesse o", "acesse", "entre no", "va para o", "abra a pagina"])
-    {
+    if let Some(name) = after(
+        text,
+        &[
+            "abra o site",
+            "abra um site",
+            "abre um site",
+            "abrir o site",
+            "abre o site",
+            "abrir site",
+            "va para o site",
+            "entre no site",
+            "acesse o site",
+            "acesse o",
+            "acesse",
+            "entre no",
+            "va para o",
+            "abra a pagina",
+        ],
+    ) {
         if let Some(address) = famous(name) {
             return Some(Command::Site(address.into()));
         }

@@ -331,7 +331,8 @@ impl Relay {
         }
     }
 
-    /// The free ones take turns: the one that answered goes to the end of its group.
+    /// Among the free ones, the fastest is always asked first: when its limit ends, it
+    /// rests and the next one has its turn.
     fn turn(&mut self) {
         let used = self.at;
         if self.fastest {
@@ -341,8 +342,9 @@ impl Relay {
         } else if self.list[used].kind.costs_nothing() {
             let start = self.list.iter().position(|brain| brain.kind.costs_nothing()).unwrap_or(used);
             let end = self.list.iter().rposition(|brain| brain.kind.costs_nothing()).unwrap_or(used);
-            self.list[start..=end].rotate_left(used + 1 - start);
-            self.asleep[start..=end].rotate_left(used + 1 - start);
+            let mut order: Vec<usize> = (0..self.list.len()).collect();
+            order[start..=end].sort_by_key(|index| usage::pace(self.list[*index].kind));
+            self.sort(&order);
         }
     }
 
