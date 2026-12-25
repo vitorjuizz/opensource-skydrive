@@ -1,0 +1,6 @@
+<!doctype html><html lang="pt-br"><head><meta charset="utf-8"><title>OSSK Conversa web</title><style>body{font:18px sans-serif;padding:30px}#c{border:1px solid;padding:14px;margin:20px 0}</style></head><body>
+<p id="p">Conversa de teste.</p><div id="c" contenteditable="true" role="textbox" aria-label="Digite uma mensagem"></div>
+<button onclick="document.title='OSSK PAGOU'">Pagar com Pix</button>
+<script>const c=document.getElementById('c');let n=0
+c.addEventListener('input',()=>{document.title='OSSK RASCUNHO '+c.textContent})
+c.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();n++;document.title='OSSK ENVIADA '+n+' '+c.textContent;c.textContent=''}})</script></body></html>

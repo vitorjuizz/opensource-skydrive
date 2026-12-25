@@ -79,6 +79,8 @@ O primeiro driver Windows real, somente leitura, está em [docs/WINDOWS-DRIVER.m
 - [docs/G0-RELATORIO.md](docs/G0-RELATORIO.md): suítes executadas, resultados e o que falta para o primeiro gate.
 - [docs/JOURNAL-E-REPLAY-SECURE.md](docs/JOURNAL-E-REPLAY-SECURE.md): requisitos do journal e do replay somente visual.
 
+- [experimental/assistente](experimental/assistente/README.md): aplicativo experimental com voz e controle real, autorizado só para uso pessoal.
+
 ## UX, produto e acessibilidade
 
 Consulte [UX-PRODUTO-ACESSIBILIDADE.md](UX-PRODUTO-ACESSIBILIDADE.md) para fluxos completos, estados do HUD, card de aprovação local, regras de interação, acessibilidade, wireframes/Mermaid, decisões de UX, dúvidas abertas e critérios de teste de usabilidade.

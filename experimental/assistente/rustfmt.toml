@@ -1,0 +1,4 @@
+# The project began with compact dependency-free examples. Keep them readable without
+# making a format-only rewrite of existing safety-reviewed source necessary.
+max_width = 200
+use_small_heuristics = "Max"

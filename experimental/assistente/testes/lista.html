@@ -1,0 +1,9 @@
+<!doctype html><html lang="pt-br"><head><meta charset="utf-8"><title>OSSK Lista</title><style>body{font:16px sans-serif;margin:12px}li{list-style:none;padding:8px;border:1px solid #ccc}ul{padding:0;margin:8px 0}#pop{position:fixed;inset:80px 40px auto;padding:30px;background:#fff;border:3px solid}</style></head><body>
+<ul id="talks"></ul><label><input type="checkbox" id="a" checked aria-label="Perfume">Perfume</label> <label><input type="checkbox" id="b" aria-label="Sabão">Sabão</label><div id="cart"></div>
+<script>const show=text=>document.title='OSSK Lista '+text
+for(const name of ['RASCUNHO','Beatriz']){const li=document.createElement('li');li.tabIndex=0;li.setAttribute('role','option');li.setAttribute('aria-label','Conversa '+name);li.textContent=name;li.onmousedown=()=>show('ABERTA '+name);talks.append(li)}
+talks.setAttribute('role','listbox')
+const boxes=()=>show('CAIXAS '+(a.checked?'P':'-')+(b.checked?'S':'-'));a.onchange=boxes;b.onchange=boxes
+let left=9;for(let i=1;i<=9;i++){const d=document.createElement('p');d.innerHTML='Item '+i+' <button>Excluir</button>';d.querySelector('button').onclick=()=>setTimeout(()=>{d.remove();show('RESTAM '+--left)},120);cart.append(d)}
+if(performance.getEntriesByType('navigation')[0].type==='reload')setTimeout(()=>{const d=document.createElement('div');d.id='pop';d.setAttribute('role','dialog');d.innerHTML='Assine já <button>Fechar</button>';d.querySelector('button').onclick=()=>{d.remove();show('POPUP FECHADO')};document.body.append(d)},900)
+</script></body></html>

@@ -1,0 +1,124 @@
+name: assistente experimental
+
+on:
+  pull_request:
+    paths: ['experimental/**', 'crates/**', '.github/workflows/assistente.yml']
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: 1.97.0
+
+defaults:
+  run:
+    working-directory: experimental/assistente
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.97.0 --profile minimal --component clippy,rustfmt --target x86_64-pc-windows-gnu
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mingw-w64 g++-mingw-w64-x86-64-posix cmake nsis
+      - run: cargo fmt --check
+      - run: cargo test --locked
+      - name: the extension and its page, in Chromium
+        run: |
+          python3 -m pip install -q --break-system-packages playwright
+          python3 -m playwright install --with-deps chromium
+          xvfb-run -a timeout 120 python3 testes/extensao.py "$(python3 -c 'from playwright.sync_api import sync_playwright as s
+          with s() as p: print(p.chromium.executable_path)')"
+      - run: cargo clippy --locked --target x86_64-pc-windows-gnu --all-targets -- -D warnings
+      - run: ./instalador/montar.sh "$RUNNER_TEMP/saida"
+      - run: |
+          cargo test --release --locked --target x86_64-pc-windows-gnu --test voz --no-run
+          cp target/x86_64-pc-windows-gnu/release/deps/voz-*.exe "$RUNNER_TEMP/saida/testes/voz.exe"
+          cargo test --release --locked --target x86_64-pc-windows-gnu --test chamada --test cenarios --test extensao --no-run
+          cp target/x86_64-pc-windows-gnu/release/deps/chamada-*.exe "$RUNNER_TEMP/saida/testes/chamada.exe"
+          cp target/x86_64-pc-windows-gnu/release/deps/cenarios-*.exe "$RUNNER_TEMP/saida/testes/cenarios.exe"
+          cp target/x86_64-pc-windows-gnu/release/deps/extensao-*.exe "$RUNNER_TEMP/saida/testes/extensao.exe"
+          mkdir "$RUNNER_TEMP/entrega" && cp -r "$RUNNER_TEMP"/saida/{testes,Assistente-OSSK-Instalador.exe} "$RUNNER_TEMP/entrega/"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: instalador-de-teste
+          path: ${{ runner.temp }}/entrega
+          retention-days: 1
+
+  windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: instalador-de-teste
+          path: ${{ runner.temp }}/entrega
+      - name: install
+        shell: pwsh
+        run: |
+          Start-Process "$env:RUNNER_TEMP/entrega/Assistente-OSSK-Instalador.exe" /S -Wait
+          Get-ChildItem "$env:LOCALAPPDATA/Programs/Assistente OSSK" -Recurse | ForEach-Object FullName
+      - name: click, type, menus, limits and stop
+        shell: pwsh
+        run: ./testes/windows.ps1 -Folder "$env:LOCALAPPDATA/Programs/Assistente OSSK" -Tools "$env:RUNNER_TEMP/entrega/testes"
+      - name: works in Chrome while a person types in another window
+        if: always()
+        shell: pwsh
+        run: |
+          $env:OSSK_APP = "$env:LOCALAPPDATA/Programs/Assistente OSSK/assistente.exe"
+          & "$env:RUNNER_TEMP/entrega/testes/cenarios.exe" --ignored --nocapture
+          exit $LASTEXITCODE
+      - name: the extension in the Chrome for tests
+        if: always()
+        shell: pwsh
+        run: |
+          npx --yes @puppeteer/browsers@2.10.5 install chrome@stable --path "$env:RUNNER_TEMP/cft"
+          $env:OSSK_CHROME = (Get-ChildItem "$env:RUNNER_TEMP/cft" -Recurse -Filter chrome.exe | Select-Object -First 1).FullName
+          $env:OSSK_EXTENSAO = "$env:LOCALAPPDATA/Programs/Assistente OSSK/extensao"
+          $env:OSSK_TESTE_EXTENSAO = "1"
+          $env:OSSK_INSTALADOR = "$env:RUNNER_TEMP/entrega/Assistente-OSSK-Instalador.exe"
+          $env:OSSK_APP = "$env:LOCALAPPDATA/Programs/Assistente OSSK/assistente.exe"
+          & "$env:RUNNER_TEMP/entrega/testes/extensao.exe" --ignored --nocapture
+          exit $LASTEXITCODE
+      - name: requests and voice call with the real Codex and a stand-in of ChatGPT
+        if: always()
+        shell: pwsh
+        run: |
+          python -m pip install -q aiohttp aiortc backports.zstd numpy
+          $tool = "$env:RUNNER_TEMP/codex"
+          npm install --prefix $tool --silent "@openai/codex@$env:CODEX"
+          $env:OSSK_CODEX = (Get-ChildItem $tool -Recurse -Filter codex.exe | Select-Object -First 1).FullName
+          $env:CODEX_HOME = "$env:RUNNER_TEMP/codex-home"
+          $env:OSSK_FALSO = "http://127.0.0.1:8124"
+          $log = "$env:RUNNER_TEMP/falso.txt"
+          $fake = Start-Process python -ArgumentList "testes/chatgpt_falso.py", 8124, $env:CODEX_HOME -PassThru -NoNewWindow -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+          Start-Sleep 6
+          & "$env:RUNNER_TEMP/entrega/testes/chamada.exe" --ignored --nocapture --test-threads=1
+          $code = $LASTEXITCODE
+          Stop-Process $fake
+          Get-Content $log, "$log.err"
+          exit $code
+        env:
+          CODEX: 0.180.0
+      - name: Portuguese voice with the real model
+        if: always()
+        shell: pwsh
+        run: |
+          $env:OSSK_VOZ = "$env:LOCALAPPDATA/Programs/Assistente OSSK/voz"
+          $env:OSSK_AMOSTRAS = "$PWD/testes"
+          & "$env:RUNNER_TEMP/entrega/testes/voz.exe" --ignored --nocapture
+          exit $LASTEXITCODE
+      - name: uninstall
+        if: always()
+        shell: pwsh
+        run: |
+          Start-Process "$env:LOCALAPPDATA/Programs/Assistente OSSK/desinstalar.exe" /S -Wait
+          Start-Sleep 5
+          foreach ($path in "$env:LOCALAPPDATA/Programs/Assistente OSSK", "$env:LOCALAPPDATA/OSSK Assistente", "$env:APPDATA/Microsoft/Windows/Start Menu/Programs/Assistente OSSK.lnk") { if (Test-Path $path) { throw "left behind: $path" } }

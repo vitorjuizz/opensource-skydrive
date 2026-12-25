@@ -1,0 +1,22 @@
+<!doctype html><html lang="pt-br"><head><meta charset="utf-8"><title>OSSK Web</title><style>
+body{font:16px sans-serif;margin:12px}.row{cursor:pointer;padding:6px;border:1px solid #ccc}#box{height:260px;overflow:auto;border:1px solid}#pop{position:fixed;inset:120px 60px auto;background:#fff;border:2px solid;padding:30px;z-index:9}
+.hid{position:absolute;opacity:0;width:1px;height:1px}.x{position:absolute;right:8px;top:8px;width:20px;height:20px;background:#ccc;cursor:pointer}#c{border:1px solid;padding:8px}</style></head><body>
+<h1>Loja de teste</h1>
+<button id="go">Continuar</button> <button disabled>Parado</button> <a id="out" href="/outra" target="_blank">Abrir oferta</a> <a id="same" href="/outra?mesma">Ir para outra</a>
+<form id="f" onsubmit="event.preventDefault();show('BUSCOU '+q.value)"><input id="q" name="q" aria-label="Buscar produtos"></form>
+<label for="uf">Estado</label> <select id="uf"><option>Escolha</option><option>Bahia</option><option>São Paulo</option></select>
+<input type="checkbox" class="hid" id="k"><label for="k">Perfume</label> <label><input type="checkbox" id="k2" checked> Sabão</label>
+<input id="pw" type="password" aria-label="Senha de acesso" value="segredo123"> <input id="cv" name="cvv" aria-label="Código do cartão" value="987">
+<input id="tel" aria-label="Telefone"> <div id="c" contenteditable="true" role="textbox" aria-label="Digite uma mensagem"></div>
+<div id="lines"></div><iframe srcdoc="<button onclick=&quot;parent.show('QUADRO')&quot;>Dentro do quadro</button>" width="300" height="60"></iframe>
+<div id="box"></div><div id="host"></div>
+<script>
+const $=id=>document.getElementById(id);globalThis.show=t=>document.title='OSSK Web '+t
+$('go').onclick=()=>show('CONTINUOU');uf.onchange=()=>show('ESTADO '+uf.value);k.onchange=()=>show('CAIXA '+k.checked)
+tel.oninput=()=>{const d=tel.value.replace(/\D/g,'');tel.value=d.length>2?'('+d.slice(0,2)+') '+d.slice(2):d}
+c.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();show('ENVIOU '+c.textContent);c.textContent=''}})
+for(const n of ['Marina','Caio']){const d=document.createElement('div');d.className='row';d.setAttribute('role','listitem');d.textContent=n+' 13:40 Oi';d.onmousedown=()=>show('CONVERSA '+n);lines.append(d)}
+box.innerHTML=Array.from({length:80},(_,i)=>'<p>Linha '+(i+1)+' <button>Excluir</button></p>').join('');box.onclick=e=>{if(e.target.tagName==='BUTTON')setTimeout(()=>{e.target.parentElement.remove();show('RESTAM '+box.children.length)},60)}
+host.attachShadow({mode:'open'}).innerHTML='<button>Na sombra</button>';host.shadowRoot.firstChild.onclick=()=>show('SOMBRA')
+if(location.search.includes('pop'))setTimeout(()=>{const d=document.createElement('div');d.id='pop';d.setAttribute('role','dialog');d.innerHTML='Assine já<span class="x btn-close"></span>';d.querySelector('span').onclick=()=>{d.remove();show('POPUP FECHADO')};document.body.append(d)},300)
+</script></body></html>

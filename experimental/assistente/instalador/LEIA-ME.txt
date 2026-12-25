@@ -1,0 +1,171 @@
+ASSISTENTE OSSK (EXPERIMENTAL)
+
+ANTES DE USAR
+1. Abra o Assistente OSSK. Na primeira vez ele avisa sobre o microfone.
+   Sem o ChatGPT, ele baixa os modelos de voz deste computador (250 MB).
+2. No painel, em "IAs e limites", conecte pelo menos uma IA:
+   - ChatGPT ou Claude: "Instalar e entrar" baixa o programa oficial e abre o navegador
+     para você entrar com a conta do seu plano. Quem já tem só clica em "Entrar".
+   - Grok: igual, com a sua conta do X ou do Grok. A API paga da xAI não é usada.
+   - Gemini, Groq, Mistral e OpenRouter: "Cadastrar chave", grátis e sem cartão.
+
+LIMITES E CUSTO
+- ChatGPT e Claude usam o limite normal do seu plano. Nenhuma API paga é usada: se o login
+  estiver com chave de API, o assistente para.
+- As grátis se revezam. Quando um limite acaba, a próxima IA responde.
+- "Mais rápida" começa por quem respondeu mais depressa neste PC. Nela, os textos da tela
+  podem ir para uma IA grátis. Páginas de banco e do governo nunca vão.
+- Cada chave pode ser trocada ou excluída a qualquer hora. A chave de um serviço não apaga
+  a de outro.
+- Não cadastre cartão nos sites das chaves: sem cartão não há como cobrar.
+
+COMO USAR
+- A ilha fica no topo da tela. Botão laranja: o microfone está ligado, é só falar.
+  O texto aparece na ilha enquanto você fala, e a resposta aparece embaixo dela.
+- Clique no botão laranja, ou use Ctrl+Alt+V, para desligar e ligar o microfone.
+- Pode falar enquanto ele trabalha: "não, o outro", "agora salva". Ele muda o que está fazendo.
+- Prefere escrever? Clique no texto da ilha, escreva ali mesmo e aperte Enter.
+- Exemplos sem IA, na hora:
+  "abra o perfil João Vitor"            "mostre o WhatsApp"
+  "mova o Chrome perfil João Vitor para a tela 2"
+  "clique em Salvar no perfil João Vitor"
+  "escreva Ana no campo Nome"           "pesquise bolo de fubá no perfil João Vitor"
+  "feche a aba do Google Agenda"        "esqueça a conversa" (apaga a memória)
+  "abra a pasta Notas"                  "arraste o recibo para a pasta Clientes"
+  "desfaça"                             "coloque o Chrome na esquerda"
+  "vá para a aba do Gmail"              "minimize tudo"
+  "apague as últimas 3 mensagens"       "apague o que você mandou sobre as notas"
+  "copie o link da página"              "cole o link no WhatsApp" (cola, não envia)
+  "use o perfil João Vitor" (trabalha lá por 10 minutos; "use a janela da frente" volta)
+  "tira print"                          "recorte isso"  "aperte control shift t"
+  "na área de trabalho, clique em Hibernar"
+  "abra o UOL e pesquise notícias do dia" (começa antes de você terminar)
+- PDF e documentos: "resuma esse PDF", "leia o contrato guincho e diga o valor".
+- "mostre como funciona": demonstração rápida.
+- "envie" manda a mensagem que ele deixou escrita. Ou combine: "toda vez que eu estalar os
+  dedos, envie". Para cancelar: "pare de enviar quando eu estalar".
+- "liste na tela os passos", "marque onde fica cada botão". Para apagar: "limpe a tela".
+- "feche o pop-up", "feche todas as abas do Mercado Livre", "abra o arquivo que baixou".
+- Regras: "toda vez que abrir um site, feche os pop-ups". Depois: "quais são as regras",
+  "esqueça a regra dos pop-ups".
+- Planilha CSV ou Excel: "ache a Marlene do Curral do Mato na planilha", "deixe só código,
+  nome e município e pinte de vermelho o Curral do Mato". Ele cria uma cópia; a sua não muda.
+- "tire print só dessa imagem".
+- WhatsApp: "abra a conversa com a Marina", "tem mensagem nova?", "transcreva o áudio que baixei".
+- "desfaça" volta a última ação: arquivo movido, aba fechada, janela mexida ou texto trocado.
+
+EXTENSÃO DO CHROME (deixa tudo mais rápido)
+1. Diga "instale a extensão". Ele abre chrome://extensions e copia o endereço da pasta.
+2. Ligue "Modo do desenvolvedor", no alto, à direita.
+3. Clique em "Carregar sem compactação", cole o endereço e clique em Selecionar pasta.
+4. Diga "a extensão está ligada?" para conferir. Repita em cada perfil do Chrome.
+
+COMANDOS SEM IA
+Tudo aqui roda no computador, sem gastar o seu plano. "O que você faz sem IA?" lembra a lista.
+- Pesquisar no site certo: "pesquise tênis no Mercado Livre". Vale para YouTube, Amazon,
+  Shopee, Magalu, OLX, Maps, Drive, Gmail, Wikipédia, GitHub, Spotify, Netflix, UOL e G1.
+  "Procure tênis nas lojas" abre Mercado Livre, Amazon e Shopee.
+- "Como chegar em Salvador", "previsão do tempo", "cotação do dólar", "notícias sobre energia",
+  "toque a música Asa Branca".
+- Com a extensão: "abra o primeiro vídeo" (YouTube), "clique no segundo resultado" (Google),
+  "abra o primeiro produto" (Mercado Livre e Amazon).
+- "Aceite os cookies", "recuse os cookies", "feche o pop-up", "feche o site do UOL".
+- Abas: "vá para a aba 3", "última aba", "reabra a aba", "janela anônima".
+- Página: "volte a página", "avance", "zoom normal", "localize na página".
+- "Quanto é 15% de 300", "que horas são", "que dia é hoje", "quantos dias faltam para o Natal".
+- "Salve": no Word e no Excel usa o atalho que salva também em português.
+- "Organize os downloads" separa por tipo. "Arraste a pasta notas para a pasta 2026".
+  "Desfaça" devolve.
+- "Abra as configurações de som" (ou Wi-Fi, Bluetooth, tela, impressoras, atualização…).
+- "Bloqueie o computador", "abra o gerenciador de tarefas", "mostre o que copiei".
+- WhatsApp: "procure pelo contato Marina" pesquisa e abre a conversa.
+- Slides: "próximo slide", "slide anterior", "comece a apresentação".
+- "Trabalhe sem IA": ele nunca chama a IA e avisa quando não sabe. "Volte a usar a IA" desfaz.
+
+ROTINAS QUE JÁ VÊM PRONTAS (mude ou apague em três pontos > Rotinas)
+- "Ver as notícias": UOL, G1 e CNN.
+- "Começar o trabalho": Gmail, Google Agenda e Google Drive.
+- "Entrar em reunião": minimiza tudo e abre o Google Meet.
+- "Ver as lojas": Mercado Livre, Amazon e Shopee.
+- "Arrumar os arquivos": organiza os downloads e abre a pasta.
+- "Vou sair do computador": minimiza tudo e bloqueia.
+
+REGRAS QUE JÁ VÊM PRONTAS (rodam sem IA; "esqueça a regra dos cookies" apaga)
+- Fechar pop-ups ao abrir um site.
+- Recusar cookies opcionais ao abrir um site.
+- Usar a aba que já está aberta em vez de abrir outra (com a extensão).
+
+AJUSTE DO SEU JEITO, FALANDO
+- Nomes: "adicione ao vocabulário Hélio e Yasmin". "Mostre o vocabulário".
+- Nome: "seu nome agora é Max", ou em Ajustes.
+- Chamar pelo nome: "só responda quando eu chamar". Depois: "Max, abra o UOL". Ele continua
+  ouvindo por 12 segundos, sem repetir o nome. Para voltar: "ouça sempre".
+  Com a voz grátis ou a do ChatGPT, o som sai deste PC mesmo enquanto ele espera o nome.
+  Para o som ficar aqui, desligue "Voz pelo ChatGPT" e pause o Groq e o Gemini.
+- Apelido: "quando eu falar próximo é próximo slide".
+- Seus dados para formulários: "guarde meu telefone: 77 90000-0000". A IA não vê o valor.
+- Horários: "todo dia às 8h rode a rotina bom dia", "daqui a 10 minutos me lembre de ligar",
+  "quando eu baixar um arquivo, abra o arquivo que baixou". "Mostre os horários".
+  Só funcionam com o assistente aberto.
+- Gravar uma rotina clicando: "grave o que eu fizer como fechar o dia". "Pronto" salva.
+- Celular: crie um bot no @BotFather do Telegram, copie a chave e diga "conecte o celular".
+- "Mostre o histórico", "gere o relatório de falha", "atualize o assistente".
+
+- O que precisar de raciocínio vai para o seu plano: "resuma esta página",
+  "onde fica o filtro da planilha?".
+- Passe o mouse na ilha: o X fecha e desliga o microfone; os três pontos abrem conversa,
+  ajustes e permissões. Para voltar: Ctrl+Alt+V, Ctrl+Shift+Espaço ou o ícone do assistente. Arraste para mudar de lugar.
+
+ENQUANTO VOCÊ USA O COMPUTADOR
+- Ele age por trás: seu cursor, seu teclado e a janela em uso continuam com você.
+- Se um passo só funcionar com o mouse ou o teclado, ele pergunta antes.
+- "Em segundo plano" no fim do pedido evita que qualquer janela venha para a frente.
+
+LEITURA NO CHROME
+- "Role devagar", "mais lento", "mais rápido", "pausa", "continue", "para".
+- "Acompanhe a leitura" põe uma seta na linha. "Próxima linha", "volte uma linha".
+
+ROTINAS
+- Diga "ensinar a rotina bom dia", fale um passo de cada vez e termine com "pronto".
+  Depois é só dizer "bom dia". Para revisar, editar ou remover: três pontos > Rotinas.
+
+PERMISSÕES
+- Não: ele não faz.
+- Permitir uma vez: faz só agora. A tecla Tab faz o mesmo, menos em pagamento.
+- Permitir sempre: fica registrado e ele não pergunta mais para aquele botão, naquele programa.
+  O cartão diz exatamente até onde vale. Para desfazer: três pontos > Permissões > Remover.
+- "Permitir tudo" (Ajustes): usa qualquer tecla, abre qualquer site e clica em Entrar sem
+  perguntar. Pagamento sempre pede o seu clique. Senha e cartão só você digita, ou o
+  Chrome, se estiver salva. Para voltar: "pare de permitir tudo".
+- O Modo cuidadoso pergunta antes de cada passo. Desligue nos Ajustes quando confiar.
+
+PARA PARAR
+- Esc duas vezes, em qualquer lugar.
+- Fale "para".
+- "Pausa" e "continue" seguram e retomam a tarefa.
+- O botão Parar da ilha.
+
+O QUE ELE NÃO FAZ
+- Não digita senha, código recebido nem número de cartão. Não paga sem o seu clique.
+- Não funciona em programas abertos como administrador.
+- Só entende o que o programa informa ao Windows como botão, campo ou texto. Jogos,
+  desenhos e alguns programas não informam nada.
+
+VOZ NOVA E INGLÊS
+- Ao abrir, ele oferece baixar uma vez a voz nova (416 MB). Ela roda neste PC, sem limite.
+  Modelo: Parakeet TDT 0.6B v3, da NVIDIA (CC-BY-4.0), convertido pelo ggml-org.
+- Ajustes > Entender inglês: "close the tab", "open YouTube", "scroll down", "search for...".
+
+PRIVACIDADE
+- Com chave do Groq ou do Gemini, o som de cada frase vai para eles, inclusive a voz de quem
+  estiver por perto. Serviço grátis pode guardar o que recebe. Não gasta o ChatGPT nem o Claude.
+- Com "Voz pelo ChatGPT" ligada, o som do microfone vai para a OpenAI enquanto o botão está
+  laranja, inclusive a voz de quem estiver por perto, e gasta o limite de voz do seu plano.
+- Com ela desligada e sem o Groq e o Gemini, o som vira texto neste computador e não é gravado.
+- Pedido que precisa de IA vai em texto para o plano escolhido. Os outros ficam no computador.
+- Os textos de uma janela só vão para o Claude ou para o ChatGPT quando o pedido precisa de IA
+  e depois que você permite para aquele programa. Com "Permitir tudo", isso inclui página de banco.
+- O assistente não tem servidor próprio e não guarda a conversa.
+
+PARA REMOVER
+Configurações > Aplicativos > Assistente OSSK > Desinstalar. O modelo de voz sai junto.

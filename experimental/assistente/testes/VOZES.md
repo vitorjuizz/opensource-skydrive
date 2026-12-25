@@ -1,0 +1,1 @@
+As gravações `longo`, `parar` e `conversa` são frases inventadas, faladas pela voz sintética `pt-br-edresson-low` do projeto Piper, treinada com o TTS-Portuguese Corpus de Edresson Casanova (CC BY 4.0, https://github.com/Edresson/TTS-Portuguese-Corpus). `abrir` e `clicar` foram feitas com o eSpeak NG; `ruido` é ruído gerado.
