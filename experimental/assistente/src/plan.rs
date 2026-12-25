@@ -428,6 +428,42 @@ pub fn schema() -> String {
     .to_string()
 }
 
+/// The names that each model gives to the same key.
+fn keys(text: &str) -> String {
+    text.to_lowercase()
+        .replace(' ', "")
+        .split('+')
+        .map(|key| match key {
+            "setaesquerda" | "seta_esquerda" | "setaparaesquerda" | "left" | "arrowleft" | "leftarrow" => "esquerda",
+            "setadireita" | "seta_direita" | "setaparadireita" | "right" | "arrowright" | "rightarrow" => "direita",
+            "setacima" | "seta_cima" | "setaparacima" | "up" | "arrowup" => "cima",
+            "setabaixo" | "seta_baixo" | "setaparabaixo" | "down" | "arrowdown" => "baixo",
+            "control" => "ctrl",
+            "return" | "entrar" => "enter",
+            "escape" => "esc",
+            "espaço" | "space" => "espaco",
+            "del" => "delete",
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+/// The rules of the person that have to do with this request. The others only take the
+/// model to another place.
+fn rules(all: &str, task: &str) -> String {
+    let normalize = ossk_policy::dictionary::normalize;
+    let common = ["pedir", "sempre", "quando", "abrir", "programa", "sistema", "frente", "trazer", "para", "voce", "esta", "estiver", "computador", "fazer", "instalado", "minha", "meu"];
+    let task = normalize(task);
+    let task: Vec<String> = task.split(' ').filter(|word| word.len() > 3).map(crate::places::sound).collect();
+    let about = |rule: &&str| {
+        let clean = normalize(rule);
+        let condition = ["toda vez", "sempre que", "quando eu", "todas as vezes"].iter().any(|start| clean.contains(start));
+        !condition || clean.split(' ').filter(|word| word.len() > 4 && !common.contains(word)).map(crate::places::sound).any(|word| task.contains(&word))
+    };
+    all.split(';').map(str::trim).filter(|rule| !rule.is_empty()).filter(about).collect::<Vec<_>>().join("; ")
+}
+
 fn field(value: &Value, name: &str, max: usize) -> Result<String, String> {
     let text = value[name].as_str().map(str::trim).filter(|text| !text.is_empty()).ok_or(format!("falta \"{name}\""))?;
     if text.chars().count() > max { Err(format!("\"{name}\" longo demais")) } else { Ok(text.into()) }
@@ -543,7 +579,7 @@ fn read(action: &Value) -> Result<Action, String> {
         }
         "minimizar" => Action::Minimize(field(action, "nome", 120)?),
         "fechar_janela" => Action::CloseWindow { name: field(action, "nome", 120)?, process: String::new() },
-        "tecla" => Action::Key(field(action, "teclas", 30)?.to_lowercase().replace(' ', "")),
+        "tecla" => Action::Key(keys(&field(action, "teclas", 30)?)),
         "rolar" => Action::Scroll { down: !matches!(action["direcao"].as_str(), Some("cima")), amount: action["quantidade"].as_u64().unwrap_or(3).clamp(1, 20) as u32 },
         "abrir" => Action::OpenApp(field(action, "nome", 80)?),
         "abrir_site" => Action::OpenSite(field(action, "endereco", 600)?),
@@ -681,7 +717,7 @@ pub fn prompt(task: &str, around: &Around, history: &[String], observation: Opti
         "permitir_tudo": around.free,
         "dados_da_pessoa": around.data,
         "conversa_recente": around.recent,
-        "instrucoes_da_pessoa": around.instructions,
+        "instrucoes_da_pessoa": rules(&around.instructions, task),
         "rascunho": around.draft.as_deref().map(|text| short(text, 600)),
         "area_de_transferencia": around.copied,
         "sob_o_mouse": around.pointer.map(|index| format!("e{}", index + 1)),

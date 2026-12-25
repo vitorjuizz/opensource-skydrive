@@ -513,7 +513,7 @@ impl Desktop for Computer {
         };
         let program = std::env::current_exe().ok().and_then(|path| Some(path.parent()?.join("voz").join("ouvido.exe"))).ok_or("não achei o reconhecimento de voz")?;
         let models = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("não achei a pasta do assistente")?).join("OSSK Assistente").join("modelo");
-        let model = [crate::voice::CAREFUL, crate::voice::QUICK].into_iter().find(|model| models.join(model.name).is_file());
+        let model = [crate::voice::FRESH, crate::voice::CAREFUL, crate::voice::QUICK].into_iter().find(|model| models.join(model.name).is_file());
         let model = model.ok_or("falta o modelo de voz deste computador; desligue \"Voz pelo ChatGPT\" uma vez e ligue o microfone para baixar")?;
         let samples = crate::audio::samples(&path)?;
         let mut ears = crate::voice::Ears::open(&program, &models, &model)?;

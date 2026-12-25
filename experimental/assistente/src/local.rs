@@ -858,6 +858,15 @@ fn literal(text: &str) -> Option<Command> {
     {
         // "Pesquise o Renan no WhatsApp" is not for the web.
         let (named, clean) = (normalize(text).contains("google"), format!(" {} ", normalize(rest)));
+        // "Pesquise novamente": what was searched before, which is not in these words.
+        if clean.split_whitespace().all(|word| matches!(word, "novamente" | "de" | "novo" | "outra" | "vez" | "entao" | "agora" | "isso" | "ai" | "tambem" | "aqui")) {
+            return None;
+        }
+        let bar = [" na barra de endereço", " na barra de endereços", " na barra de enderecos", " na barra do navegador", " na barra do Chrome"];
+        let (rest, clean) = match bar.iter().find_map(|end| rest.trim_end_matches('.').strip_suffix(end)) {
+            Some(less) => (less, format!(" {} ", normalize(less))),
+            None => (rest, clean),
+        };
         let elsewhere = [" no ", " na ", " conversa ", " grupo ", " contato ", " modulo ", " mensagem ", " aqui ", " nesse ", " nessa ", " neste ", " nesta "].iter().any(|word| clean.contains(word));
         if elsewhere && !named {
             return None;
@@ -879,6 +888,7 @@ fn literal(text: &str) -> Option<Command> {
             "acesse o site",
             "acesse o",
             "acesse",
+            "com o site",
             "entre no",
             "va para o",
             "abra a pagina",
@@ -886,6 +896,16 @@ fn literal(text: &str) -> Option<Command> {
     ) {
         if let Some(address) = famous(name) {
             return Some(Command::Site(address.into()));
+        }
+        // A site that is not known by its name: the search finds it.
+        let said = normalize(text);
+        if said.contains(" site ")
+            && address(name).is_none()
+            && name.split(' ').count() <= 5
+            && !normalize(name).split(' ').any(|word| matches!(word, "que" | "esse" | "essa" | "aberto" | "e" | "em" | "no" | "na"))
+        {
+            let name = ["do ", "da ", "de ", "dos ", "das ", "o ", "a "].iter().find_map(|start| name.strip_prefix(start)).unwrap_or(name);
+            return (!name.trim().is_empty()).then(|| Command::Site(format!("https://www.google.com/search?q={}", encoded(&quoted(name)))));
         }
     }
     after(text, &["abra o site", "abrir o site", "abre o site", "abrir site", "abra a pagina", "va para o site", "entre no site", "abra", "abrir", "abre"]).and_then(address).map(Command::Site)
@@ -1628,6 +1648,9 @@ fn paper(clean: &str) -> Option<Command> {
 }
 
 /// Only whole and simple requests. Everything else goes to the model.
+/// The page of results, in the title of its tab.
+pub const SEARCH: &str = "pesquisa google";
+
 /// "Abra o site": which one is still to come.
 fn vague(name: &str) -> bool {
     let first = name.split(' ').next().unwrap_or_default();
@@ -1642,7 +1665,31 @@ pub fn parse(text: &str) -> Option<Command> {
         "pare" | "parar" | "para" | "para tudo" | "pare tudo" | "cancela" | "cancelar" | "cancele" | "stop" => return Some(Command::Stop),
         "role para baixo" | "rolar para baixo" | "rola para baixo" | "desce" | "desca" | "descer" | "para baixo" | "desce a pagina" => return Some(Command::Scroll { down: true, amount: 5 }),
         "role para cima" | "rolar para cima" | "rola para cima" | "sobe" | "suba" | "subir" | "para cima" | "sobe a pagina" => return Some(Command::Scroll { down: false, amount: 5 }),
-        "voltar" | "volta" | "volte" | "pagina anterior" => return Some(Command::Key("alt+esquerda".into())),
+        "volte a pesquisa"
+        | "volta a pesquisa"
+        | "volte na pesquisa"
+        | "volta na pesquisa"
+        | "volte para a pesquisa"
+        | "volta para a pesquisa"
+        | "voltar para a pesquisa"
+        | "volte para os resultados" => {
+            return Some(Command::Tab(SEARCH.into()));
+        }
+        "voltar"
+        | "volta"
+        | "volte"
+        | "pagina anterior"
+        | "clique na seta de voltar"
+        | "clica na seta de voltar"
+        | "clique na setinha de voltar"
+        | "clica na setinha de voltar"
+        | "clique em voltar"
+        | "clica em voltar"
+        | "seta de voltar"
+        | "volte clicando na seta de voltar"
+        | "volte uma pagina"
+        | "volta uma pagina"
+        | "volte a pagina" => return Some(Command::Key("alt+esquerda".into())),
         "fim da pagina" | "ir para o fim" => return Some(Command::Key("end".into())),
         "inicio da pagina" | "ir para o inicio" | "topo da pagina" => return Some(Command::Key("home".into())),
         _ => {}
@@ -1734,6 +1781,8 @@ pub fn parse(text: &str) -> Option<Command> {
 
 /// The request with where it happens: "role devagar no perfil João Vitor".
 pub fn request(text: &str) -> Option<Request> {
+    let other = crate::hearing::english(text);
+    let text = other.as_deref().unwrap_or(text);
     let short = light(text);
     exact(text).or_else(|| Some(short).filter(|short| *short != text.trim()).and_then(exact)).or_else(|| crate::easy::plain(short.trim_end_matches(['.', '!', '?'])).and_then(|text| exact(&text)))
 }

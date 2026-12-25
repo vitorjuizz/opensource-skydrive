@@ -26,6 +26,7 @@ pub mod grok;
 pub mod guard;
 #[cfg(windows)]
 pub mod hands;
+pub mod hearing;
 pub mod learn;
 pub mod live;
 pub mod local;

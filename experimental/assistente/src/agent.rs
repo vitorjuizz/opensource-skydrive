@@ -1353,6 +1353,8 @@ impl<'a> Task<'a> {
                 done("Pronto.")
             }
             Command::Tab(name) => match self.step(&Action::Tab(name.clone()), None) {
+                // The results were in this same tab, before the page.
+                Outcome::Failed(_) if !self.stopped() && name == local::SEARCH => self.try_local(&Request { command: Command::Key("alt+esquerda".into()), ..request.clone() }, patient),
                 Outcome::Failed(_) if !self.stopped() => Ok(Local::Model),
                 Outcome::Done | Outcome::Changed => {
                     self.worked = self.target.clone();
@@ -1474,7 +1476,11 @@ impl<'a> Task<'a> {
                 let until = Instant::now() + Duration::from_secs(if patient { 8 } else { 2 });
                 loop {
                     let Some(observation) = self.look().0 else { return Ok(Local::Model) };
-                    let links = self.desktop.links(&observation);
+                    let mut links = self.desktop.links(&observation);
+                    // The column at the side of the results is not one of them.
+                    if let Some(page) = observation.elements.first().filter(|page| page.id == "web-page").map(|page| page.bounds.clone()) {
+                        links.retain(|(index, _)| observation.elements[*index].bounds.x < page.x + page.width as i32 * 55 / 100);
+                    }
                     let page = self.desktop.address(&observation.window).unwrap_or_default();
                     if let Some(index) = easy::choose(&page, *thing, *number, &links) {
                         let result = self.step(&Action::Click { target: format!("e{}", index + 1), double: false }, Some(&observation));
@@ -1866,7 +1872,7 @@ impl<'a> Task<'a> {
             // The same plan on the same screen is a loop.
             let state = format!("{:?}{elements}", plan.actions);
             repeated = if repeated.0 == state { (state, repeated.1 + 1) } else { (state, 1) };
-            if repeated.1 >= 3 {
+            if repeated.1 >= if self.did.last().is_some_and(|last| last.starts_with("não deu certo")) { 2 } else { 3 } {
                 return self.person.say("Parei: estou repetindo o mesmo passo e a tela não muda.");
             }
             if !plan.actions.starts_with(&begun) {

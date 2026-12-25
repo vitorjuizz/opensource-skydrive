@@ -245,10 +245,26 @@ pub const QUICK: Model = Model { name: "ggml-base-q5_1.bin", sha256: "422f1ae452
 pub const CAREFUL: Model = Model { name: "ggml-small-q5_1.bin", sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb", size: 190_085_487 };
 const SOURCE: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/";
 
+/// Understands Portuguese and English in a fraction of a second, with no service.
+pub const FRESH: Model = Model { name: "ggml-parakeet-tdt-0.6b-v3-q4_k.bin", sha256: "8b205b8b39c6535e153de6fb11c51db46125d45c4f16ba496fe41a0fe71b885e", size: 415_611_879 };
+const FRESH_SOURCE: &str = "https://huggingface.co/ggml-org/parakeet-GGUF/resolve/main/";
+
+pub fn has(folder: &Path, model: &Model) -> bool {
+    folder.join(model.name).is_file()
+}
+
+/// Whether the older pair is here.
+pub fn older(folder: &Path) -> bool {
+    has(folder, &QUICK) && has(folder, &CAREFUL)
+}
+
 /// Models that still have to be downloaded to this folder.
 pub fn missing(folder: &Path) -> Vec<Model> {
-    [QUICK, CAREFUL].into_iter().filter(|model| !folder.join(model.name).is_file()).collect()
+    [FRESH].into_iter().filter(|model| !has(folder, model)).collect()
 }
+
+/// Names that the person uses: of the vocabulary, of the assistant and of programs.
+pub static PREFERRED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// The program that listens, with the model loaded.
 pub struct Ears {
@@ -272,7 +288,23 @@ impl Ears {
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_| "o reconhecimento de voz não abriu")?;
         let (input, output) = (child.stdin.take().ok_or("sem entrada")?, child.stdout.take().ok_or("sem saída")?);
         let mut ears = Self { child, input, output: BufReader::new(output) };
-        if ears.line()?.trim() == "pronto" { Ok(ears) } else { Err("o reconhecimento de voz não iniciou".into()) }
+        if ears.line()?.trim() == "pronto" {
+            if model.name == FRESH.name {
+                ears.prefer()?;
+            }
+            Ok(ears)
+        } else {
+            Err("o reconhecimento de voz não iniciou".into())
+        }
+    }
+
+    /// What the person usually says, that wins when the sound leaves a doubt.
+    fn prefer(&mut self) -> Result<(), String> {
+        let list = PREFERRED.lock().map(|names| format!("{}\n={}\n", include_str!("comandos.txt"), names.join(" "))).unwrap_or_default();
+        let mut data = u32::MAX.to_le_bytes().to_vec();
+        data.extend((list.len() as u32).to_le_bytes());
+        data.extend(list.bytes());
+        self.input.write_all(&data).and_then(|()| self.input.flush()).map_err(|_| "o reconhecimento de voz fechou".into())
     }
 
     fn line(&mut self) -> Result<String, String> {
@@ -350,6 +382,10 @@ fn next(line: &Line) -> Option<Piece> {
 /// Who understands the sentence that counts.
 pub enum Better {
     Here(Ears),
+    /// The new model of this computer, and the free services for what it did not take as a
+    /// command: they understand better, and have a limit for each day.
+    /// The number is how long the last one took here, in milliseconds.
+    Both(Ears, Option<crate::cloud::Cloud>, u128),
     /// The free services, and the model of this computer, opened only if they fail.
     Away {
         cloud: crate::cloud::Cloud,
@@ -360,12 +396,23 @@ pub enum Better {
 }
 
 impl Better {
-    fn transcribe(&mut self, samples: &[i16]) -> Result<String, String> {
+    /// `whole` when the person paused: only then it is worth to ask somebody else.
+    fn transcribe(&mut self, samples: &[i16], whole: bool) -> Result<String, String> {
         match self {
             Self::Here(ears) => ears.transcribe(samples),
+            Self::Both(ears, cloud, took) => {
+                let began = std::time::Instant::now();
+                let text = ears.transcribe(samples)?;
+                *took = began.elapsed().as_millis();
+                let known = crate::local::request(&crate::hearing::mend(&text)).is_some() && crate::local::waits(&text).is_none();
+                match cloud {
+                    Some(cloud) if whole && !known && !text.is_empty() => Ok(cloud.transcribe(samples).ok().filter(|better| !better.is_empty()).unwrap_or(text)),
+                    _ => Ok(text),
+                }
+            }
             Self::Away { cloud, program, folder, ears } => cloud.transcribe(samples).or_else(|why| {
                 if ears.is_none() {
-                    let model = [CAREFUL, QUICK].into_iter().find(|model| folder.join(model.name).is_file()).ok_or(why)?;
+                    let model = [FRESH, CAREFUL, QUICK].into_iter().find(|model| has(folder, model)).ok_or(why)?;
                     *ears = Some(Ears::open(program, folder, &model)?);
                 }
                 ears.as_mut().map_or(Ok(String::new()), |ears| ears.transcribe(samples))
@@ -439,6 +486,8 @@ pub struct Recognizer {
     sentence: u64,
     /// Without the light model there are no words before the pause.
     light: bool,
+    /// The better one is fast enough to write while the person speaks.
+    live: Arc<AtomicBool>,
     tell: Box<dyn Fn(Hear) + Send>,
 }
 
@@ -456,13 +505,14 @@ impl Recognizer {
             });
         }
         let say = Box::new(tell.clone());
-        let (line, state) = (lines[1].clone(), shared.clone());
+        let live = Arc::new(AtomicBool::new(false));
+        let (line, state, fast) = (lines[1].clone(), shared.clone(), live.clone());
         std::thread::spawn(move || {
-            if let Err(error) = deliver(careful, &line, &state, &tell) {
+            if let Err(error) = deliver(careful, &line, &state, &fast, &tell) {
                 tell(Hear::Failed(error));
             }
         });
-        Self { lines, shared, sentence: 0, light, tell: say }
+        Self { lines, shared, sentence: 0, light, live, tell: say }
     }
 
     /// The sentence is whole before the long silence: true when it was delivered, and
@@ -499,7 +549,7 @@ impl Recognizer {
         }
         for (careful, line) in self.lines.iter().enumerate() {
             let careful = careful == 1;
-            if careful && step == Step::Due || !careful && !self.light {
+            if careful && step == Step::Due && !self.live.load(Ordering::Relaxed) || !careful && !self.light {
                 continue;
             }
             let (lock, bell) = &**line;
@@ -553,7 +603,7 @@ fn show(mut ears: Ears, line: &Line, shared: &Mutex<Shared>, tell: &impl Fn(Hear
 }
 
 /// The better model.
-fn deliver(mut ears: Better, line: &Line, shared: &Mutex<Shared>, tell: &impl Fn(Hear)) -> Result<(), String> {
+fn deliver(mut ears: Better, line: &Line, shared: &Mutex<Shared>, live: &AtomicBool, tell: &impl Fn(Hear)) -> Result<(), String> {
     let mut known: Option<(u64, u32, String)> = None;
     while let Some(piece) = next(line) {
         let done = |state: &Shared| state.done >= piece.sentence;
@@ -563,7 +613,11 @@ fn deliver(mut ears: Better, line: &Line, shared: &Mutex<Shared>, tell: &impl Fn
         // The pause already gave the text of this same speech.
         let text = match &known {
             Some((sentence, speech, text)) if (*sentence, *speech) == (piece.sentence, piece.speech) => text.clone(),
-            _ => ears.transcribe(&piece.samples)?,
+            _ => {
+                let text = ears.transcribe(&piece.samples, piece.step != Step::Due)?;
+                live.store(matches!(ears, Better::Both(_, _, took) if took < 450), Ordering::Relaxed);
+                text
+            }
         };
         known = Some((piece.sentence, piece.speech, text.clone()));
         let Ok(mut state) = shared.lock() else { return Ok(()) };
@@ -582,7 +636,7 @@ fn deliver(mut ears: Better, line: &Line, shared: &Mutex<Shared>, tell: &impl Fn
             (true, true) => tell(Hear::Nothing),
             (true, false) => tell(Hear::Sentence(text)),
             (false, true) => {}
-            (false, false) => tell(Hear::Words(text, true)),
+            (false, false) => tell(Hear::Words(text, piece.step == Step::Paused)),
         }
     }
     Ok(())
@@ -622,7 +676,7 @@ fn fetch(folder: &Path, model: &Model, mut progress: impl FnMut(u64), stopped: &
     let mut child = Command::new(system.join("curl.exe"))
         .args(["--fail", "--location", "--silent", "--proto", "=https", "--proto-redir", "=https", "--retry", "3", "--continue-at", "-", "--output"])
         .arg(&part)
-        .arg(format!("{SOURCE}{}", model.name))
+        .arg(format!("{}{}", if model.name == FRESH.name { FRESH_SOURCE } else { SOURCE }, model.name))
         .creation_flags(0x0800_0000)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -732,6 +786,10 @@ pub fn open_call(folder: PathBuf, on: Arc<AtomicBool>, tell: impl Fn(Hear) + Sen
 pub fn open_microphone(program: PathBuf, folder: PathBuf, cloud: Option<crate::cloud::Cloud>, on: Arc<AtomicBool>, tell: impl Fn(Hear) + Send + Clone + 'static) {
     std::thread::spawn(move || {
         let (quick, careful) = match cloud {
+            cloud if has(&folder, &FRESH) => match Ears::open(&program, &folder, &FRESH) {
+                Ok(ears) => (None, Better::Both(ears, cloud, 0)),
+                Err(error) => return tell(Hear::Failed(error)),
+            },
             Some(cloud) => (None, Better::Away { cloud, program, folder, ears: None }),
             None => match Ears::open(&program, &folder, &QUICK).and_then(|quick| Ok((quick, Ears::open(&program, &folder, &CAREFUL)?))) {
                 Ok((quick, careful)) => (Some(quick), Better::Here(careful)),
@@ -915,7 +973,7 @@ mod tests {
     fn a_whole_command_does_not_wait_for_the_long_silence() {
         let (send, heard) = std::sync::mpsc::channel();
         let shared = Arc::new(Mutex::new(Shared::default()));
-        let mut recognizer = Recognizer { lines: Default::default(), shared: shared.clone(), sentence: 0, light: false, tell: Box::new(move |event| drop(send.send(event))) };
+        let mut recognizer = Recognizer { lines: Default::default(), shared: shared.clone(), sentence: 0, light: false, live: Arc::default(), tell: Box::new(move |event| drop(send.send(event))) };
         let mut stream = Stream::default();
         let mut hear = |level: i16, blocks: usize, stream: &mut Stream| {
             for _ in 0..blocks {

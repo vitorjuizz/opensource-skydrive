@@ -1,7 +1,9 @@
 // Keeps the voice model loaded and turns sound into Portuguese text, with no
 // network and no file. Input: count of samples (4 bytes) and samples of 16 bits,
-// 16 kHz, mono. Output: one line of text for each request.
+// 16 kHz, mono. Output: one line of text for each request. The newer model also takes,
+// after the count 0xFFFFFFFF, a size and a text with what the person usually says.
 #include "ggml-backend.h"
+#include "parakeet.h"
 #include "whisper.h"
 #include <algorithm>
 #include <cstdint>
@@ -12,7 +14,64 @@
 #include <string>
 #include <vector>
 
+extern "C" PARAKEET_API void parakeet_prefer(const char * list, float start, float word, float margin);
+
 static void quiet(ggml_log_level, const char *, void *) {}
+
+// The newer model: Portuguese and English, in a fraction of the time.
+static int fresh(const char * file, int threads) {
+    parakeet_log_set(quiet, nullptr);
+    auto context_params = parakeet_context_default_params();
+    context_params.use_gpu = false;
+    parakeet_context * context = parakeet_init_from_file_with_params(file, context_params);
+    if (!context) return 3;
+    std::puts("pronto");
+    std::fflush(stdout);
+
+    const std::size_t edge = 4000; // a quarter of a second of silence at each side
+    std::uint32_t count = 0;
+    std::vector<std::int16_t> samples;
+    std::vector<float> sound;
+    while (std::fread(&count, 4, 1, stdin) == 1) {
+        if (count == 0xFFFFFFFFu) {
+            std::uint32_t size = 0;
+            if (std::fread(&size, 4, 1, stdin) != 1 || size > 1u << 20) return 4;
+            std::string list(size, '\0');
+            if (std::fread(list.data(), 1, size, stdin) != size) break;
+            parakeet_prefer(list.c_str(), 2.0f, 1.5f, 8.0f);
+            continue;
+        }
+        if (count > 30u * 16000u) return 4;
+        samples.resize(count);
+        if (std::fread(samples.data(), 2, count, stdin) != count) break;
+        // A low microphone is made louder: the model was taught with voices of one height.
+        int peak = 1;
+        for (const auto sample : samples) peak = std::max(peak, std::abs(static_cast<int>(sample)));
+        const float scale = std::min(8.0f, 16000.0f / peak) / 32768.0f;
+        sound.assign(std::max<std::size_t>(count + 2 * edge, 17600), 0.0f);
+        for (std::size_t i = 0; i < count; i++) sound[edge + i] = samples[i] * scale;
+
+        auto params = parakeet_full_default_params(PARAKEET_SAMPLING_GREEDY);
+        params.n_threads = threads;
+        params.no_context = true;
+        std::string text;
+        if (parakeet_full(context, params, sound.data(), static_cast<int>(sound.size())) == 0) {
+            float sum = 0.0f;
+            int tokens = 0;
+            for (int i = 0; i < parakeet_full_n_segments(context); i++) {
+                text += parakeet_full_get_segment_text(context, i);
+                for (int t = 0; t < parakeet_full_n_tokens(context, i); t++, tokens++) sum += parakeet_full_get_token_p(context, i, t);
+            }
+            // Words made out of noise come with little certainty.
+            if (tokens > 0 && sum / tokens < 0.30f) text.clear();
+        }
+        std::replace_if(text.begin(), text.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');
+        std::puts(text.c_str());
+        std::fflush(stdout);
+    }
+    parakeet_free(context);
+    return 0;
+}
 
 int main(int argc, char ** argv) {
     if (argc != 4) return 2;
@@ -22,6 +81,7 @@ int main(int argc, char ** argv) {
     whisper_log_set(quiet, nullptr);
     ggml_log_set(quiet, nullptr);
     ggml_backend_load_all();
+    if (std::string(argv[1]).find("parakeet") != std::string::npos) return fresh(argv[1], std::clamp(std::atoi(argv[2]), 1, 16));
     auto context_params = whisper_context_default_params();
     context_params.use_gpu = false;
     whisper_context * context = whisper_init_from_file_with_params(argv[1], context_params);

@@ -17,7 +17,8 @@ enum Way {
     Gemini,
 }
 
-const WAYS: [Way; 3] = [Way::Groq("whisper-large-v3-turbo"), Way::Groq("whisper-large-v3"), Way::Gemini];
+/// The one that understands better comes first.
+const WAYS: [Way; 3] = [Way::Groq("whisper-large-v3"), Way::Groq("whisper-large-v3-turbo"), Way::Gemini];
 
 pub struct Cloud {
     folder: PathBuf,
@@ -67,7 +68,10 @@ impl Cloud {
         let (address, headers, body) = match way {
             Way::Groq(model) => {
                 let edge = format!("ossk{:x}", sound.len() ^ 0x5eed_1e55);
-                let fields = [("model", model), ("language", "pt"), ("temperature", "0"), ("response_format", "verbose_json"), ("prompt", &self.hint)];
+                let mut fields = vec![("model", model), ("temperature", "0"), ("response_format", "verbose_json"), ("prompt", self.hint.as_str())];
+                if !crate::hearing::ENGLISH.load(std::sync::atomic::Ordering::Relaxed) {
+                    fields.push(("language", "pt"));
+                }
                 let headers = format!("Authorization: Bearer {}\r\nContent-Type: multipart/form-data; boundary={edge}\r\n", key("groq.dat")?);
                 (GROQ, headers, form(&edge, &fields, sound))
             }
@@ -277,7 +281,7 @@ mod tests {
         let mut cloud = Cloud::new(&folder, &[], &["Max".into()]).unwrap();
         assert_eq!(cloud.transcribe(&[0; 1_600]).as_deref(), Ok("Abra o UOL."));
         assert_eq!(cloud.transcribe(&[0; 1_600]).as_deref(), Ok("Abra o UOL."));
-        assert_eq!(seen.join().unwrap(), [true, false, false], "one connection, and the one that rests is not asked again");
+        assert_eq!(seen.join().unwrap(), [false, true, true], "one connection, and the one that rests is not asked again");
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

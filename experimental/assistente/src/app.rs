@@ -764,6 +764,7 @@ pub fn run() {
             last: String::new(),
             folder: folder.clone(),
         };
+        assistente::hearing::ENGLISH.store(setting(&folder, "ingles").as_deref() == Some("1"), Ordering::Relaxed);
         ALLOW_ALL.store(setting(&folder, "tudo").as_deref() == Some("1"), Ordering::Relaxed);
         STATE.with(|cell| *cell.borrow_mut() = Some(state));
         panel::build(panel, entry, scale);
@@ -818,6 +819,7 @@ pub fn run() {
         if with(|state| state.want_mic) == Some(true) {
             set_mic(true);
         }
+        offer_voice();
         if let Some(line) = Line::open(&data_folder()) {
             pick_up(line, String::new());
         }
@@ -977,7 +979,8 @@ fn save() {
             text.push_str("sem_ia=1\n");
         }
         text.push_str(&format!("tema={}\nfora={}\n", s.tone, s.off.iter().map(|kind| kind.name()).collect::<Vec<_>>().join(",")));
-        for notice in ["prontas", "aviso_microfone", "aviso_voz_chatgpt", "aviso_voz_gratis"] {
+        text.push_str(&format!("ingles={}\n", flag(assistente::hearing::ENGLISH.load(Ordering::Relaxed))));
+        for notice in ["voz_nova", "prontas", "aviso_microfone", "aviso_voz_chatgpt", "aviso_voz_gratis"] {
             if setting(&s.folder, notice).as_deref() == Some("1") {
                 text.push_str(&format!("{notice}=1\n"));
             }
@@ -1091,6 +1094,7 @@ fn understood(event: Hear, answering: bool) -> Option<Hear> {
         _ => return Some(event),
     };
     let make = |text: String| paused.map_or_else(|| Hear::Sentence(text.clone()), |paused| Hear::Words(text.clone(), paused));
+    let text = assistente::hearing::mend(&text);
     with(|state| {
         let text = state.kept.heard(&text);
         let open = answering || state.asking || state.called.is_some_and(|until| Instant::now() < until) || local::parse(&text) == Some(Command::Stop);
@@ -1601,6 +1605,51 @@ fn set_mic(on: bool) {
 }
 
 /// `false` when it will not open.
+/// Once: the voice that needs no service and has no limit.
+fn offer_voice() {
+    let Some((folder, by_call)) = with(|state| (state.folder.clone(), state.by_call)) else { return };
+    let (program, models) = voice_files(&folder);
+    if by_call || !program.is_file() || voice::has(&models, &voice::FRESH) || setting(&folder, "voz_nova").is_some() {
+        return;
+    }
+    let text = format!(
+        "Há uma voz nova, que reconhece os comandos na hora e não tem limite por dia.\n\n\
+        • Ela roda neste computador. Só a frase que ela não reconhecer como comando vai para o Groq ou o Gemini, se estiverem ligados.\n\
+        • Entende português e inglês.\n\
+        • Baixa uma vez {} MB, do site huggingface.co, e usa cerca de 1 GB de memória com o microfone ligado.\n\n\
+        Baixar agora? Você pode continuar usando enquanto baixa.",
+        voice::FRESH.size / 1_000_000
+    );
+    let yes = message(None, &text, MB_YESNO | MB_ICONQUESTION) == IDYES;
+    if !yes {
+        let file = folder.join("preferencias.txt");
+        let before = std::fs::read_to_string(&file).unwrap_or_default();
+        let _ = std::fs::write(
+            file,
+            format!(
+                "{before}
+voz_nova=1
+"
+            ),
+        );
+    }
+    let Some(tell) = with(|state| state.tell.clone()).filter(|_| yes) else { return };
+    std::thread::spawn(move || {
+        let mut last = 0;
+        let progress = |percent: u32| {
+            if percent >= last + 5 {
+                last = percent;
+                let _ = tell.send(ToWindow::Status(format!("Baixando a voz nova, {percent}%")));
+            }
+        };
+        let result = voice::download(&models, progress, &|| false);
+        let _ = tell.send(match result {
+            Ok(()) => ToWindow::VoiceReady,
+            Err(error) => ToWindow::Say(format!("A voz nova não baixou: {error}. Na próxima vez que abrir, pergunto de novo e continuo de onde parou.")),
+        });
+    });
+}
+
 /// The keys changed, and with them who understands the voice.
 fn hear_again() {
     if with(|state| state.mic.is_some() && !state.by_call) == Some(true) {
@@ -1614,6 +1663,9 @@ fn start_mic(owner: Option<HWND>, folder: &Path) -> bool {
     let cloud = with(|state| {
         let names =
             [state.kept.wake.clone(), state.kept.name.clone()].into_iter().chain(state.kept.words.iter().cloned()).chain(state.kept.aliases.iter().map(|(name, _)| name.clone())).collect::<Vec<_>>();
+        if let Ok(mut preferred) = voice::PREFERRED.lock() {
+            *preferred = names.clone();
+        }
         assistente::cloud::Cloud::new(folder, &state.off, &names)
     })
     .flatten()
@@ -1652,7 +1704,7 @@ fn start_mic(owner: Option<HWND>, folder: &Path) -> bool {
         let before = std::fs::read_to_string(&file).unwrap_or_default();
         let _ = std::fs::write(file, format!("{before}\n{notice}=1\n"));
     }
-    if here && !voice::missing(&models).is_empty() {
+    if here && !voice::has(&models, &voice::FRESH) && !voice::older(&models) {
         return download(owner, models);
     }
     let on = Arc::new(AtomicBool::new(true));
@@ -2828,6 +2880,12 @@ fn command(id: i32, note: u32) {
                 set_mic(true);
             }
         }
+        panel::ENGLISH => {
+            assistente::hearing::ENGLISH.fetch_xor(true, Ordering::Relaxed);
+            name_switches();
+            repaint(id);
+            save();
+        }
         STOP_BUTTON => stop(),
         ALL => {
             let on = !ALLOW_ALL.load(Ordering::Relaxed);
@@ -3060,6 +3118,7 @@ fn name_switches() {
     for (id, name, on) in [
         (panel::ALONE, "Trabalhar sem IA", with(|state| state.alone) == Some(true)),
         (CALL, "Voz pelo ChatGPT", call),
+        (panel::ENGLISH, "Entender inglês", assistente::hearing::ENGLISH.load(Ordering::Relaxed)),
         (ALL, "Permitir tudo", ALLOW_ALL.load(Ordering::Relaxed)),
         (CAREFUL, "Modo cuidadoso", careful),
         (SPEAK, "Responder com voz", speak),

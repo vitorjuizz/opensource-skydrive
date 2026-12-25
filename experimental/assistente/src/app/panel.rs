@@ -51,6 +51,7 @@ const NAME_SAVE: i32 = 241;
 const HEARS: [i32; 3] = [242, 243, 244];
 pub const ALONE: i32 = 245;
 const TONES: [i32; 3] = [246, 247, 248];
+pub const ENGLISH: i32 = 252;
 const REPORT: i32 = 249;
 const UPDATE: i32 = 250;
 const EXTENSION: i32 = 251;
@@ -145,6 +146,7 @@ pub unsafe fn build(panel: HWND, entry: HWND, scale: f32) {
         let (w, row) = (HALF - 36.0, 46.0);
         button("Voz pelo ChatGPT", CALL, area(LEFT + 18.0, TOP + 164.0, w, row));
         button("Responder com voz", SPEAK, area(LEFT + 18.0, TOP + 210.0, w, row));
+        button("Entender inglês", ENGLISH, area(LEFT + 18.0, TOP + 256.0, w, row));
         button("Permitir tudo", ALL, area(RIGHT + 18.0, TOP + 12.0, w, row));
         button("Modo cuidadoso", CAREFUL, area(RIGHT + 18.0, TOP + 60.0, w, row));
         button("Trabalhar sem IA", ALONE, area(RIGHT + 18.0, TOP + 108.0, w, row));
@@ -152,7 +154,7 @@ pub unsafe fn build(panel: HWND, entry: HWND, scale: f32) {
             button(name, SPEEDS[i], area(RIGHT + 18.0 + w / 3.0 * i as f32, TOP + 196.0, w / 3.0, 40.0));
         }
         for (i, name) in ["Escuro", "Claro", "Do Windows"].into_iter().enumerate() {
-            button(name, TONES[i], area(LEFT + 18.0 + w / 3.0 * i as f32, TOP + 310.0, w / 3.0, 40.0));
+            button(name, TONES[i], area(LEFT + 18.0 + w / 3.0 * i as f32, TOP + 356.0, w / 3.0, 40.0));
         }
         let rules = control(
             panel,
@@ -234,7 +236,7 @@ fn group(tab: usize) -> Vec<i32> {
     let services = 0..usage::KINDS.len() as i32;
     match tab {
         TALKS => [CHAT, COPY, INPUT, SEND, TALK, STOP_BUTTON].into_iter().chain(IDEAS.map(|(id, ..)| id)).collect(),
-        SETTINGS => [NAME_FIELD, NAME_SAVE, CALL, SPEAK, ALL, CAREFUL, ALONE, RULES, REPORT, UPDATE, QUIT].into_iter().chain(HEARS).chain(SPEEDS).chain(TONES).collect(),
+        SETTINGS => [NAME_FIELD, NAME_SAVE, CALL, SPEAK, ENGLISH, ALL, CAREFUL, ALONE, RULES, REPORT, UPDATE, QUIT].into_iter().chain(HEARS).chain(SPEEDS).chain(TONES).collect(),
         TASKS => vec![ROUTINES, ROUTINE_NAME, ROUTINE_ALIASES, ROUTINE_STEPS, ROUTINE_NEW, ROUTINE_SAVE, ROUTINE_REMOVE, ROUTINE_TEACH, ROUTINE_RUN],
         ALLOWED => vec![GRANTS, REMOVE, CLEAR],
         MINDS => PLANS.into_iter().chain(services.flat_map(|index| [MAIN + index, DROP + index, USES + index])).collect(),
@@ -660,6 +662,7 @@ fn under(id: i32, theme: Theme) -> u32 {
                 | NAME_SAVE
                 | CALL
                 | SPEAK
+                | ENGLISH
                 | ALL
                 | CAREFUL
                 | ALONE
@@ -711,6 +714,7 @@ fn draw_button(info: &DRAWITEMSTRUCT) {
             ALL => (Face::Switch, "Só pagamento continua perguntando", ALLOW_ALL.load(Ordering::Relaxed)),
             CAREFUL => (Face::Switch, "Pede permissão antes de cada passo", careful),
             ALONE => (Face::Switch, "Só os comandos. Não gasta seus planos", alone),
+            ENGLISH => (Face::Switch, "Aceita pedidos em inglês e em português", assistente::hearing::ENGLISH.load(Ordering::Relaxed)),
             SPEAK => (Face::Switch, "Lê a resposta em voz alta", speak),
             TALK => (Face::Talk, "", mic),
             SHUT => (Face::Shut, "", false),
@@ -904,20 +908,19 @@ fn paint(c: &Canvas) {
         MINDS => paint_minds(c, &accounts, &off, theme),
         KEY => paint_key(c, keying, &key_note, theme),
         SETTINGS => {
-            card(c, area(LEFT, TOP, HALF, 268.0), theme);
+            card(c, area(LEFT, TOP, HALF, 314.0), theme);
             card(c, area(RIGHT, TOP, HALF, 250.0), theme);
-            card(c, area(LEFT, TOP + 280.0, HALF, 84.0), theme);
-            card(c, area(LEFT, TOP + 376.0, HALF, 100.0), theme);
+            card(c, area(LEFT, TOP + 326.0, HALF, 84.0), theme);
+            card(c, area(LEFT, TOP + 422.0, HALF, 54.0), theme);
             card(c, area(RIGHT, TOP + 262.0, HALF, 214.0), theme);
             title(c, "Nome do assistente", LEFT + 18.0, TOP + 14.0, theme);
             hole(c, NAME_BOX, theme);
             title(c, "Quando ouvir", LEFT + 18.0, TOP + 90.0, theme);
             title(c, "Velocidade das ações", RIGHT + 18.0, TOP + 170.0, theme);
-            title(c, "Aparência", LEFT + 18.0, TOP + 288.0, theme);
-            title(c, "Privacidade", LEFT + 18.0, TOP + 386.0, theme);
+            title(c, "Aparência", LEFT + 18.0, TOP + 334.0, theme);
             c.text(
-                "O pedido e os textos da janela da frente só vão para a IA quando o comando precisa dela. Não use com banco aberto.",
-                area(LEFT + 18.0, TOP + 408.0, HALF - 36.0, 60.0),
+                "Os textos da janela só vão para a IA quando o comando precisa dela. Não use com banco aberto.",
+                area(LEFT + 18.0, TOP + 431.0, HALF - 36.0, 40.0),
                 style(12.5, false).wrap(),
                 theme.text,
             );

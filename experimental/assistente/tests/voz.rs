@@ -2,7 +2,7 @@
 //! the open microphone. Needs OSSK_VOZ, the folder of ouvido.exe, and
 //! OSSK_AMOSTRAS, "testes".
 #![cfg(windows)]
-use assistente::voice::{self, Better, CAREFUL, Ears, Hear, QUICK, Recognizer, Step, Stream};
+use assistente::voice::{self, Better, Ears, FRESH, Hear, Recognizer, Step, Stream};
 use std::path::PathBuf;
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
@@ -14,26 +14,22 @@ fn samples(name: &str) -> Vec<i16> {
 }
 
 #[test]
-#[ignore = "downloads 250 MB"]
+#[ignore = "downloads 416 MB"]
 fn follows_portuguese_in_real_time() {
     let program = PathBuf::from(std::env::var_os("OSSK_VOZ").unwrap()).join("ouvido.exe");
     let folder = std::env::temp_dir().join("ossk voz do Vítor");
     voice::download(&folder, |_| {}, &|| false).unwrap();
     assert!(voice::missing(&folder).is_empty());
-    let mut open = [&QUICK, &CAREFUL].map(|model| {
+    let started = Instant::now();
+    let mut ears = Ears::open(&program, &folder, &FRESH).unwrap();
+    println!("loaded in {:?}", started.elapsed());
+    for (name, words) in [("abrir.wav", "notas"), ("clicar.wav", "arquivo"), ("parar.wav", "para tudo"), ("longo.wav", "tomate")] {
         let started = Instant::now();
-        let mut ears = Ears::open(&program, &folder, model).unwrap();
-        println!("{} loaded in {:?}", model.name, started.elapsed());
-        for seconds in [1, 3, 8] {
-            let sound: Vec<i16> = samples("longo.wav").into_iter().take(seconds * 16_000).collect();
-            let started = Instant::now();
-            let text = ears.transcribe(&sound).unwrap();
-            println!("{seconds} s of sound in {:?}: {text}", started.elapsed());
-        }
-        println!("noise: {:?}", ears.transcribe(&samples("ruido.wav")).unwrap());
-        Some(ears)
-    });
-    let (quick, careful) = (open[0].take().unwrap(), open[1].take().unwrap());
+        let text = ears.transcribe(&samples(name)).unwrap();
+        println!("{name} in {:?}: {text}", started.elapsed());
+        assert!(text.to_lowercase().contains(words), "{text}");
+    }
+    println!("noise: {:?}", ears.transcribe(&samples("ruido.wav")).unwrap());
 
     // Noise without a voice does not even reach the models.
     let mut stream = Stream::default();
@@ -43,7 +39,7 @@ fn follows_portuguese_in_real_time() {
 
     let (tell, heard) = channel();
     let begin = Instant::now();
-    let mut recognizer = Recognizer::start(Some(quick), Better::Here(careful), move |event| {
+    let mut recognizer = Recognizer::start(None, Better::Both(ears, None, 0), move |event| {
         let _ = tell.send((begin.elapsed(), event));
     });
     let mut stream = Stream::default();

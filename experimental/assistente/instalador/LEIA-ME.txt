@@ -150,6 +150,11 @@ O QUE ELE NÃO FAZ
 - Só entende o que o programa informa ao Windows como botão, campo ou texto. Jogos,
   desenhos e alguns programas não informam nada.
 
+VOZ NOVA E INGLÊS
+- Ao abrir, ele oferece baixar uma vez a voz nova (416 MB). Ela roda neste PC, sem limite.
+  Modelo: Parakeet TDT 0.6B v3, da NVIDIA (CC-BY-4.0), convertido pelo ggml-org.
+- Ajustes > Entender inglês: "close the tab", "open YouTube", "scroll down", "search for...".
+
 PRIVACIDADE
 - Com chave do Groq ou do Gemini, o som de cada frase vai para eles, inclusive a voz de quem
   estiver por perto. Serviço grátis pode guardar o que recebe. Não gasta o ChatGPT nem o Claude.

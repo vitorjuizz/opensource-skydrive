@@ -54,9 +54,13 @@ Clique, texto e rolagem usam a acessibilidade do Windows (UI Automation: `Invoke
 
 ## Microfone sempre ligado
 
-Há três jeitos de ouvir.
+Há quatro jeitos de ouvir.
 
 **Voz grátis** (`src/cloud.rs`, padrão com chave do Groq ou do Gemini): na primeira pausa de 0,3 s, o som daquela frase vai para o Whisper do Groq; quando o limite de um modelo acaba, passa para o outro modelo do Groq, depois para o Gemini e por fim para o modelo deste computador, que só é aberto nesse caso. A conexão fica aberta entre as frases (WinHTTP). Um comando completo é entregue com 0,4 s de silêncio e uma frase terminada com 0,6 s, em vez de 0,8 s. Não gasta o limite do ChatGPT nem do Claude. O plano grátis do Groq aceita 100 áudios por dia em cada modelo (conferido em 24/12/2026).
+
+**Voz nova deste computador** (oferecida ao abrir, 416 MB): Parakeet TDT 0.6B v3, da NVIDIA (CC-BY-4.0), convertido pelo ggml-org, no mesmo `ouvido.exe`. Entende português e inglês, sem cota. `instalador/preferir.py` muda a busca de palavras do motor: nunca escreve outros alfabetos, prefere os nomes da pessoa e lê a frase curta também como um dos comandos de `src/comandos.txt`. O que ela não reconhecer como comando vai, só aquela frase, para o Groq ou o Gemini, se estiverem ligados. Medido em 24/12/2026 com duas vozes sintéticas e 80 comandos: 0,37 s por frase com 3 núcleos, 48 iguais letra por letra e 18% das palavras diferentes, contando trocas sem efeito como "fecha" e "feche"; o modelo local antigo teve 33% e 14 s. Em frases comuns, 5%.
+
+**Correção do que foi ouvido** (`src/hearing.rs`): "fecha essa arma" vira "fecha essa aba", só onde a troca forma um comando. O botão Entender inglês liga os mesmos comandos em inglês.
 
 **Voz pelo ChatGPT** (só para quem ligar, porque gasta o mesmo limite do Codex): o som vai para a OpenAI por uma chamada WebRTC que o próprio Codex abre (`codex app-server`, `thread/realtime/start`, interface experimental), com o login do plano. As palavras voltam enquanto a pessoa fala. A chamada fecha depois de 2,5 minutos sem fala e reabre na próxima. O Codex exige uma conversa por trás dela: fica sem ferramentas, em sandbox de leitura, e qualquer turno que a voz iniciar sozinha é interrompido. Se a chamada falhar, o programa avisa e passa para a voz local.
 

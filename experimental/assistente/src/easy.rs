@@ -391,6 +391,7 @@ fn shortcut(clean: &str) -> Option<&'static str> {
 }
 
 fn nth(clean: &str) -> Option<Command> {
+    let clean = ["no resultado da pesquisa ", "nos resultados da pesquisa ", "na pesquisa ", "no google "].iter().find_map(|start| clean.strip_prefix(start)).unwrap_or(clean);
     let words: Vec<&str> = clean.split(' ').collect();
     let (first, rest) = words.split_first()?;
     if !matches!(*first, "clique" | "clica" | "clicar" | "abra" | "abre" | "abrir" | "entre" | "toque" | "toca" | "assista" | "veja" | "selecione") {
@@ -398,7 +399,10 @@ fn nth(clean: &str) -> Option<Command> {
     }
     let rest: Vec<&str> = rest.iter().copied().skip_while(|word| matches!(*word, "o" | "a" | "no" | "na" | "em" | "nesse" | "ao")).collect();
     let (order, thing) = match rest[..] {
-        [order, thing] | [order, thing, "da", "lista" | "busca" | "pesquisa"] | [order, thing, "que", "aparecer" | "apareceu"] => (order, thing),
+        [order, thing] | [order, thing, "da", "lista" | "busca" | "pesquisa"] | [order, thing, "que", "aparecer" | "apareceu" | "aparece"] | [order, thing, "da", "minha", "pesquisa"] => {
+            (order, thing)
+        }
+        [order] => (order, "resultado"),
         _ => return None,
     };
     const ORDERS: [[&str; 2]; 8] =
@@ -407,7 +411,8 @@ fn nth(clean: &str) -> Option<Command> {
     let thing = match thing {
         "video" => Thing::Video,
         "produto" | "anuncio" | "item" => Thing::Product,
-        "resultado" | "link" | "site" => Thing::Any,
+        "resultado" | "site" => Thing::Result,
+        "link" => Thing::Any,
         _ => return None,
     };
     Some(Command::Nth(thing, number))
@@ -447,6 +452,13 @@ pub fn choose(page: &str, thing: Thing, number: usize, links: &[(usize, String)]
         let name = if google {
             let host = host(link);
             // The menus and the notices of Google itself are not results.
+            // Videos and posts that the results show inside a box are not what "the second
+            // site" means.
+            let post = ["instagram.com", "tiktok.com", "facebook.com", "x.com"].iter().any(|site| host.ends_with(site))
+                && ["/reel", "/p/", "/video", "/status", "/watch"].iter().any(|part| link.contains(part));
+            if post && thing == Thing::Result {
+                continue;
+            }
             let own = host.is_empty() || host.contains("google") || host.contains("gstatic") || host.contains("youtube.com") && thing != Thing::Video && !link.contains("/watch");
             if own || matches!(thing, Thing::Video) != link.contains("/watch?v=") && thing == Thing::Video {
                 continue;
@@ -454,7 +466,7 @@ pub fn choose(page: &str, thing: Thing, number: usize, links: &[(usize, String)]
             link.split('#').next().unwrap_or(link).to_string()
         } else {
             match key(link) {
-                Some((kind, name)) if thing == Thing::Any || thing == kind => name,
+                Some((kind, name)) if matches!(thing, Thing::Any | Thing::Result) || thing == kind => name,
                 _ => continue,
             }
         };
@@ -904,7 +916,7 @@ mod tests {
             ("última aba", Some(Command::Key("ctrl+9".into()))),
             ("volte a página", Some(Command::Key("alt+esquerda".into()))),
             ("Abra o primeiro vídeo", Some(Command::Nth(Thing::Video, 1))),
-            ("clique no segundo resultado", Some(Command::Nth(Thing::Any, 2))),
+            ("clique no segundo resultado", Some(Command::Nth(Thing::Result, 2))),
             ("organize os downloads", Some(Command::Files(Job::Tidy))),
             ("arraste a pasta 22 do 12 para instaladores", Some(Command::Files(Job::Move { what: "pasta 22 do 12".into(), to: "instaladores".into() }))),
         ] {

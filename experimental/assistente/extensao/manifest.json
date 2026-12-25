@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Assistente OSSK",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "description": "Liga o Chrome ao Assistente OSSK deste computador. Não usa a internet.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1zJTAc11P5JPCsqNn3glQKr8f/AysojtIKBS3mPWuAItW0+09xXq68x8csUpwi/E2XHCH6hClvMEWx99yCbRysKOj5lFHWyuFZyjPQb2Jkcjd6HmtzFK7fRlBLkhb/t+FGCpvyoXRgHUdJhcwUERWZzZMWcEj6yWYMHG2zTkM6iLDNlparkZPz4gitiQ6TSBu9XGJc3wdiq5HljtKMlCigKGyIg8MN+CPxujuaFgJeMNeFfMJVdfcxgdffgXhBDJ+HNyYE0qjCBVrQ0l9XzbaLnTqPocabDSc7KqdJPxIBAxcYE4A4mgHHtTz2CESDnG7CqMfVAESGyrAIGXVd36nQIDAQAB",
   "minimum_chrome_version": "116",
