@@ -1,7 +1,7 @@
 <!doctype html><html lang="pt-br"><head><meta charset="utf-8"><title>WhatsApp OSSK</title><style>body{font:15px sans-serif;margin:0}#head{display:flex;justify-content:space-between;padding:8px 20px}.row{display:flex;gap:20px;padding:6px 20px;height:22px}.row span{margin-left:auto}#menu,#ask{position:fixed;right:20px;top:50px;background:#fff;border:2px solid;padding:10px}#c{border:1px solid;padding:10px;margin:10px 20px}[hidden]{display:none!important}</style></head><body>
 <div id="head"><b>Grupo de teste</b><button id="more">Mais opções</button></div><div id="menu" hidden><button id="pick">Selecionar mensagens</button></div>
 <div id="list"></div><span id="bar" hidden>0 selecionadas</span><button id="bin" hidden>Apagar</button><div id="ask" role="dialog" hidden>Apagar mensagens? <button id="all">Apagar para todos</button><button id="no">Cancelar</button></div>
-<div id="c" contenteditable="true" role="textbox" aria-label="Digite uma mensagem para o grupo Teste"></div>
+<div id="c" contenteditable="true" role="textbox" aria-label="Digite uma mensagem"></div>
 <script>const show=text=>document.title='WhatsApp OSSK '+text;let sent=0
 const add=text=>{const r=document.createElement('div');r.className='row';r.innerHTML='<div role="checkbox" tabindex="0" aria-checked="false" aria-label="Caixa de seleção, desmarcada," hidden>▢</div><span></span>';r.querySelector('span').textContent=text;const b=r.firstChild;b.onclick=()=>{const on=b.getAttribute('aria-checked')!=='true';b.setAttribute('aria-checked',on);b.setAttribute('aria-label','Caixa de seleção, '+(on?'marcada,':'desmarcada,'));bar.textContent=document.querySelectorAll('[aria-checked=true]').length+' selecionadas'};list.append(r)}
 for(let i=1;i<=9;i++)add('Mensagem de número '+i)

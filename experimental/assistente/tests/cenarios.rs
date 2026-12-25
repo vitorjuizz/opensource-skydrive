@@ -671,7 +671,7 @@ fn works_while_the_person_types() {
     println!("  cinco mensagens em {:?}", started.elapsed());
     report.check("apaga as últimas de uma vez", title("RESTAM 1234") && answer.contains("5 mensagens para todos"), format!("{answer} {}", now(&office).title));
     report.check("sem chamar a IA", std::fs::read_to_string(&model).unwrap_or_default().lines().count() == before, &answer);
-    let answer = app.ask("teste: digitar=Digite uma mensagem para o grupo Teste=Primeira linha do resumo\\nSegunda linha do resumo\\nTerceira linha");
+    let answer = app.ask("teste: digitar=Digite uma mensagem=Primeira linha do resumo\\nSegunda linha do resumo\\nTerceira linha");
     report.check("várias linhas ficam em uma mensagem só, sem enviar", title("RASCUNHO 3 ENVIADAS 0"), format!("{answer} {}", now(&office).title));
     let answer = app.ask("envie");
     report.check("envia uma vez", title("ENVIADAS 1"), format!("{answer} {}", now(&office).title));
