@@ -237,7 +237,11 @@ fn likeness(name: &str, profile: &Profile) -> u32 {
 }
 
 /// Names that people use for the programs, by file.
-const PROGRAMS: [(&str, &str); 18] = [
+const PROGRAMS: [(&str, &str); 22] = [
+    ("claude.exe", "claude"),
+    ("claude.exe", "inteligencia artificial"),
+    ("chatgpt.exe", "chatgpt"),
+    ("foxitpdfreader.exe", "foxit"),
     ("chrome.exe", "chrome"),
     ("chrome.exe", "google chrome"),
     ("chrome.exe", "navegador"),
@@ -313,6 +317,53 @@ pub fn find_loose(name: &str, windows: &[Window]) -> Found<Window> {
         let names = format!(" {} {} ", sound(&window.title), sound(window.process.trim_end_matches(".exe")));
         let score = words.iter().enumerate().filter(|(_, word)| names.contains(&format!(" {word} "))).map(|(index, _)| 1 << (10_usize.saturating_sub(index))).sum::<u32>();
         (score, window.clone())
+    }))
+}
+
+/// How close two names sound, from 0 to 100, whatever the spaces: "fox it" is the
+/// beginning of "Foxit PDF Reader", and "cloud" is one letter away from "Claude".
+fn closeness(said: &str, name: &str) -> u32 {
+    let letters = |text: &str| sound(text).chars().filter(|c| *c != ' ').collect::<Vec<char>>();
+    let (said, name) = (letters(said), letters(name));
+    if said.len() < 3 || name.len() < 3 || said[0] != name[0] {
+        return 0;
+    }
+    if name.starts_with(&said) {
+        return 90;
+    }
+    if said.len() < 4 {
+        return 0;
+    }
+    let mut row: Vec<usize> = (0..=name.len()).collect();
+    for (i, x) in said.iter().enumerate() {
+        let mut corner = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in name.iter().enumerate() {
+            let next = (corner + usize::from(x != y)).min(row[j] + 1).min(row[j + 1] + 1);
+            corner = std::mem::replace(&mut row[j + 1], next);
+        }
+    }
+    // Any beginning of the name counts.
+    let least = row[1..].iter().min().copied().unwrap_or(said.len());
+    100 - (100 * least / said.len()).min(100) as u32
+}
+
+/// The open window whose name sounds like what was heard. Only for what can be undone.
+pub fn find_near(name: &str, windows: &[Window], profiles: &[Profile]) -> Found<Window> {
+    let clean = normalize(name);
+    let words: Vec<&str> = clean.split(' ').filter(|word| !matches!(*word, "a" | "o" | "da" | "de" | "do" | "perfil" | "janela" | "programa" | "tela" | "aplicativo")).collect();
+    let mut said = vec![words.join(" ")];
+    said.extend(words.iter().filter(|word| words.len() > 1 && word.len() >= 3).map(|word| (*word).to_string()));
+    best(windows.iter().map(|window| {
+        let titles = parts(&window.title);
+        let last = titles.len().saturating_sub(1);
+        let titles = titles.iter().enumerate().filter(|(index, part)| *index == last || part.split_whitespace().count() <= 2).map(|(_, part)| part.as_str());
+        let known = PROGRAMS.iter().filter(|(file, _)| *file == window.process.to_lowercase()).map(|(_, name)| *name);
+        let program = window.process.trim_end_matches(".exe").trim_end_matches(".EXE");
+        let folder = window.profile.as_ref().map(|folder| folder.replace(' ', ""));
+        let profile = profiles.iter().find(|p| Some(p.folder.replace(' ', "")) == folder);
+        let people = profile.into_iter().flat_map(|p| std::iter::once(p.name.as_str()).chain(p.also.iter().map(String::as_str)));
+        let score = titles.chain(known).chain([program]).chain(people).flat_map(|name| said.iter().map(move |said| closeness(said, name))).max().unwrap_or(0);
+        (if score >= 70 { score } else { 0 }, window.clone())
     }))
 }
 
@@ -445,6 +496,30 @@ mod tests {
     }
     fn people() -> Vec<Profile> {
         profiles(r#"{"profile":{"info_cache":{"Default":{"name":"Trabalho"},"Profile 1":{"name":"João Vitor"},"Profile 2":{"name":"João Pedro"}}}}"#)
+    }
+
+    #[test]
+    fn a_name_that_was_misheard_finds_its_window() {
+        let windows = [
+            window(1, "claude.exe", "Projeto novo — Claude", None),
+            window(2, "chrome.exe", "Agenda - Google Chrome", Some("Default")),
+            window(3, "FoxitPDFReader.exe", "Diploma.pdf - Foxit PDF Reader", None),
+            window(4, "Sistema Vendas.exe", "WhatsApp | Vendas", None),
+        ];
+        let found = |name: &str| match find_near(name, &windows, &people()) {
+            Found::One(window) => window.handle,
+            _ => 0,
+        };
+        for name in ["cloud", "claudio", "clau", "claudude cloud"] {
+            assert_eq!(found(name), 1, "{name}");
+        }
+        for name in ["fox", "fox it", "fox it pdf", "fox 6 pdf", "foxy de pdf"] {
+            assert_eq!(found(name), 3, "{name}");
+        }
+        assert_eq!((found("perfil trabalha"), found("vemdas")), (2, 4));
+        for name in ["ya", "fa", "of the french", "especialidade", "acao", "relatorios", "calculadora"] {
+            assert_eq!(found(name), 0, "{name}");
+        }
     }
 
     #[test]

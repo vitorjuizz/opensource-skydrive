@@ -466,6 +466,8 @@ pub struct Task<'a> {
     pub reverse: Vec<Reverse>,
     /// What was written in conversations, and for which request.
     pub messages: Vec<crate::chats::Record>,
+    /// What was heard, and the program that the person said it was.
+    pub names: Vec<(String, String)>,
     asked: String,
     /// Data of the person, that only this computer puts in a field.
     pub data: Vec<(String, String)>,
@@ -559,6 +561,7 @@ impl<'a> Task<'a> {
             sweep: false,
             reverse: Vec::new(),
             messages: Vec::new(),
+            names: Vec::new(),
             asked: String::new(),
             data: Vec::new(),
             known: None,
@@ -919,6 +922,12 @@ impl<'a> Task<'a> {
         })?;
         let mut request = doubt.request;
         if let Some(window) = doubt.windows.get(index) {
+            if let Command::Minimize(name) | Command::Size(name, _) | Command::Move(name, _) = &request.command {
+                // A browser has many windows, and its name says nothing.
+                if !name.is_empty() && !guard::BROWSERS.contains(&window.process.to_lowercase().as_str()) {
+                    self.names.push((name.clone(), window.process.clone()));
+                }
+            }
             self.chosen = Some(window.clone());
         } else if let Some(profile) = doubt.profiles.get(index) {
             request.command = Command::OpenProfile(profile.name.clone());
@@ -984,7 +993,26 @@ impl<'a> Task<'a> {
             // The place may be a site inside another program.
             Found::None if matches!(request.command, Command::Paste(_)) => return Err(Local::Model),
             Found::None => {
+                let undone = matches!(request.command, Command::Minimize(_) | Command::Size(..) | Command::Move(..));
+                let told = self.names.iter().rev().find(|(heard, _)| heard == name).and_then(|(_, process)| windows.iter().find(|w| w.process == *process));
+                if let Some(window) = told.filter(|_| undone) {
+                    return Ok(window.clone());
+                }
                 let known = matches!(places::find_profile(name.rsplit("perfil ").next().unwrap_or(name), &profiles), Found::One(_));
+                if !known && (undone || matches!(request.command, Command::Show(_))) {
+                    match places::find_near(name, &windows, &profiles) {
+                        Found::One(window) => return Ok(window),
+                        Found::Many(list) if undone => return Err(self.ask_which(request, list, Vec::new(), &profiles)),
+                        _ => {}
+                    }
+                }
+                if !known && undone && !windows.is_empty() {
+                    let mut list = windows;
+                    list.sort_by_key(|w| (w.minimized, w.covered));
+                    list.truncate(4);
+                    let Local::Refused(ask) = self.ask_which(request, list, Vec::new(), &profiles) else { return Err(Local::Model) };
+                    return Err(Local::Refused(format!("Não achei \"{name}\". {ask}")));
+                }
                 return Err(Local::Refused(if known {
                     format!("O perfil {name} está fechado. Diga \"abra o perfil\" para abrir.").replace("perfil perfil", "perfil")
                 } else {
@@ -1034,7 +1062,20 @@ impl<'a> Task<'a> {
         if !name.is_empty() {
             return self.window(name, request);
         }
-        let front = self.desktop.front().ok_or(Local::Refused("Não há janela na frente.".into()))?;
+        let Some(front) = self.desktop.front() else {
+            // After one is minimized no other has the keyboard, but the person still sees them.
+            let windows = self.desktop.windows();
+            let last = self.reverse.iter().rev().find_map(|reverse| match reverse {
+                Reverse::Window(window) => windows.iter().find(|w| w.handle == window.handle && w.minimized),
+                _ => None,
+            });
+            let next = match request.command {
+                Command::Minimize(_) => windows.iter().find(|w| !w.minimized),
+                Command::Size(..) => last.or_else(|| windows.iter().find(|w| !w.minimized)),
+                _ => None,
+            };
+            return next.cloned().ok_or(Local::Refused("Não há janela na frente.".into()));
+        };
         self.desktop.windows().into_iter().find(|w| w.title == front.title && w.process.eq_ignore_ascii_case(&front.process)).ok_or(Local::Model)
     }
 

@@ -25,7 +25,7 @@ abra o youtube
 abra o google
 abra o gmail
 abra o chrome
-abra o chrome no perfil
+abra o chrome claude chatgpt foxit no perfil
 abra o perfil
 abra o bloco de notas
 abra a calculadora
@@ -142,6 +142,11 @@ pode
 pode clicar
 permitir
 permitir sempre
+minimize o claude
+maximize o claude
+abra o claude
+minimize o foxit
+minimize
 apague a última mensagem
 apague as últimas três mensagens
 apague o que você mandou

@@ -71,6 +71,38 @@ pub fn mend(text: &str) -> String {
     if matches!(at(0), "clic" | "click" | "clik" | "clicke" | "crique" | "chique" | "critique" | "clico") && words.len() > 1 {
         put(&mut out, 0, "Clique");
     }
+    // "Minimize o cloud", "abra a janela do Clau".
+    const HANDLE: [&str; 24] = [
+        "minimize",
+        "minimiza",
+        "maximize",
+        "maximiza",
+        "abra",
+        "abre",
+        "feche",
+        "fecha",
+        "mostre",
+        "mostra",
+        "traga",
+        "traz",
+        "mova",
+        "move",
+        "use",
+        "o",
+        "a",
+        "do",
+        "da",
+        "janela",
+        "tela",
+        "programa",
+        "no",
+        "aplicativo",
+    ];
+    if let Some(index) = plain.iter().position(|word| matches!(word.as_str(), "cloud" | "claud" | "clau" | "clode" | "claude" | "cloudy" | "claudi" | "clod" | "klaud")).filter(|index| *index > 0) {
+        if plain[..index].iter().all(|word| HANDLE.contains(&word.as_str())) && at(index + 1) != "flare" {
+            put(&mut out, index, "Claude");
+        }
+    }
     for (index, word) in plain.iter().enumerate() {
         if matches!(word.as_str(), "utub" | "iutube" | "youtub" | "iutub" | "yutube") {
             put(&mut out, index, "YouTube");
@@ -218,6 +250,9 @@ mod tests {
             ("clique na seção de votar", "clique na seta de voltar"),
             ("Clique na sete de volta.", "Clique na seta de voltar."),
             ("Fecha sábado a notícia.", "Fecha a aba da notícia."),
+            ("Minimize o cloud.", "Minimize o Claude."),
+            ("Abra o cloud.", "Abra o Claude."),
+            ("Mova a janela do Clau para a tela 2", "Mova a janela do Claude para a tela 2"),
             ("Rod para baixo.", "Role para baixo."),
             ("Olhe para baixo.", "Role para baixo."),
             ("Fique em conferir serviços.", "Clique em conferir serviços."),

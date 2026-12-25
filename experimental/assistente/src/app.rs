@@ -443,6 +443,7 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: (Option
     let mut habits = Habits::open(&folder.join("habitos.dat"));
     let mut reverse = Vec::new();
     let mut sent = Vec::new();
+    let mut names = Vec::new();
     diary::clean(&folder);
     let mut earlier: Option<(Window, Instant)> = None;
     let mut front_then = None;
@@ -481,6 +482,7 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: (Option
             task.draft = draft.take().filter(|(_, since)| since.elapsed() < Duration::from_secs(600)).map(|(draft, _)| draft);
             task.alone = errand.alone;
             (task.data, task.reverse, task.messages) = (errand.data.clone(), std::mem::take(&mut reverse), std::mem::take(&mut sent));
+            task.names = std::mem::take(&mut names);
             habits.next(&text);
             task.known = learn::steady(&text).then(|| habits.steps(&text)).flatten();
             task.run(&text, mind.as_mut().map(|mind| mind as &mut dyn Mind));
@@ -493,6 +495,7 @@ fn worker(errands: Receiver<Errand>, apps: Apps, folder: PathBuf, first: (Option
             }
             reverse = std::mem::take(&mut task.reverse);
             sent = std::mem::take(&mut task.messages);
+            names = std::mem::take(&mut task.names);
             let old = sent.len().saturating_sub(30);
             sent.drain(..old);
             let extra = reverse.len().saturating_sub(20);

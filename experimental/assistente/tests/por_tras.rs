@@ -678,3 +678,16 @@ fn a_short_question_that_is_not_enough_becomes_the_whole_one() {
     assert!(task.calls >= 2);
     assert!(mind.1[0].starts_with("{\"antes\"") && mind.1[0].len() < 1_500 && !mind.1[1].starts_with("{\"antes\""));
 }
+
+#[test]
+fn a_misheard_window_is_found_or_asked_and_never_a_dead_end() {
+    let (mut room, mut person) = (room(), Someone::default());
+    room.windows.push(window(4, "claude.exe", "Projeto novo — Claude", None));
+    ask(&mut room, &mut person, "minimize o Claudio", None);
+    assert_eq!(room.log.len(), 1, "{:?}", room.log);
+    room.log.clear();
+    let doubt = ask(&mut room, &mut person, "minimize a especialidade", None);
+    assert!(person.said.last().unwrap().contains("Não achei \"especialidade\". Qual deles?") && room.log.is_empty(), "{:?}", person.said);
+    ask(&mut room, &mut person, "4", doubt);
+    assert_eq!(room.log.len(), 1);
+}
