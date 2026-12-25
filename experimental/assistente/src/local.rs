@@ -1630,7 +1630,9 @@ fn paper(clean: &str) -> Option<Command> {
 /// Only whole and simple requests. Everything else goes to the model.
 /// "Abra o site": which one is still to come.
 fn vague(name: &str) -> bool {
-    matches!(name, "site" | "sistema" | "programa" | "aplicativo" | "pagina" | "grupo" | "conversa" | "mensagem" | "novamente" | "de novo" | "perfil" | "modulo")
+    let first = name.split(' ').next().unwrap_or_default();
+    matches!(first, "ele" | "ela" | "esse" | "essa" | "este" | "esta" | "isso" | "link" | "links")
+        || matches!(name, "site" | "sistema" | "programa" | "aplicativo" | "pagina" | "grupo" | "conversa" | "mensagem" | "novamente" | "de novo" | "perfil" | "modulo")
 }
 
 pub fn parse(text: &str) -> Option<Command> {
@@ -1685,7 +1687,10 @@ pub fn parse(text: &str) -> Option<Command> {
             if vague(&name) || name.starts_with("arquivo") || name.split(' ').any(|word| word == "que") {
                 return None;
             }
-            profile(&name).map(Command::OpenProfile).or_else(|| short(Some(Command::Open(name))))
+            profile(&name).map(Command::OpenProfile).or_else(|| {
+                let size = software(&name).map_or(words.len(), |name| name.split(' ').count() + 2);
+                (size <= 7).then_some(Command::Open(name))
+            })
         }
         "clicar" | "clique" | "clica" if matches!(rest, ["em", "minimizar", ..]) => window_name(&rest[2..]).map(Command::Minimize),
         "clicar" | "clique" | "clica" if matches!(rest, ["em", "fechar", _, ..]) => window_name(&rest[2..]).map(Command::CloseWindow),
@@ -1882,6 +1887,139 @@ pub fn find(observation: &Observation, name: &str) -> Option<usize> {
     }))
     .or_else(|| one(begins()))
     .or_else(|| one(alike()))
+}
+
+/// "Programa de gestão", "sistema gestão no meu PC": the name of what is installed.
+pub fn software(name: &str) -> Option<String> {
+    let mut rest = name.trim();
+    let mut said = false;
+    for start in ["programa ", "sistema ", "aplicativo ", "app ", "software "] {
+        if let Some(less) = rest.strip_prefix(start) {
+            (rest, said) = (less, true);
+        }
+    }
+    for start in ["de ", "do ", "da "] {
+        if let Some(less) = rest.strip_prefix(start) {
+            (rest, said) = (less, true);
+        }
+    }
+    for end in [" para a frente", " para frente", " instalado", " que esta", " no meu pc", " do meu pc", " no pc", " no meu computador", " do meu computador", " no computador"] {
+        if let Some(less) = rest.strip_suffix(end) {
+            (rest, said) = (less.trim_end_matches(" que esta").trim_end_matches(" instalado"), true);
+        }
+    }
+    (said && !rest.is_empty()).then(|| rest.into())
+}
+
+/// The control that has every word that was said, even when one of them came a little
+/// different. `None` when two are as good, or when the act is not one to guess.
+pub fn nearest(observation: &Observation, name: &str) -> Option<usize> {
+    const LOOSE: [&str; 30] = [
+        "o", "a", "os", "as", "um", "uma", "de", "do", "da", "dos", "das", "no", "na", "em", "nesse", "nessa", "neste", "nesta", "esse", "essa", "este", "esta", "botao", "link", "opcao", "menu",
+        "aba", "grupo", "item", "campo",
+    ];
+    const GRAVE: [&str; 16] = ["exclu", "apag", "remov", "delet", "envi", "pag", "compr", "confirm", "finaliz", "sair", "cancel", "transfer", "assin", "public", "encerr", "descart"];
+    let said = normalize(name);
+    let words: Vec<String> = said.split(' ').filter(|word| !LOOSE.contains(word)).map(crate::places::sound).collect();
+    if words.is_empty() || words.iter().all(|word| word.chars().count() < 3) || words.len() > 8 {
+        return None;
+    }
+    let page = observation.elements.first().filter(|e| e.role == "Document" && e.id.starts_with("web-")).map(|e| e.bounds.clone());
+    let mut found: Vec<(usize, usize, usize, usize)> = Vec::new();
+    for (index, e) in observation.elements.iter().enumerate() {
+        let acts = matches!(
+            e.role.as_str(),
+            "Button" | "Hyperlink" | "Link" | "MenuItem" | "TabItem" | "CheckBox" | "RadioButton" | "ListItem" | "DataItem" | "TreeItem" | "SplitButton" | "Custom" | "Group"
+        );
+        let seen = page.as_ref().is_none_or(|page| e.bounds.y < page.y + page.height as i32 && e.bounds.y + e.bounds.height as i32 > page.y);
+        if !acts || !seen || e.name.trim().is_empty() {
+            continue;
+        }
+        let clean = normalize(&e.name);
+        // What erases, sends or pays is only for who said so.
+        if clean.split(' ').any(|word| GRAVE.iter().any(|root| word.starts_with(root)) && !said.split(' ').any(|other| other == word)) && clean.split(' ').count() < 8 {
+            continue;
+        }
+        let parts: Vec<String> = clean.split(' ').map(crate::places::sound).collect();
+        let place = |word: &String| parts.iter().position(|part| part == word).map(|at| (at, 0)).or_else(|| parts.iter().position(|part| crate::places::akin(word, part)).map(|at| (at, 1)));
+        let Some(places) = words.iter().map(place).collect::<Option<Vec<_>>>() else { continue };
+        let changed = places.iter().map(|(_, changed)| changed).sum::<usize>();
+        let (first, last) = (places.iter().map(|(at, _)| *at).min().unwrap_or(0), places.iter().map(|(at, _)| *at).max().unwrap_or(0));
+        // Together before spread, and a short name before a long one.
+        found.push((changed, (last - first + 1).saturating_sub(words.len()).min(6), parts.len().saturating_sub(words.len()).min(12), index));
+    }
+    found.sort_unstable();
+    let best = *found.first()?;
+    let inside = |a: usize, b: usize| {
+        let (a, b) = (&observation.elements[a].bounds, &observation.elements[b].bounds);
+        a.x >= b.x && a.y >= b.y && a.x + a.width as i32 <= b.x + b.width as i32 && a.y + a.height as i32 <= b.y + b.height as i32
+    };
+    let rival = found.iter().skip(1).find(|other| !inside(other.3, best.3) && !inside(best.3, other.3));
+    rival.is_none_or(|other| (other.0, other.1, other.2) > (best.0, best.1, best.2)).then_some(best.3)
+}
+
+/// "Abra", "traga", "mostre".
+pub fn wants_to_see(text: &str) -> bool {
+    normalize(light(text)).split(' ').any(|word| matches!(word, "abra" | "abre" | "abrir" | "abrindo" | "traga" | "traz" | "trazer" | "trazendo" | "mostre" | "mostra" | "frente"))
+}
+
+/// One act on the screen, that a short question answers.
+pub fn brief(text: &str) -> bool {
+    const ACTS: [&str; 46] = [
+        "clique",
+        "clica",
+        "clicar",
+        "abra",
+        "abre",
+        "abrir",
+        "va",
+        "vai",
+        "entre",
+        "entra",
+        "feche",
+        "fecha",
+        "fechar",
+        "role",
+        "rola",
+        "desca",
+        "desce",
+        "suba",
+        "sobe",
+        "selecione",
+        "seleciona",
+        "marque",
+        "marca",
+        "volte",
+        "volta",
+        "traga",
+        "traz",
+        "aperte",
+        "aperta",
+        "copie",
+        "copia",
+        "cole",
+        "cola",
+        "tire",
+        "tira",
+        "tirado",
+        "tirar",
+        "mude",
+        "muda",
+        "mostre",
+        "avance",
+        "expanda",
+        "separar",
+        "separe",
+        "duplo",
+        "de",
+    ];
+    const LONG: [&str; 24] = [
+        "pesquis", "procur", "planilha", "pdf", "arquivo", "pasta", "resum", "leia", "escrev", "digit", "mensagem", "respo", "print", "regra", "sempre", "email", "descri", "imagem", "audio", "todos",
+        "todas", "depois", "onde", "como",
+    ];
+    let clean = normalize(light(text));
+    let words: Vec<&str> = clean.split(' ').collect();
+    words.len() <= 11 && !text.contains('?') && !text.contains('\n') && ACTS.contains(&words[0]) && !words.iter().any(|word| *word == "e" || LONG.iter().any(|root| word.starts_with(root)))
 }
 
 /// The field that the person names: the whole name, or the only one that has it.
@@ -2351,5 +2489,57 @@ mod tests {
         assert_eq!(pick("word"), Some("Word"));
         assert_eq!(pick("photoshop"), None);
         assert_eq!(pick("o"), None);
+    }
+
+    #[test]
+    fn a_name_that_came_a_little_different_finds_its_control() {
+        let screen = |names: &[&str]| Observation {
+            id: "o".into(),
+            window: ossk_core_types::WindowRef { id: "w".into(), title: "Sistema".into(), process: "sistema.exe".into() },
+            elements: names
+                .iter()
+                .enumerate()
+                .map(|(i, name)| ossk_core_types::AccessibleElement {
+                    id: i.to_string(),
+                    role: "Button".into(),
+                    name: (*name).into(),
+                    bounds: ossk_core_types::Rect { x: 0, y: i as i32 * 30, width: 90, height: 20 },
+                })
+                .collect(),
+            capabilities: vec![],
+        };
+        let o = screen(&[
+            "Base / Particulares",
+            "Caminhão agregado",
+            "A receber 12",
+            "Tirar da conferência",
+            "Excluir cadastro",
+            "3 mensagens não lidas Promoções de livros 22:01 Oferta",
+            "Nota 1",
+            "Nota 2",
+            "Enviar relatório",
+            "Promoções",
+        ]);
+        let at = |name: &str| nearest(&o, name).map(|index| o.elements[index].name.as_str());
+        assert_eq!(at("particulares"), Some("Base / Particulares"));
+        assert_eq!(at("caminho agregado"), Some("Caminhão agregado"));
+        assert_eq!(at("receber"), Some("A receber 12"));
+        assert_eq!(at("nesse grupo promocoes de livros"), Some("3 mensagens não lidas Promoções de livros 22:01 Oferta"));
+        for none in ["nota", "cadastro", "relatorio", "configuracoes", "o", ""] {
+            assert_eq!(at(none), None, "{none}");
+        }
+        assert_eq!(at("excluir cadastro"), Some("Excluir cadastro"));
+    }
+
+    #[test]
+    fn the_name_of_a_program_and_a_small_request() {
+        for (said, name) in [("sistema de gestao", "gestao"), ("de gestao", "gestao"), ("sistema gestao no meu pc", "gestao"), ("programa de vendas para frente", "vendas")] {
+            assert_eq!(software(said).as_deref(), Some(name));
+        }
+        assert_eq!(software("bloco de notas"), None);
+        assert!(brief("Clique no protocolo final 4154") && brief("Vai em Repasses.") && brief("Pode clicar."));
+        for large in ["Procure um notebook mais barato", "Escreva uma resposta para a Ana", "Abra o site e clique em entrar", "Clique em todos", "O que está aberto?", "Abra a planilha de vendas"] {
+            assert!(!brief(large), "{large}");
+        }
     }
 }

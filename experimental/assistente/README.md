@@ -69,7 +69,9 @@ Há três jeitos de ouvir.
 
 ## Quanto vai para a IA
 
-Cada pergunta leva as instruções básicas (6,8 mil letras; eram 15,7 mil), só as instruções do assunto do pedido, e no máximo 90 controles da janela, começando pelos que têm a ver com o pedido. Se um passo falha, a pergunta seguinte leva tudo. Cada pergunta abre uma conversa nova no ChatGPT, preparada enquanto as ações rodam, para não pagar de novo pelas telas anteriores; no Claude, a cada três. Em uma página com 400 controles, o teste `a_question_carries_only_what_the_request_needs` mede 7,5 mil letras no lugar de 28,9 mil.
+Cada pergunta leva as instruções básicas (6,8 mil letras; eram 15,7 mil), só as instruções do assunto do pedido, e no máximo 90 controles da janela, começando pelos que têm a ver com o pedido. Se um passo falha, a pergunta seguinte leva tudo.
+
+Um pedido de um passo só ("clique naquilo", "vai em Repasses") tenta primeiro sem IA: `local::nearest` acha o controle que tem as palavras ditas, mesmo com uma letra trocada, e nunca adivinha um botão que apaga, envia ou paga. Se não achar, vai uma pergunta curta (`plan::BRIEF`, cerca de 3,4 mil letras com até 40 controles); se ela não resolver, vai a completa. Entre as IAs grátis, a que não escrever nada em 4 s perde a vez. Cada pergunta abre uma conversa nova no ChatGPT, preparada enquanto as ações rodam, para não pagar de novo pelas telas anteriores; no Claude, a cada três. Em uma página com 400 controles, o teste `a_question_carries_only_what_the_request_needs` mede 7,5 mil letras no lugar de 28,9 mil.
 
 ## Copiar e colar
 

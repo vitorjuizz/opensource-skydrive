@@ -292,10 +292,17 @@ impl Relay {
             let result = if refused {
                 Err("página de banco ou do governo não vai para IA grátis".into())
             } else {
-                self.list[self.at].follow(prompt, stopped, &mut |text| {
+                // A free one that is slow today gives its place while nothing was written.
+                let others = kind.costs_nothing() && (0..self.list.len()).any(|index| !tried[index] && self.awake(index) && self.list[index].kind.costs_nothing());
+                let patience = Duration::from_millis(if self.aid.0 || self.aid.1.is_some() { 9_000 } else { 4_000 });
+                let wrote = std::cell::Cell::new(false);
+                let late = || others && !wrote.get() && began.elapsed() > patience;
+                let result = self.list[self.at].follow(prompt, &|| stopped() || late(), &mut |text| {
+                    wrote.set(true);
                     acted |= partial(text);
                     acted
-                })
+                });
+                if result.is_err() && late() && !stopped() { Err("demorou".into()) } else { result }
             };
             let error = match result {
                 Ok(answer) => {
@@ -311,7 +318,7 @@ impl Relay {
                     self.asleep[self.at] = Some(Instant::now() + Duration::from_secs(if kind.costs_nothing() { 70 } else { 3_600 }));
                 } else if kind.costs_nothing() && !error.contains("formato") {
                     // A key that is refused, or a service that is down, costs time in each request.
-                    self.asleep[self.at] = Some(Instant::now() + Duration::from_secs(300));
+                    self.asleep[self.at] = Some(Instant::now() + Duration::from_secs(if error == "demorou" { 90 } else { 300 }));
                 }
             }
             // The ones that rest have their turn only when nobody else is left.

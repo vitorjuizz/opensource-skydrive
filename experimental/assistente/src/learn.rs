@@ -107,11 +107,18 @@ fn read(value: &Value) -> Option<Step> {
     })
 }
 
+fn places(steps: &[Step]) -> bool {
+    steps.iter().all(|step| matches!(step, Step::Site(_) | Step::Tab(_) | Step::App(_)))
+}
+
 impl Habits {
     pub fn open(file: &Path) -> Self {
         let value = std::fs::read(file).ok().and_then(|data| seal::open(&data)).and_then(|text| serde_json::from_str::<Value>(&text).ok()).unwrap_or_default();
         let one = |value: &Value| Some((value["pedido"].as_str()?.to_string(), value["passos"].as_array()?.iter().map(read).collect::<Option<Vec<_>>>()?));
-        Self { file: Some(file.into()), list: value.as_array().map(|list| list.iter().filter_map(one).collect()).unwrap_or_default(), ..Self::default() }
+        let list = value.as_array().map(|list| list.iter().filter_map(one).collect::<Vec<_>>()).unwrap_or_default();
+        // A window has one title today and another tomorrow: what was learned that way misled.
+        let list = list.into_iter().filter(|(_, steps)| !steps.iter().any(|step| matches!(step, Step::Window(_)))).collect();
+        Self { file: Some(file.into()), list, ..Self::default() }
     }
 
     fn save(&self) {
@@ -125,7 +132,10 @@ impl Habits {
     /// The person spoke again: what came before was right, unless this is a complaint.
     pub fn next(&mut self, text: &str) {
         let (fresh, used) = (self.fresh.take(), self.used.take());
-        if complains(text) {
+        // Asked again at once: it was not what the person wanted.
+        let clean = normalize(text);
+        let again = fresh.as_ref().is_some_and(|(said, steps)| *said == clean && places(steps)) || used.as_ref().is_some_and(|said| *said == clean && self.moved(said));
+        if complains(text) || again {
             if let Some(used) = used {
                 self.list.retain(|(old, _)| *old != used);
                 self.save();
@@ -139,6 +149,11 @@ impl Habits {
             self.list.drain(..extra);
             self.save();
         }
+    }
+
+    /// Goes to a place, where asking twice makes no sense.
+    fn moved(&self, said: &str) -> bool {
+        self.list.iter().any(|(old, steps)| old == said && places(steps))
     }
 
     pub fn steps(&mut self, text: &str) -> Option<Vec<Step>> {
@@ -177,7 +192,7 @@ mod tests {
     fn learns_what_worked_and_forgets_what_was_wrong() {
         let file = std::env::temp_dir().join(format!("ossk-habitos-{}", std::process::id()));
         let mut habits = Habits::open(&file);
-        let steps = vec![Step::Window("chrome".into()), Step::Click("Button".into(), "Próximo".into(), "chrome.exe".into())];
+        let steps = vec![Step::Tab("aulas".into()), Step::Click("Button".into(), "Próximo".into(), "chrome.exe".into())];
         habits.learned("Próximo slide!", steps.clone());
         assert_eq!(habits.steps("próximo slide"), None, "not before the person goes on");
         habits.next("próximo slide");
@@ -188,6 +203,14 @@ mod tests {
         habits.learned("próximo slide", steps);
         habits.next("você não clicou");
         assert_eq!(habits.steps("próximo slide"), None);
+        // Asked again at once: what was done was not it.
+        habits.learned("abra o painel", vec![Step::Tab("vendas".into())]);
+        habits.next("Abra o painel.");
+        habits.next("clique em ok");
+        assert_eq!(habits.steps("abra o painel"), None);
+        habits.learned("abra o painel", vec![Step::Window("Painel - Google Chrome".into())]);
+        habits.next("clique em ok");
+        assert_eq!(Habits::open(&file).steps("abra o painel"), None, "a title is not kept");
         let _ = std::fs::remove_file(&file);
     }
 

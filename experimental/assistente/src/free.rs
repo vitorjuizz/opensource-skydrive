@@ -16,8 +16,8 @@ struct Service {
     /// An address that only says whether the key is good.
     check: &'static str,
     model: &'static str,
-    /// Has a free limit of its own in the same account.
-    second: Option<&'static str>,
+    /// Each one has a free limit of its own in the same account.
+    others: &'static [&'static str],
     /// The largest question that fits the free minute, in letters.
     most: usize,
 }
@@ -31,7 +31,7 @@ const SERVICES: [Service; 3] = [
         address: "https://api.groq.com/openai/v1/chat/completions",
         check: "https://api.groq.com/openai/v1/models",
         model: "openai/gpt-oss-120b",
-        second: Some("openai/gpt-oss-20b"),
+        others: &["openai/gpt-oss-20b", "qwen/qwen3.8-27b"],
         most: 24_000,
     },
     Service {
@@ -42,7 +42,7 @@ const SERVICES: [Service; 3] = [
         address: "https://api.mistral.ai/v1/chat/completions",
         check: "https://api.mistral.ai/v1/models",
         model: "mistral-small-latest",
-        second: None,
+        others: &[],
         most: 200_000,
     },
     Service {
@@ -53,7 +53,7 @@ const SERVICES: [Service; 3] = [
         address: "https://openrouter.ai/api/v1/chat/completions",
         check: "https://openrouter.ai/api/v1/key",
         model: "openrouter/free",
-        second: None,
+        others: &[],
         most: 200_000,
     },
 ];
@@ -133,11 +133,33 @@ fn piece(line: &str) -> Option<Value> {
 }
 
 pub fn ask(kind: Kind, curl: &Path, folder: &Path, picture: bool, prompt: &str, stopped: &dyn Fn() -> bool, partial: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
-    let models = service(kind).ok_or("serviço desconhecido")?;
-    let first = with_model(kind, models.model, curl, folder, picture, prompt, stopped, partial);
-    match models.second {
-        Some(second) if first.as_ref().is_err_and(|error| error.contains("limite")) => with_model(kind, second, curl, folder, picture, prompt, stopped, partial),
-        _ => first,
+    let service = service(kind).ok_or("serviço desconhecido")?;
+    let models: Vec<&'static str> = std::iter::once(service.model).chain(service.others.iter().copied()).collect();
+    let all = models.iter().all(|model| resting(model));
+    let mut last = String::new();
+    for model in models.into_iter().filter(|model| all || !resting(model)) {
+        match with_model(kind, model, curl, folder, picture, prompt, stopped, partial) {
+            Err(error) if error.contains("limite") => {
+                rest(model, 30);
+                last = error;
+            }
+            other => return other,
+        }
+    }
+    Err(last)
+}
+
+/// Models whose free minute ended, and until when: asking them again only takes time.
+static RESTING: std::sync::Mutex<Vec<(&str, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn resting(model: &str) -> bool {
+    RESTING.lock().is_ok_and(|list| list.iter().any(|(name, until)| *name == model && std::time::Instant::now() < *until))
+}
+
+pub(crate) fn rest(model: &'static str, seconds: u64) {
+    if let Ok(mut list) = RESTING.lock() {
+        list.retain(|(name, _)| *name != model);
+        list.push((model, std::time::Instant::now() + Duration::from_secs(seconds)));
     }
 }
 
@@ -148,7 +170,7 @@ fn with_model(kind: Kind, model: &str, curl: &Path, folder: &Path, picture: bool
     if picture {
         return Err(format!("o {name} grátis não vê imagens"));
     }
-    if plan::SYSTEM.len() + prompt.len() > service.most {
+    if plan::system(prompt).len() + prompt.len() > service.most {
         return Err(format!("essa tela é grande demais para o {name} grátis"));
     }
     let key = std::fs::read(folder.join(service.file)).ok().and_then(|data| seal::open(&data)).ok_or(format!("não achei a chave do {name}"))?;
@@ -158,11 +180,14 @@ fn with_model(kind: Kind, model: &str, curl: &Path, folder: &Path, picture: bool
         "stream": true,
         "temperature": 0.2,
         "response_format": {"type": "json_object"},
-        "messages": [{"role": "system", "content": plan::SYSTEM}, {"role": "user", "content": prompt}],
+        "messages": [{"role": "system", "content": plan::system(prompt)}, {"role": "user", "content": prompt}],
     });
     if model.contains("gpt-oss") {
         // Thinks little before the first word, and spends less of the minute.
         body["reasoning_effort"] = "low".into();
+    } else if model.starts_with("qwen/") {
+        body["reasoning_effort"] = "none".into();
+        body["reasoning_format"] = "hidden".into();
     }
     let mut command = brain::command(curl, folder);
     command.args(["-K", "-"]);
@@ -248,7 +273,7 @@ mod tests {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
         std::thread::spawn(move || {
-            for turn in 0..3 {
+            for turn in 0..4 {
                 let (stream, _) = server.accept().unwrap();
                 let mut input = BufReader::new(stream);
                 let mut size = 0;

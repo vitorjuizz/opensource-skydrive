@@ -13,13 +13,6 @@ const LIMIT: Duration = Duration::from_secs(65);
 const FAST: [&str; 3] = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"];
 const HARD: [&str; 3] = ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"];
 
-/// Models whose free minute ended, and until when: asking them again only takes time.
-static RESTING: std::sync::Mutex<Vec<(&str, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
-
-fn resting(model: &str) -> bool {
-    RESTING.lock().is_ok_and(|list| list.iter().any(|(name, until)| *name == model && std::time::Instant::now() < *until))
-}
-
 fn file(folder: &Path) -> PathBuf {
     folder.join("gemini.dat")
 }
@@ -88,11 +81,11 @@ pub fn ask(curl: &Path, folder: &Path, hard: bool, picture: Option<&Path>, promp
     let schema = serde_json::from_str(&plan::schema()).map_err(|_| "formato inválido")?;
     let key = std::fs::read(file(folder)).ok().and_then(|data| seal::open(&data)).ok_or("não achei a chave do Gemini")?;
     let address = std::env::var("OSSK_GEMINI_TESTE").ok().filter(|address| cfg!(debug_assertions) && address.starts_with("http://127.0.0.1:")).unwrap_or(ADDRESS.into());
-    let mut asked = body(plan::SYSTEM, prompt, Some(&schema), picture);
+    let mut asked = body(plan::system(prompt), prompt, Some(&schema), picture);
     let mut last = String::new();
     let models = if hard { HARD } else { FAST };
-    let all = models.iter().all(|model| resting(model));
-    for model in models.into_iter().filter(|model| all || !resting(model)) {
+    let all = models.iter().all(|model| crate::free::resting(model));
+    for model in models.into_iter().filter(|model| all || !crate::free::resting(model)) {
         // The larger ones think for seconds before the first word.
         if asked["generationConfig"].is_object() {
             asked["generationConfig"]["thinkingConfig"] = if model.contains("lite") { Value::Null } else { json!({"thinkingLevel": "low"}) };
@@ -126,13 +119,12 @@ pub fn ask(curl: &Path, folder: &Path, hard: bool, picture: Option<&Path>, promp
         match answer(&text) {
             Ok(said) => return Ok(said),
             Err(error) => {
-                if let (true, Ok(mut list)) = (error.contains("limite"), RESTING.lock()) {
-                    list.retain(|(name, _)| *name != model);
-                    list.push((model, std::time::Instant::now() + Duration::from_secs(60)));
+                if error.contains("limite") {
+                    crate::free::rest(model, 60);
                 }
                 if error.contains("formato") {
                     // The instructions already tell the format.
-                    asked = body(plan::SYSTEM, prompt, None, picture);
+                    asked = body(plan::system(prompt), prompt, None, picture);
                 }
                 last = error;
             }

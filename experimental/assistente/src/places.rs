@@ -122,6 +122,38 @@ fn near(a: &str, b: &str) -> bool {
     a.len() - start - end <= 1 && b.len() - start - end <= 1
 }
 
+/// The installed program with this name, and not a page that has it in the title.
+pub fn find_program(name: &str, windows: &[Window]) -> Option<Window> {
+    let of = |window: &&Window| {
+        let known = PROGRAMS.iter().any(|(file, called)| *file == window.process.to_lowercase() && sound(name) == sound(called));
+        !crate::guard::BROWSERS.contains(&window.process.to_lowercase().as_str()) && (known || fits(name, window.process.trim_end_matches(".exe").trim_end_matches(".EXE")) > 1)
+    };
+    windows.iter().filter(of).min_by_key(|window| (window.minimized, window.covered)).cloned()
+}
+
+/// Two words that the voice, or the person, may have changed: "caminho" and "caminhão",
+/// "tirado" and "tirar".
+pub fn akin(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let size = a.len().min(b.len());
+    if size < 5 || a.len().abs_diff(b.len()) > 2 || a[0] != b[0] {
+        return false;
+    }
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut corner = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let next = (corner + usize::from(x != y)).min(row[j] + 1).min(row[j + 1] + 1);
+            corner = std::mem::replace(&mut row[j + 1], next);
+        }
+    }
+    row[b.len()] <= if size >= 7 { 2 } else { 1 }
+}
+
 /// Whether every word that was said is in the title, or begins one of its words.
 pub fn resembles(wanted: &str, title: &str) -> bool {
     let (wanted, title) = (sound(wanted), sound(title));

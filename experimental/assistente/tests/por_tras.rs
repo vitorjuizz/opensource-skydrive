@@ -416,12 +416,16 @@ fn closes_the_tab_and_not_the_window() {
 fn looks_at_the_window_instead_of_giving_up() {
     let mut room = Room { eyes: true, ..room() };
     let mut person = Someone { answers: vec![Answer::Once], ..Someone::default() };
-    let answers = vec![r#"{"fala":"Não consigo identificar a casinha.","acoes":[],"fim":true}"#, r#"{"fala":"","acoes":[{"tipo":"clicar","alvo":"@650,390"}],"fim":true}"#];
+    let answers = vec![
+        r#"{"fala":"","acoes":[],"fim":false}"#,
+        r#"{"fala":"Não consigo identificar a casinha.","acoes":[],"fim":true}"#,
+        r#"{"fala":"","acoes":[{"tipo":"clicar","alvo":"@650,390"}],"fim":true}"#,
+    ];
     let mut mind = Script(answers, vec![]);
     let stop = StopSignal::default();
     Task::new(&mut room, &mut person, &stop, 0, false).run("abra o protocolo que apareceu na busca", Some(&mut mind));
-    assert_eq!(mind.1.len(), 2);
-    assert!(!mind.1[0].contains(" @") && mind.1[1].contains("700x400") && mind.1[1].contains(" @"), "{}", mind.1[1]);
+    assert_eq!(mind.1.len(), 3);
+    assert!(!mind.1[1].contains(" @") && mind.1[2].contains("700x400") && mind.1[2].contains(" @"), "{}", mind.1[2]);
     assert!(!person.said.iter().any(|said| said.contains("casinha")), "it does not give up aloud");
     assert_eq!(room.log.len(), 1, "one click, on the place: {:?}", room.log);
 }
@@ -652,4 +656,25 @@ fn a_message_waits_for_the_word_that_sends_it() {
     assert_eq!((task.calls, task.draft.is_none()), (0, true));
     assert_eq!(room.log.iter().filter(|line| line.contains("enter")).count(), 1, "{:?}", room.log);
     assert_eq!(person.said.last().map(String::as_str), Some("Enviei."));
+}
+
+#[test]
+fn a_program_is_not_the_page_with_the_same_name() {
+    let (mut room, mut person) = (room(), Someone::default());
+    room.windows = vec![window(2, "chrome.exe", "Loja · Gestão - Google Chrome", Some("Default")), window(7, "Gestao Azul.exe", "Visão Geral | Gestão", None)];
+    for said in ["Abra o sistema gestão.", "Traga o programa de gestão para frente.", "Abra o sistema de gestão no meu PC."] {
+        room.log.clear();
+        ask(&mut room, &mut person, said, None);
+        assert_eq!(room.log, ["FRENTE Visão"], "{said}");
+    }
+}
+
+#[test]
+fn a_short_question_that_is_not_enough_becomes_the_whole_one() {
+    let (mut room, mut person) = (room(), Someone::default());
+    let (stop, mut mind) = (StopSignal::default(), Script(vec![r#"{"fala":"","acoes":[],"fim":false}"#, r#"{"fala":"","acoes":[{"tipo":"clicar","alvo":"e4"}],"fim":true}"#], vec![]));
+    let mut task = Task::new(&mut room, &mut person, &stop, 0, false);
+    task.run("clique naquilo que eu falei", Some(&mut mind));
+    assert!(task.calls >= 2);
+    assert!(mind.1[0].starts_with("{\"antes\"") && mind.1[0].len() < 1_500 && !mind.1[1].starts_with("{\"antes\""));
 }

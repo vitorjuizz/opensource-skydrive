@@ -756,7 +756,7 @@ pub fn plain(text: &str) -> Option<String> {
         | "atualize"
         | "atualiza" => Some("recarregue"),
         "role" | "role a tela" | "rola a tela" | "role um pouco" | "rola um pouco" | "role mais" | "role mais um pouco" | "desca a tela" | "desce a tela" | "desca mais" | "desce mais"
-        | "desca um pouco" | "desce um pouco" | "mais para baixo" => Some("role para baixo"),
+        | "desca um pouco" | "desce um pouco" | "mais para baixo" | "rod para baixo" | "rode para baixo" | "roda para baixo" | "hole para baixo" => Some("role para baixo"),
         "suba a tela" | "sobe a tela" | "suba mais" | "sobe mais" | "suba um pouco" | "sobe um pouco" | "mais para cima" => Some("role para cima"),
         "modo de rolagem" | "modo rolagem" => Some("modo de leitura"),
         text if now.len() <= 7 && now.last().is_some_and(|word| matches!(word.as_str(), "cookies" | "cookie")) => ["aceite", "aceita", "aceitar"]
@@ -1000,6 +1000,7 @@ mod tests {
             ("Abre uma aba no Chrome", "nova aba"),
             ("Atualize essa aba", "recarregue"),
             ("Role a tela", "role para baixo"),
+            ("Rod para baixo.", "role para baixo"),
             ("Abra um site da UOL.", "abra o site da UOL"),
             ("Abre uma aba...", "nova aba"),
             ("Aceite esse gerenciamento de cookies", "aceite os cookies"),

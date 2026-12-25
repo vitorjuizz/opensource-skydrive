@@ -64,7 +64,7 @@ Section
   CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\assistente.exe"
   CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\assistente.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "${NAME} (experimental)"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "1.4.1"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "1.5.0"
   WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\assistente.exe"
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\desinstalar.exe"'

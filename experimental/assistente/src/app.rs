@@ -1926,6 +1926,8 @@ fn give_up_waiting() {
 }
 
 /// A request of the voice, from the moment the voice ended.
+const GO_ON: &str = "Continue, de onde parou, este pedido: ";
+
 fn begin(text: &str, busy: bool) {
     let long = with(|state| {
         state.by_phone = false;
@@ -1939,6 +1941,11 @@ fn begin(text: &str, busy: bool) {
     if route(text) {
         return;
     }
+    // Nothing is being read: it is the last request that goes on.
+    let last = with(|state| state.last.clone()).unwrap_or_default();
+    let again = !busy && !last.is_empty() && matches!(local::request(text).map(|request| request.command), Some(Command::Read(Reading::Resume)));
+    let whole = format!("{GO_ON}{}", last.trim_start_matches(GO_ON));
+    let text = if again { whole.as_str() } else { text };
     if busy { add_news(text.into()) } else { submit(text.into(), true, voice::ended()) }
 }
 

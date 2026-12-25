@@ -680,6 +680,13 @@ impl<'a> Task<'a> {
             if request.command == Command::Stop {
                 return self.person.say("Parado.");
             }
+            // Nothing else came to the front since the last request: the work goes on where
+            // it was, and not in the window that only has the keyboard.
+            let here = matches!(request.command, Command::Scroll { .. } | Command::Key(_) | Command::Click(_) | Command::Write { .. } | Command::Paste(_));
+            if here && self.target.is_none() && request.target.is_none() && self.same_front && self.desktop.shares() {
+                let windows = self.desktop.windows();
+                self.target = self.earlier.clone().filter(|earlier| windows.iter().any(|w| w.handle == earlier.handle && !w.minimized));
+            }
             match self.run_local(&request, false) {
                 Local::Done(answer) | Local::Refused(answer) => return self.person.say(&answer),
                 Local::Quiet => return,
@@ -787,7 +794,8 @@ impl<'a> Task<'a> {
             }
             Action::OpenSite(address) => Habit::Site(address.clone()),
             Action::Tab(name) => Habit::Tab(name.clone()),
-            Action::SwitchWindow(name) => Habit::Window(name.clone()),
+            // Which window it was depends on the day.
+            Action::SwitchWindow(_) => return None,
             Action::OpenApp(name) => Habit::App(name.clone()),
             Action::Key(keys) if !keys.contains("enter") => Habit::Key(keys.clone()),
             Action::Scroll { down, amount } => Habit::Scroll(*down, *amount),
@@ -1069,6 +1077,17 @@ impl<'a> Task<'a> {
         Ok(if self.settle_open() || self.behind { format!("Abri {}.", profile.name) } else { format!("Abri {} sem tirar seu foco. Para ver, diga \"mostre {}\".", profile.name, profile.name) })
     }
 
+    /// In front of the person, and the place of the work from now on.
+    fn show(&mut self, window: &Window) -> Result<Local, Local> {
+        self.target = Some(window.clone());
+        if !self.behind {
+            self.arrange(format!("Trazer para a frente \"{}\"", guard::clean(&window.title)), |desktop| desktop.bring(window))?;
+        }
+        self.did.push(format!("feito: Trazer \"{}\" para a frente", guard::clean(&window.title)));
+        self.worked = Some(window.clone());
+        Ok(Local::Done("Pronto.".into()))
+    }
+
     /// `patient` waits for a control that the last step is still loading.
     fn run_local(&mut self, request: &Request, patient: bool) -> Local {
         match self.try_local(request, patient) {
@@ -1092,6 +1111,25 @@ impl<'a> Task<'a> {
         match &request.command {
             Command::Stop => Ok(Local::Refused("Parado.".into())),
             Command::Open(name) => {
+                let short = local::software(name);
+                // "Programa" is what is installed, and not a page with that name in the title.
+                if let Some(short) = short.as_ref().filter(|_| !self.desktop.knows_app(name)) {
+                    if let Some(window) = places::find_program(short, &self.desktop.windows()) {
+                        return self.show(&window);
+                    }
+                    if self.desktop.knows_app(short) {
+                        return self.try_local(&Request { command: Command::Open(short.clone()), ..request.clone() }, patient);
+                    }
+                }
+                // "Abra o WhatsApp no programa de gestão": something inside that window.
+                if let Some((what, place)) = name.rsplit_once(" no ").or_else(|| name.rsplit_once(" na ")).filter(|_| !self.desktop.knows_app(name)) {
+                    let windows = self.desktop.windows();
+                    let place = local::software(place).unwrap_or(place.into());
+                    if let Some(window) = places::find_program(&place, &windows) {
+                        self.show(&window)?;
+                        return self.try_local(&Request { command: Command::Click(what.into()), ..request.clone() }, patient);
+                    }
+                }
                 if !self.desktop.knows_app(name) {
                     let profiles = self.desktop.profiles();
                     if places::find_profile(name, &profiles) != Found::None {
@@ -1120,6 +1158,14 @@ impl<'a> Task<'a> {
             }
             Command::OpenProfile(name) => self.open_profile(name, request, None).map(Local::Done),
             Command::Show(name) => {
+                if let Some(short) = local::software(name) {
+                    if let Some(window) = places::find_program(&short, &self.desktop.windows()) {
+                        return self.show(&window);
+                    }
+                    if self.desktop.knows_app(&short) {
+                        return self.try_local(&Request { command: Command::Open(short), ..request.clone() }, patient);
+                    }
+                }
                 // A name that is nothing here is a lesson for the model: "mostre o filtro".
                 let window = match self.window(name, request) {
                     Err(Local::Refused(text)) if text.starts_with("Não achei nenhuma") => return Ok(Local::Model),
@@ -1463,7 +1509,7 @@ impl<'a> Task<'a> {
                 let result = self.step(&Action::Scroll { down: *down, amount: *amount }, observation.as_ref());
                 Ok(self.local(result))
             }
-            Command::Click(name) => self.on_control(patient, |o| local::find(o, name), |target| Action::Click { target, double: false }),
+            Command::Click(name) => self.on_control(patient, |o| local::find(o, name).or_else(|| local::nearest(o, name)), |target| Action::Click { target, double: false }),
             Command::Paste(field) => self.on_control(
                 patient,
                 |o| match field {
@@ -1516,6 +1562,9 @@ impl<'a> Task<'a> {
             return Some(window);
         }
         let mut list: Vec<Window> = self.desktop.windows().into_iter().filter(is).collect();
+        if let Some(window) = self.earlier.as_ref().and_then(|earlier| list.iter().find(|w| w.handle == earlier.handle)) {
+            return Some(window.clone());
+        }
         list.sort_by_key(|w| (w.minimized, w.covered));
         list.into_iter().next()
     }
@@ -1557,7 +1606,10 @@ impl<'a> Task<'a> {
         // The line of the list begins with the name, and then come the hour and the text.
         let wanted = places::sound(name);
         let begins = |e: &ossk_core_types::AccessibleElement| {
-            let line = places::sound(&e.name);
+            let name = guard::clean(&e.name);
+            // "2 mensagens não lidas Mel 🐝 segunda-feira": the count comes before the name.
+            let name = name.split_once("não lidas ").or(name.split_once("não lida ")).filter(|(before, _)| before.chars().count() < 45).map_or(name.as_str(), |(_, rest)| rest);
+            let line = places::sound(name);
             LINES.contains(&e.role.as_str()) && (line == wanted || line.starts_with(&format!("{wanted} ")))
         };
         let list: Vec<usize> = observation.elements.iter().enumerate().filter(|(_, e)| begins(e)).map(|(index, _)| index).collect();
@@ -1567,7 +1619,8 @@ impl<'a> Task<'a> {
                 Some(index) => index,
                 None => return Ok(Local::Model),
             },
-            _ => return Ok(Local::Model),
+            // The same line, and what is inside it.
+            [first, ..] => first,
         };
         match self.step(&Action::Click { target: format!("e{}", index + 1), double: false }, Some(&observation)) {
             Outcome::Done | Outcome::Changed => {
@@ -1632,6 +1685,8 @@ impl<'a> Task<'a> {
         let mut again = false;
         let mut doubted = false;
         let mut asked_text = local::about_document(&text);
+        // One act on what is seen: a question of a few words, to answer in less than a second.
+        let mut brief = !run.hard && !asked_text && self.did.is_empty() && local::brief(&text);
         for turn in 0..MAX_TURNS {
             self.rest();
             if self.stopped() {
@@ -1731,7 +1786,9 @@ impl<'a> Task<'a> {
             self.calls += 1;
             let (stop, started, waiting) = (self.stop, self.started, Instant::now());
             // More goes when the first try did not work.
-            self.around.wide = run.hard || errors > 0;
+            self.around.wide = (run.hard && turn > 0) || errors > 0;
+            self.around.brief = std::mem::take(&mut brief) && observation.is_some() && self.around.picture.is_none();
+            let short = self.around.brief;
             let prompt = plan::prompt(&text, &self.around, &run.history, observation.as_ref(), &note);
             let elements = format!("{:?}", observation.as_ref().map(|o| &o.elements));
             run.observation = observation;
@@ -1761,6 +1818,11 @@ impl<'a> Task<'a> {
             }
             if matches!(flow, Flow::End) {
                 return;
+            }
+            // The short question was not enough: the whole one, and nothing was lost but a moment.
+            if short && begun.is_empty() && !self.stopped() && !answer.as_ref().is_ok_and(|answer| plan::parse(answer).is_ok_and(|plan| !plan.actions.is_empty())) {
+                run.observation = None;
+                continue;
             }
             // The person went on speaking: the rest of the sentence may change everything.
             let until = Instant::now() + Duration::from_secs(6);
@@ -2046,7 +2108,12 @@ impl<'a> Task<'a> {
             }
             _ => None,
         };
-        let action = aimed.as_ref().unwrap_or(action);
+        // "Abra", "traga": who asks wants to see it.
+        let shown = match action {
+            Action::SwitchWindow(name) if local::wants_to_see(text) => Some(Action::Bring(name.clone())),
+            _ => None,
+        };
+        let action = shown.as_ref().or(aimed.as_ref()).unwrap_or(action);
         let element = self.element(action, run.observation.as_ref());
         if let (Action::Type { .. } | Action::Paste { .. }, Some(index)) = (action, element) {
             let field = run.observation.as_ref().map(|o| o.elements[index].name.clone()).unwrap_or_default();
@@ -2063,7 +2130,8 @@ impl<'a> Task<'a> {
             _ => {}
         }
         let what = guard::describe(action, element.and_then(|i| run.observation.as_ref().map(|o| &o.elements[i])), None);
-        match self.step(action, run.observation.as_ref()) {
+        let link = self.link(action, run.observation.as_ref());
+        match self.step(link.as_ref().unwrap_or(action), run.observation.as_ref()) {
             Outcome::Done => run.history.push(format!("feito: {what}")),
             Outcome::Changed => {
                 run.history.push(format!("feito: {what}"));
@@ -2381,6 +2449,18 @@ impl<'a> Task<'a> {
             }
             Err(error) => Outcome::Failed(error),
         }
+    }
+
+    /// A link that is text in the window of a program does not always open with a click:
+    /// its address does.
+    fn link(&self, action: &Action, observation: Option<&Observation>) -> Option<Action> {
+        let Action::Click { .. } = action else { return None };
+        let o = observation?;
+        if guard::BROWSERS.contains(&o.window.process.to_lowercase().as_str()) {
+            return None;
+        }
+        let name = o.elements.get(self.element(action, observation)?)?.name.trim().to_string();
+        guard::is_link(&name).then_some(Action::OpenSite(name))
     }
 
     fn released(&mut self, scope: Option<&Scope>) -> bool {
