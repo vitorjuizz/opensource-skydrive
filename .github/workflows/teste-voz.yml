@@ -1,0 +1,14 @@
+name: teste voz
+on: { push: { branches: [claude/teste-voz] } }
+permissions: { contents: read }
+jobs:
+  voz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          pip install vosk
+          curl -fsSL -o m.zip https://huggingface.co/rhasspy/vosk-models/resolve/main/pt/vosk-model-small-pt-0.3.zip
+          echo "6e1ce909032e1afa7a88e68a3d628ecafff302bdf195befab308826c395e93b7  m.zip" | sha256sum -c
+          unzip -q m.zip; ls -laR vosk-model-small-pt-0.3 | head -40; cat vosk-model-small-pt-0.3/README* || true
+          python tmpvoz/t.py
