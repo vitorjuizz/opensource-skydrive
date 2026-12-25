@@ -40,6 +40,17 @@ def cli(exe,model,extra):
 
 words='renan vértice caminhão agregado particulares repasses the news'
 base=open('tmpvoz/comandos.txt').read()+'='+words+'\n'; open('lista.txt','w').write(base)
-for a,b in ((0,0),(2,1),(4,2),(6,2),(6,4),(9,3)):
-    os.environ.update(OSSK_LISTA='lista.txt',OSSK_INICIO=str(a),OSSK_PALAVRA=str(b))
-    run(f'q4_k inicio {a} palavra {b}',cli('b/bin/parakeet-cli','ggml-parakeet-tdt-0.6b-v3-q4_k.bin',[]))
+
+os.environ.update(OSSK_LISTA='lista.txt',OSSK_INICIO='2',OSSK_PALAVRA='1.5',OSSK_MARGEM='0.001')
+rows=[]
+for l,t,f in items:
+    p=subprocess.run(['b/bin/parakeet-cli','-m','ggml-parakeet-tdt-0.6b-v3-q4_k.bin','-f',f,'-t','3'],capture_output=True,text=True)
+    o=[x for x in p.stderr.splitlines() if x.startswith('OSSK')]
+    if not o: print('--',l,t,'sem segunda leitura:',p.stdout.strip()); rows.append((l,t,1e9,0,p.stdout,'')); continue
+    h,free,cmd,_=o[0].split('|'); _,lost,whole=h.split(); rows.append((l,t,float(lost),int(whole),free,cmd))
+    print(f'>> {l} {lost:>6} {whole} [{t}] livre:{free} comando:{cmd}')
+for m in (0,2,4,6,8,10,12,15,20):
+    r={}
+    for l,t,lost,whole,free,cmd in rows:
+        e,n=wer(t,cmd if whole and lost<=m else free); x=r.setdefault(l,[0,0,0,0]); x[0]+=e;x[1]+=n;x[2]+=e==0;x[3]+=1
+    print('## margem',m,{k:f'WER {v[0]/v[1]:.1%} exatas {v[2]}/{v[3]}' for k,v in r.items()})
