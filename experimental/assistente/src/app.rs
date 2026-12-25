@@ -861,7 +861,7 @@ fn offer_free(folder: &Path, mut off: Vec<Kind>) -> Vec<Kind> {
         Nesta versão elas podem responder primeiro e entender a sua voz. O ChatGPT e o Claude ficam para quando elas não derem conta, e gastam bem menos.\n\n\
         • O som do microfone vai para o Groq e, se o limite dele acabar, para o Gemini (Google).\n\
         • Os textos da tela e os seus pedidos vão para a IA que responder. Serviço grátis pode guardar o que recebe. Página de banco ou do governo não vai.\n\
-        • Nada disso é cobrado.\n\n\
+        • Com chave grátis, sem cartão cadastrado no site, nada é cobrado.\n\n\
         Ligar as IAs grátis?"
     );
     if message(None, &text, MB_YESNO | MB_ICONQUESTION) == IDYES {

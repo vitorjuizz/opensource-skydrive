@@ -99,8 +99,8 @@ AJUSTE DO SEU JEITO, FALANDO
 - Nome: "seu nome agora é Max", ou em Ajustes.
 - Chamar pelo nome: "só responda quando eu chamar". Depois: "Max, abra o UOL". Ele continua
   ouvindo por 12 segundos, sem repetir o nome. Para voltar: "ouça sempre".
-  Com "Voz pelo ChatGPT" ligada, o som vai para a OpenAI mesmo enquanto ele espera o nome.
-  Desligue para o som ficar neste PC.
+  Com a voz grátis ou a do ChatGPT, o som sai deste PC mesmo enquanto ele espera o nome.
+  Para o som ficar aqui, desligue "Voz pelo ChatGPT" e pause o Groq e o Gemini.
 - Apelido: "quando eu falar próximo é próximo slide".
 - Seus dados para formulários: "guarde meu telefone: 77 90000-0000". A IA não vê o valor.
 - Horários: "todo dia às 8h rode a rotina bom dia", "daqui a 10 minutos me lembre de ligar",
@@ -151,9 +151,11 @@ O QUE ELE NÃO FAZ
   desenhos e alguns programas não informam nada.
 
 PRIVACIDADE
+- Com chave do Groq ou do Gemini, o som de cada frase vai para eles, inclusive a voz de quem
+  estiver por perto. Serviço grátis pode guardar o que recebe. Não gasta o ChatGPT nem o Claude.
 - Com "Voz pelo ChatGPT" ligada, o som do microfone vai para a OpenAI enquanto o botão está
   laranja, inclusive a voz de quem estiver por perto, e gasta o limite de voz do seu plano.
-- Com ela desligada nos Ajustes, o som vira texto neste computador e não é gravado.
+- Com ela desligada e sem o Groq e o Gemini, o som vira texto neste computador e não é gravado.
 - Pedido que precisa de IA vai em texto para o plano escolhido. Os outros ficam no computador.
 - Os textos de uma janela só vão para o Claude ou para o ChatGPT quando o pedido precisa de IA
   e depois que você permite para aquele programa. Com "Permitir tudo", isso inclui página de banco.

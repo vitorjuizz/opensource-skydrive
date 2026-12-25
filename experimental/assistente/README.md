@@ -54,9 +54,11 @@ Clique, texto e rolagem usam a acessibilidade do Windows (UI Automation: `Invoke
 
 ## Microfone sempre ligado
 
-Há dois jeitos de ouvir.
+Há três jeitos de ouvir.
 
-**Voz pelo ChatGPT** (padrão quando o Codex está instalado): o som vai para a OpenAI por uma chamada WebRTC que o próprio Codex abre (`codex app-server`, `thread/realtime/start`, interface experimental), com o login do plano. As palavras voltam enquanto a pessoa fala. A chamada fecha depois de 2,5 minutos sem fala e reabre na próxima. O Codex exige uma conversa por trás dela: fica sem ferramentas, em sandbox de leitura, e qualquer turno que a voz iniciar sozinha é interrompido. Se a chamada falhar, o programa avisa e passa para a voz local.
+**Voz grátis** (`src/cloud.rs`, padrão com chave do Groq ou do Gemini): na primeira pausa de 0,3 s, o som daquela frase vai para o Whisper do Groq; quando o limite de um modelo acaba, passa para o outro modelo do Groq, depois para o Gemini e por fim para o modelo deste computador, que só é aberto nesse caso. A conexão fica aberta entre as frases (WinHTTP). Um comando completo é entregue com 0,4 s de silêncio e uma frase terminada com 0,6 s, em vez de 0,8 s. Não gasta o limite do ChatGPT nem do Claude. O plano grátis do Groq aceita 100 áudios por dia em cada modelo (conferido em 24/12/2026).
+
+**Voz pelo ChatGPT** (só para quem ligar, porque gasta o mesmo limite do Codex): o som vai para a OpenAI por uma chamada WebRTC que o próprio Codex abre (`codex app-server`, `thread/realtime/start`, interface experimental), com o login do plano. As palavras voltam enquanto a pessoa fala. A chamada fecha depois de 2,5 minutos sem fala e reabre na próxima. O Codex exige uma conversa por trás dela: fica sem ferramentas, em sandbox de leitura, e qualquer turno que a voz iniciar sozinha é interrompido. Se a chamada falhar, o programa avisa e passa para a voz local.
 
 **Voz neste computador**: dois modelos, um leve para o texto ao vivo e um melhor para a frase final, ficam carregados em `ouvido.exe`, processo local sem rede. O texto aparece na barra enquanto a pessoa fala, e a frase vai para o modelo do plano depois de 0,8 s de silêncio. Falar durante uma tarefa muda o pedido em andamento.
 
@@ -64,6 +66,10 @@ Há dois jeitos de ouvir.
 - O som não é gravado. O texto entendido vai para o provedor, inclusive conversa por perto e som de vídeo. A primeira ligação explica isso e pede confirmação.
 - Frase que não é pedido para o computador deve ser ignorada. Quem decide é o modelo, então pode errar; as barreiras acima continuam.
 - Por voz dá para negar um cartão e parar. Permitir, nunca.
+
+## Quanto vai para a IA
+
+Cada pergunta leva as instruções básicas (6,8 mil letras; eram 15,7 mil), só as instruções do assunto do pedido, e no máximo 90 controles da janela, começando pelos que têm a ver com o pedido. Se um passo falha, a pergunta seguinte leva tudo. Cada pergunta abre uma conversa nova no ChatGPT, preparada enquanto as ações rodam, para não pagar de novo pelas telas anteriores; no Claude, a cada três. Em uma página com 400 controles, o teste `a_question_carries_only_what_the_request_needs` mede 7,5 mil letras no lugar de 28,9 mil.
 
 ## Copiar e colar
 
