@@ -309,6 +309,9 @@ impl Relay {
                 if error.contains("limite") || error.contains("limit") {
                     // The free ones count by the minute, the plans by the hour.
                     self.asleep[self.at] = Some(Instant::now() + Duration::from_secs(if kind.costs_nothing() { 70 } else { 3_600 }));
+                } else if kind.costs_nothing() && !error.contains("formato") {
+                    // A key that is refused, or a service that is down, costs time in each request.
+                    self.asleep[self.at] = Some(Instant::now() + Duration::from_secs(300));
                 }
             }
             // The ones that rest have their turn only when nobody else is left.

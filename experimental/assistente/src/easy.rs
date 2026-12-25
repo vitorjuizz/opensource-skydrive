@@ -1000,7 +1000,7 @@ mod tests {
             ("Abre uma aba no Chrome", "nova aba"),
             ("Atualize essa aba", "recarregue"),
             ("Role a tela", "role para baixo"),
-            ("Abra um site da UOL.", "abra o UOL"),
+            ("Abra um site da UOL.", "abra o site da UOL"),
             ("Abre uma aba...", "nova aba"),
             ("Aceite esse gerenciamento de cookies", "aceite os cookies"),
             ("Clique em Salvar nessa tela", "clique em Salvar"),
