@@ -10,9 +10,9 @@ jobs:
           sudo apt-get install -yq sox > /dev/null; pip install -q piper-tts
           lscpu | grep Model
           git clone -q --depth 1 -b v1.9.2 https://github.com/ggml-org/whisper.cpp w0
-          cmake -S w0 -B b -DCMAKE_BUILD_TYPE=Release > /dev/null && cmake --build b -j4 --target parakeet-cli whisper-cli > /dev/null
-          for q in q8_0 q4_k; do curl -fsSLO https://huggingface.co/ggml-org/parakeet-GGUF/resolve/main/ggml-parakeet-tdt-0.6b-v3-$q.bin; done
-          curl -fsSLO https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin
+          python3 tmpvoz/preferir.py w0
+          cmake -S w0 -B b -DCMAKE_BUILD_TYPE=Release > /dev/null && cmake --build b -j4 --target parakeet-cli > /dev/null
+          for q in q4_k; do curl -fsSLO https://huggingface.co/ggml-org/parakeet-GGUF/resolve/main/ggml-parakeet-tdt-0.6b-v3-$q.bin; done
           V=https://huggingface.co/rhasspy/piper-voices/resolve/main
           for x in pt/pt_BR/faber/medium/pt_BR-faber-medium pt/pt_BR/cadu/medium/pt_BR-cadu-medium en/en_US/ryan/medium/en_US-ryan-medium; do curl -fsSLO $V/$x.onnx; curl -fsSLO $V/$x.onnx.json; done
           sha256sum *.bin; ls -l *.bin
