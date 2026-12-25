@@ -111,6 +111,10 @@ Com o microfone ligado ou durante uma tarefa, a ilha encolhe: um ícone que se m
 
 O assistente guarda por 10 minutos a mensagem que escreveu e não enviou. "Envie" manda essa mensagem, sem IA, só se o campo ainda tiver texto. Depois de "toda vez que eu estalar os dedos, envie", um estalo faz o mesmo (`voice::Snaps`): som curto, agudo e isolado, sem tecla ou clique por perto. Palmas e outros sons parecidos também contam.
 
+Em página, uma quebra de linha é escrita com Shift+Enter: Enter sozinho enviaria cada linha como uma mensagem.
+
+"Apague as últimas 3 mensagens" e "apague o que você mandou sobre as notas" (`chats.rs`) abrem a seleção do WhatsApp, marcam todas em sequência, apagam e confirmam, sem IA. O que o assistente escreveu em conversas fica só na memória, até fechar. Antes de apagar, o número de selecionadas precisa ser o do pedido; "para todos" vem antes de "para mim", que também pode ser pedido.
+
 ## Planilhas
 
 `tabela` cola linhas e colunas de uma vez no Excel ou no Google Planilhas e devolve o que estava copiado. Fórmulas que chamam outro programa, um site ou outra planilha são recusadas.

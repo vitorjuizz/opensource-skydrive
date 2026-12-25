@@ -3,6 +3,7 @@ pub mod audio;
 pub mod brain;
 #[cfg(windows)]
 pub mod bridge;
+pub mod chats;
 #[cfg(windows)]
 pub mod clip;
 pub mod cloud;

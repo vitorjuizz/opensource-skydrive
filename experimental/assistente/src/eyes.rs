@@ -320,7 +320,7 @@ impl Desktop for Computer {
     fn type_text(&mut self, window: &WindowRef, text: &str) -> Result<(), String> {
         let hwnd = self.at_front(window)?;
         // SAFETY: only reads which window is in front.
-        hands::type_text(self.started, text, || unsafe { GetForegroundWindow() } == hwnd)
+        hands::type_text(self.started, text, mail::page(hwnd).is_some(), || unsafe { GetForegroundWindow() } == hwnd)
     }
 
     fn key(&mut self, window: &WindowRef, keys: &str) -> Result<(), String> {
@@ -382,7 +382,8 @@ impl Desktop for Computer {
             std::thread::sleep(Duration::from_millis(40));
             let sent = ready && mail::text(page, text);
             let mut arrived = false;
-            for _ in 0..if sent { 16 } else { 0 } {
+            // A long text takes longer to show, and a second try would mix the two.
+            for _ in 0..if sent { 24 + text.chars().count() / 3 } else { 0 } {
                 std::thread::sleep(Duration::from_millis(25));
                 arrived = read() == plain(text);
                 if arrived || (read() != before && touch) {

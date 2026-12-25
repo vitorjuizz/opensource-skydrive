@@ -34,6 +34,7 @@ COMO USAR
   "abra a pasta Notas"                  "arraste o recibo para a pasta Clientes"
   "desfaça"                             "coloque o Chrome na esquerda"
   "vá para a aba do Gmail"              "minimize tudo"
+  "apague as últimas 3 mensagens"       "apague o que você mandou sobre as notas"
   "copie o link da página"              "cole o link no WhatsApp" (cola, não envia)
   "use o perfil João Vitor" (trabalha lá por 10 minutos; "use a janela da frente" volta)
   "tira print"                          "recorte isso"  "aperte control shift t"

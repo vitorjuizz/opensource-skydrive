@@ -659,6 +659,25 @@ fn works_while_the_person_types() {
     report.check("cria a cópia organizada", copy.is_file() && answer.contains("2 linhas e 3 colunas, 1 destacadas"), &answer);
     let _ = Command::new("taskkill").args(["/F", "/IM", "OpenWith.exe"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
 
+    let page = page.replace("lista.html", "mensagens.html");
+    let _ = Command::new(desk::chrome().unwrap()).args(["--profile-directory=Default", &format!("file:///{page}")]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    until(15, || open("WhatsApp OSSK")).expect("the conversation");
+    wait(1_500);
+    rest();
+    app.ask("use o perfil Trabalho");
+    let before = std::fs::read_to_string(&model).unwrap_or_default().lines().count();
+    let started = Instant::now();
+    let answer = app.ask("apague as últimas 5 mensagens");
+    println!("  cinco mensagens em {:?}", started.elapsed());
+    report.check("apaga as últimas de uma vez", title("RESTAM 1234") && answer.contains("5 mensagens para todos"), format!("{answer} {}", now(&office).title));
+    report.check("sem chamar a IA", std::fs::read_to_string(&model).unwrap_or_default().lines().count() == before, &answer);
+    let answer = app.ask("teste: digitar=Digite uma mensagem para o grupo Teste=Primeira linha do resumo\\nSegunda linha do resumo\\nTerceira linha");
+    report.check("várias linhas ficam em uma mensagem só, sem enviar", title("RASCUNHO 3 ENVIADAS 0"), format!("{answer} {}", now(&office).title));
+    let answer = app.ask("envie");
+    report.check("envia uma vez", title("ENVIADAS 1"), format!("{answer} {}", now(&office).title));
+    let answer = app.ask("apague a mensagem que você mandou sobre o resumo");
+    report.check("apaga o que ele mandou", title("RESTAM 1234") && answer.contains("1 mensagem para todos"), format!("{answer} {}", now(&office).title));
+
     println!("\n16. Atalhos aprendidos, dados, horários, PDF, histórico e relatório");
     let calls = || std::fs::read_to_string(&model).unwrap_or_default().lines().count();
     app.ask("use o perfil Trabalho");

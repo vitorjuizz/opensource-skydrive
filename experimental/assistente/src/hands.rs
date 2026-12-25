@@ -301,7 +301,9 @@ pub fn scroll(started: u64, target: (i32, i32), down: bool, amount: u32) -> Resu
     Ok(())
 }
 
-pub fn type_text(started: u64, text: &str, mut focused: impl FnMut() -> bool) -> Result<(), String> {
+/// `soft` breaks the line with shift+enter: in a page, enter alone may send what was
+/// written until there.
+pub fn type_text(started: u64, text: &str, soft: bool, mut focused: impl FnMut() -> bool) -> Result<(), String> {
     let acting = Acting::begin(started)?;
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     for (index, character) in text.chars().enumerate() {
@@ -310,7 +312,11 @@ pub fn type_text(started: u64, text: &str, mut focused: impl FnMut() -> bool) ->
             return Err("o foco mudou enquanto eu escrevia".into());
         }
         if character == '\n' {
-            send(&[key_input(VK_RETURN, 0, false), key_input(VK_RETURN, 0, true)])?;
+            if soft {
+                send(&[key_input(VK_SHIFT, 0, false), key_input(VK_RETURN, 0, false), key_input(VK_RETURN, 0, true), key_input(VK_SHIFT, 0, true)])?;
+            } else {
+                send(&[key_input(VK_RETURN, 0, false), key_input(VK_RETURN, 0, true)])?;
+            }
         } else if !character.is_control() {
             let mut units = [0; 2];
             let mut inputs = Vec::with_capacity(4);

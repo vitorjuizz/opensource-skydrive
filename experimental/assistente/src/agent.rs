@@ -464,6 +464,9 @@ pub struct Task<'a> {
     spare: Vec<String>,
     /// What can be undone, the newest at the end.
     pub reverse: Vec<Reverse>,
+    /// What was written in conversations, and for which request.
+    pub messages: Vec<crate::chats::Record>,
+    asked: String,
     /// Data of the person, that only this computer puts in a field.
     pub data: Vec<(String, String)>,
     /// The steps that already did this request.
@@ -555,6 +558,8 @@ impl<'a> Task<'a> {
             spare: Vec::new(),
             sweep: false,
             reverse: Vec::new(),
+            messages: Vec::new(),
+            asked: String::new(),
             data: Vec::new(),
             known: None,
             unlearned: false,
@@ -655,6 +660,7 @@ impl<'a> Task<'a> {
     }
 
     fn go(&mut self, text: &str, mind: Option<&mut dyn Mind>) {
+        self.asked = text.into();
         // "Minimize os dois".
         if let Some(doubt) = self.doubt.as_ref().filter(|doubt| local::every(text) && !doubt.windows.is_empty()).cloned() {
             self.doubt = None;
@@ -1140,7 +1146,8 @@ impl<'a> Task<'a> {
                         // "Abra o UOL": a site that everybody knows.
                         return match local::famous(name) {
                             Some(address) => self.try_local(&Request { command: Command::Site(address.into()), ..request.clone() }, patient),
-                            None => Ok(Local::Model),
+                            // "Abra notas fiscais": something of the window that is seen.
+                            None => self.on_control(false, |o| local::find(o, name).or_else(|| local::nearest(o, name)), |target| Action::Click { target, double: false }),
                         };
                     }
                     let show = Request { command: Command::Show(name.clone()), ..request.clone() };
@@ -1324,6 +1331,7 @@ impl<'a> Task<'a> {
                 Ok(Local::Quiet)
             }
             Command::Send => self.send_draft(),
+            Command::Erase(erase) => self.erase(erase),
             Command::Sound(sound) => {
                 self.arrange("Mexer no som".into(), |desktop| desktop.sound(*sound))?;
                 Ok(Local::Quiet)
@@ -1918,6 +1926,116 @@ impl<'a> Task<'a> {
         self.person.say("Parei: esse pedido passou do limite de passos.");
     }
 
+    /// Waits for a control, reading the window as soon as it can be read again.
+    fn appear(&mut self, ms: u64, find: impl Fn(&Observation) -> Option<usize>) -> Option<(Observation, usize)> {
+        let until = Instant::now() + Duration::from_millis(ms);
+        loop {
+            if let Some(o) = self.look().0 {
+                if let Some(index) = find(&o) {
+                    return Some((o, index));
+                }
+            }
+            if Instant::now() >= until || self.stopped() {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+
+    fn press(&mut self, o: &Observation, index: usize) -> Result<(), Local> {
+        match self.step(&Action::Click { target: format!("e{}", index + 1), double: false }, Some(o)) {
+            Outcome::Done | Outcome::Changed => Ok(()),
+            Outcome::Refused(why) => Err(Local::Refused(why)),
+            Outcome::Failed(_) if self.stopped() => Err(Local::Refused("Parado.".into())),
+            Outcome::Failed(why) => Err(Local::Refused(format!("Não apaguei: {why}."))),
+        }
+    }
+
+    /// Selects the messages all at once and erases them, with no model.
+    fn erase(&mut self, erase: &crate::chats::Erase) -> Result<Local, Local> {
+        use crate::chats::{self, Which};
+        let Some(window) = self.whatsapp() else { return Ok(Local::Model) };
+        let pieces = chats::pieces(&erase.which, &self.messages);
+        if pieces.is_empty() && !matches!(erase.which, Which::Last(_)) {
+            return Ok(Local::Model);
+        }
+        self.target = Some(window);
+        self.person.status("Selecionando as mensagens…");
+        let Some(mut o) = self.look().0 else { return Ok(Local::Model) };
+        // What the person had ticked is not of this request.
+        if chats::selecting(&o) && chats::selected(&o) > 0 {
+            let _ = self.step(&Action::Key("esc".into()), Some(&o));
+            match self.appear(1_500, |o| (!chats::selecting(o)).then_some(0)) {
+                Some((clear, _)) => o = clear,
+                None => return Err(Local::Refused("Já há mensagens selecionadas. Cancele a seleção e peça de novo.".into())),
+            }
+        }
+        if !chats::selecting(&o) {
+            let Some(menu) = chats::menu(&o) else { return Ok(Local::Model) };
+            self.press(&o, menu)?;
+            let Some((open, select)) = self.appear(2_000, chats::select) else { return Ok(Local::Model) };
+            self.press(&open, select)?;
+            let Some((ready, _)) = self.appear(2_500, |o| chats::selecting(o).then_some(0)) else { return Ok(Local::Model) };
+            o = ready;
+        }
+        let (mut count, mut seen) = (0, Vec::new());
+        // Each tick is right after the other; the screen is read again only to see whether
+        // one was left, and higher in the conversation.
+        for _ in 0..8 {
+            let which = match &erase.which {
+                Which::Last(most) => Which::Last(most.saturating_sub(count)),
+                other => other.clone(),
+            };
+            for index in chats::boxes(&o, &which, &pieces) {
+                if self.stopped() {
+                    return Err(Local::Refused("Parado.".into()));
+                }
+                if self.press(&o, index).is_ok() {
+                    count += 1;
+                }
+            }
+            let done = match &erase.which {
+                Which::Last(most) => count >= *most,
+                _ => chats::all_seen(&o, &pieces, &mut seen),
+            };
+            if done {
+                break;
+            }
+            let _ = self.step(&Action::Scroll { down: false, amount: 5 }, Some(&o));
+            std::thread::sleep(Duration::from_millis(200));
+            let Some(now) = self.look().0 else { break };
+            let places = |o: &Observation| o.elements.iter().map(|e| (e.name.clone(), e.bounds.y)).collect::<Vec<_>>();
+            if places(&now) == places(&o) {
+                break;
+            }
+            o = now;
+        }
+        if count == 0 {
+            // Out of the selection, as it was.
+            let _ = self.step(&Action::Key("esc".into()), Some(&o));
+            return Ok(Local::Model);
+        }
+        let Some((o, eraser)) = self.appear(1_500, chats::eraser) else { return Err(Local::Refused(format!("Selecionei {count}, mas não achei o botão de apagar."))) };
+        // Erasing has no way back: only what was asked can be selected.
+        let selected = chats::selected(&o);
+        if selected > count {
+            return Err(Local::Refused(format!("Não apaguei: há {selected} mensagens selecionadas e o pedido era de {count}. Confira a seleção.")));
+        }
+        let count = chats::told(&o).unwrap_or(count);
+        let before = o.elements[eraser].id.clone();
+        self.press(&o, eraser)?;
+        let Some((o, confirm)) = self.appear(2_500, |o| chats::confirm(o, &before, erase.only_me)) else {
+            return Err(Local::Refused(format!("Selecionei {count}, mas a pergunta de confirmação não apareceu.")));
+        };
+        let all = ossk_policy::dictionary::normalize(&o.elements[confirm].name).contains("tod");
+        self.press(&o, confirm)?;
+        if !matches!(erase.which, Which::Last(_)) {
+            self.messages.retain(|(_, text)| !chats::pieces(&Which::Pieces(vec![text.clone()]), &[]).iter().any(|piece| pieces.contains(piece)));
+        }
+        let what = if count == 1 { "1 mensagem".into() } else { format!("{count} mensagens") };
+        Ok(Local::Done(format!("Apaguei {what}{}.", if all { " para todos" } else { ", só para você" })))
+    }
+
     /// "Envie": the message that the assistant left ready, and nothing else.
     fn send_draft(&mut self) -> Result<Local, Local> {
         let Some((window, field)) = self.draft.clone() else { return Ok(Local::Model) };
@@ -1979,6 +2097,28 @@ impl<'a> Task<'a> {
                 _ => {
                     (run.eyes, run.hard, run.whole) = (true, true, false);
                     run.history.push("falhou: fechar o pop-up (não achei um botão claro de fechar; veja a imagem)".into());
+                    Flow::Break
+                }
+            };
+        }
+        if let Action::Erase { pieces, last } = action {
+            let which = if pieces.is_empty() { crate::chats::Which::Last(*last) } else { crate::chats::Which::Pieces(pieces.clone()) };
+            let done = self.erase(&crate::chats::Erase { which, only_me: false });
+            run.path = None;
+            (run.moved, run.observation) = (true, None);
+            return match done {
+                Ok(Local::Done(said)) => {
+                    run.history.push(format!("feito: {said}"));
+                    Flow::Next
+                }
+                Ok(Local::Refused(why)) | Err(Local::Refused(why)) => {
+                    run.whole = false;
+                    run.history.push(format!("falhou: apagar mensagens ({why})"));
+                    Flow::Break
+                }
+                _ => {
+                    run.whole = false;
+                    run.history.push("falhou: apagar mensagens (não achei essas mensagens à vista na conversa; confira o texto delas)".into());
                     Flow::Break
                 }
             };
@@ -2441,6 +2581,11 @@ impl<'a> Task<'a> {
                 match action {
                     Action::CloseTab(_) => self.reverse.push(Reverse::Tab(self.target.clone())),
                     Action::MoveFiles { .. } | Action::Rename { .. } => self.reverse.push(Reverse::Files),
+                    Action::Type { text, .. } | Action::Paste { text, .. } if element.is_some_and(|e| guard::is_chat(&e.name)) => {
+                        // The draft that is changed is still one message.
+                        self.messages.retain(|(asked, _)| *asked != self.asked);
+                        self.messages.push((self.asked.clone(), text.clone()));
+                    }
                     Action::Type { .. } => {
                         // An empty field has no text to go back to.
                         if let (Some((field, before)), Some(place)) = (before.filter(|(_, text)| !text.is_empty()), self.worked.clone()) {
@@ -2501,6 +2646,7 @@ impl<'a> Task<'a> {
             | Action::Popup
             | Action::Rule(_)
             | Action::Tick { .. }
+            | Action::Erase { .. }
             | Action::Repeat { .. } => {}
             Action::Document(name) => {
                 self.desktop.document(name)?;

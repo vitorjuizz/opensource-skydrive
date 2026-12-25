@@ -35,6 +35,13 @@ pub fn mend(text: &str) -> String {
                 put(&mut out, index, "aba");
             }
         }
+        // "Fecha sábado a notícia" is "fecha essa aba da notícia".
+        if matches!(at(1), "sabado" | "chaba" | "chave") && words.len() > 2 {
+            put(&mut out, 1, "a aba");
+            if matches!(at(2), "a" | "o") {
+                put(&mut out, 2, if at(2) == "a" { "da" } else { "do" });
+            }
+        }
         // "Fecha a Bda Amazon".
         for index in 1..words.len().min(3) {
             if matches!(at(index), "bda" | "abda" | "abada" | "bada" | "batida") {
@@ -210,6 +217,7 @@ mod tests {
             ("Fecha a Bda Amazon.", "Fecha a aba da Amazon."),
             ("clique na seção de votar", "clique na seta de voltar"),
             ("Clique na sete de volta.", "Clique na seta de voltar."),
+            ("Fecha sábado a notícia.", "Fecha a aba da notícia."),
             ("Rod para baixo.", "Role para baixo."),
             ("Olhe para baixo.", "Role para baixo."),
             ("Fique em conferir serviços.", "Clique em conferir serviços."),

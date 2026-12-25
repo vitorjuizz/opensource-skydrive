@@ -10,7 +10,7 @@ fn main() {
         std::thread::sleep(std::time::Duration::from_millis(500));
         println!("começou");
         let started = STOP.now();
-        let result = hands::type_text(started, &"abc ".repeat(400), || true);
+        let result = hands::type_text(started, &"abc ".repeat(400), false, || true);
         println!("{result:?} depois: {:?}", hands::yielded(started));
         std::process::exit(0);
     });

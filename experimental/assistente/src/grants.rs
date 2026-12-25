@@ -85,6 +85,7 @@ pub fn scope(action: &Action, element: Option<&AccessibleElement>, window: Optio
         | Action::ReadText(_)
         | Action::Note { .. }
         | Action::Check(_)
+        | Action::Erase { .. }
         | Action::Wipe => return None,
         _ => {}
     }

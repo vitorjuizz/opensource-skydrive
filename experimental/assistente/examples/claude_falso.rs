@@ -45,7 +45,7 @@ pub fn answer(prompt: &Value) -> Value {
                 line.splitn(3, ' ').nth(2).is_some_and(|name| name.trim_end_matches(" (marcado)").trim_end_matches(" (desmarcado)") == first) && (kind != "digitar" || line.contains(" Edit "))
             });
             let Some(found) = found else { return end(format!("FALHA sem o controle {first}")) };
-            json!({"tipo": kind, "alvo": found.split(' ').next(), "texto": second})
+            json!({"tipo": kind, "alvo": found.split(' ').next(), "texto": second.replace("\\n", "\n")})
         }
         "anotar" | "concluir" => json!({"tipo": kind, "texto": first}),
         "buscar_planilha" | "organizar_planilha" | "pdf" | "criar_planilha" => json!({"tipo": kind, "nome": first, "texto": second}),

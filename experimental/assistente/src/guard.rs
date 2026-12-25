@@ -188,7 +188,7 @@ pub fn judge_free(action: &Action, element: Option<&AccessibleElement>, window: 
         }
         (Action::Click { .. } | Action::Type { .. } | Action::Paste { .. } | Action::Show { .. } | Action::CopyLink(Some(_)), None, _) => Never("esse controle não está na tela"),
         // They become clicks, and each click is judged.
-        (Action::Tick { .. } | Action::Repeat { .. }, ..) => Never("esse passo é feito clique a clique"),
+        (Action::Tick { .. } | Action::Repeat { .. } | Action::Erase { .. }, ..) => Never("esse passo é feito clique a clique"),
         _ => Go,
     }
 }
@@ -267,7 +267,7 @@ pub fn judge(action: &Action, element: Option<&AccessibleElement>, window: Optio
                 Ask("escreve por cima do que estiver nas células")
             }
         }
-        Action::Tick { .. } | Action::Repeat { .. } => Never("esse passo é feito clique a clique"),
+        Action::Tick { .. } | Action::Repeat { .. } | Action::Erase { .. } => Never("esse passo é feito clique a clique"),
         Action::Scroll { .. } | Action::CopyLink(None) => Go,
         Action::CopyLink(Some(_)) => match element {
             Some(element) if element.name == PROTECTED => Never(LOGIN),
@@ -489,6 +489,7 @@ pub fn describe(action: &Action, element: Option<&AccessibleElement>, window: Op
         Action::Note { text, .. } => format!("Anotar na tela: {}", clean(text)),
         Action::Check(text) => format!("Marcar como feito: {}", clean(text)),
         Action::Wipe => "Apagar as anotações da tela".into(),
+        Action::Erase { .. } => format!("Apagar mensagens da conversa{place}"),
         Action::Table { cell, text } => format!("Preencher a planilha{}: {}", if cell.is_empty() { String::new() } else { format!(" a partir de {cell}") }, clean(&text.replace(['\t', '\n'], " · "))),
         Action::OpenItem(name) => format!("Abrir \"{}\" da área de trabalho", clean(name)),
         Action::CopyText(text) => format!("Copiar \"{}\"", clean(text)),

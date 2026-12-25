@@ -142,4 +142,7 @@ pode
 pode clicar
 permitir
 permitir sempre
+apague a última mensagem
+apague as últimas três mensagens
+apague o que você mandou
 =aba abas site página programa sistema janela pasta arquivo planilha conversa mensagem grupo perfil botão link campo pesquisa notícias enviar salvar voltar baixo cima whatsapp youtube google gmail chrome instagram facebook amazon globo uol netflix cookies pop-up print área trabalho documentos downloads imagens

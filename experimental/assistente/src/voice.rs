@@ -225,7 +225,7 @@ pub fn clean(text: &str) -> String {
     // The name as it is written, and not as it is heard.
     let named = |word: &str| {
         let core = word.trim_matches(|c: char| !c.is_alphanumeric());
-        if matches!(core.to_lowercase().as_str(), "crom" | "crome" | "cromo" | "chrom" | "chromo" | "kromo") { word.replacen(core, "Chrome", 1) } else { word.into() }
+        if matches!(core.to_lowercase().as_str(), "cron" | "crom" | "crome" | "cromo" | "chrom" | "chromo" | "kromo") { word.replacen(core, "Chrome", 1) } else { word.into() }
     };
     let out = out.split(' ').map(named).collect::<Vec<_>>().join(" ");
     let lower = out.to_lowercase();

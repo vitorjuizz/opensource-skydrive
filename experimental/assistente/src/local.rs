@@ -111,6 +111,8 @@ pub enum Command {
     CloseTabs(String),
     /// The message that is ready.
     Send,
+    /// Messages of the conversation that is open.
+    Erase(crate::chats::Erase),
     /// Takes the notes from the screen.
     Wipe,
     /// What is open in the browser.
@@ -356,6 +358,10 @@ fn closing(words: &[&str]) -> Option<Command> {
     let mut name = &rest[at + 1..];
     for end in [&["no", "google", "chrome"][..], &["no", "chrome"], &["do", "chrome"], &["no", "navegador"]] {
         name = name.strip_suffix(end).unwrap_or(name);
+    }
+    // "A aba do UOL aberta no Chrome", whatever the voice wrote for Chrome.
+    if let Some(at) = name.iter().position(|word| matches!(*word, "aberta" | "aberto")).filter(|at| *at > 0 && name.len() - at <= 4) {
+        name = &name[..at];
     }
     const FILL: [&str; 11] = ["do", "da", "de", "que", "esta", "aberta", "tambem", "atual", "aqui", "ai", "chamada"];
     while let Some((_, others)) = name.split_first().filter(|(word, _)| FILL.contains(word)) {
@@ -966,6 +972,8 @@ fn desk(words: &[&str], text: &str) -> Option<Command> {
         "proxima aba" | "aba seguinte" | "va para a proxima aba" | "passe para a proxima aba" | "avance a aba" => return Some(Command::StepTab(true)),
         "aba anterior" | "volte uma aba" | "va para a aba anterior" | "volte para a aba anterior" => return Some(Command::StepTab(false)),
         "nova aba"
+        | "abra a nova aba"
+        | "abre a nova aba"
         | "abra uma aba no chrome"
         | "abre uma aba no chrome"
         | "abra uma aba nova no chrome"
@@ -1576,9 +1584,11 @@ fn talks(clean: &str) -> Option<Command> {
         }
         _ => {}
     }
-    let rest = ["abra ", "abre ", "abrir ", "va na ", "va para a ", "vai na ", "entre na "].iter().find_map(|start| clean.strip_prefix(start))?;
+    let rest = ["abra ", "abre ", "abrir ", "va na ", "va para a ", "vai na ", "entre na ", "pesquise pelo ", "pesquise o ", "procure pelo ", "procure o ", "entre no ", "va no ", "vai no "]
+        .iter()
+        .find_map(|start| clean.strip_prefix(start))?;
     let rest = rest.strip_prefix("a ").unwrap_or(rest);
-    let name = ["conversa com ", "conversa do ", "conversa da ", "conversa de ", "conversa no ", "conversa ", "o grupo "].iter().find_map(|start| rest.strip_prefix(start))?;
+    let name = ["conversa com ", "conversa do ", "conversa da ", "conversa de ", "conversa no ", "conversa ", "o grupo ", "grupo "].iter().find_map(|start| rest.strip_prefix(start))?;
     let name = ["a ", "o ", "grupo "].iter().fold(name, |name, start| name.strip_prefix(start).unwrap_or(name));
     let words: Vec<&str> = name.split(' ').collect();
     let plain = !name.is_empty()
@@ -1693,6 +1703,9 @@ pub fn parse(text: &str) -> Option<Command> {
         "fim da pagina" | "ir para o fim" => return Some(Command::Key("end".into())),
         "inicio da pagina" | "ir para o inicio" | "topo da pagina" => return Some(Command::Key("home".into())),
         _ => {}
+    }
+    if let Some(erase) = crate::chats::parse(text) {
+        return Some(Command::Erase(erase));
     }
     if let Some(command) = crate::easy::parse(clean, polite_text(text)) {
         return Some(command);
@@ -2223,6 +2236,11 @@ mod tests {
     fn conversations_by_name() {
         let is = |text: &str, command: Command| assert_eq!(request(text).map(|r| r.command), Some(command), "{text}");
         is("Abra a conversa com a Marina", Command::Chat("marina".into()));
+        is("Pesquise pelo grupo Vitrine", Command::Chat("vitrine".into()));
+        is("Abra o grupo Vitrine", Command::Chat("vitrine".into()));
+        is("Feche a aba do UOL aberta no colo", Command::CloseTab("uol".into()));
+        is("Abra a nova aba", parse("nova aba").unwrap());
+        is("Apague as últimas 3 mensagens", Command::Erase(crate::chats::Erase { which: crate::chats::Which::Last(3), only_me: false }));
         is("É... abra a conversa do grupo Vitrine Azul", Command::Chat("vitrine azul".into()));
         is("Tem mensagem nova?", Command::Unread);
         assert_eq!(request("abra a conversa com a Marina e cole o link"), None);
